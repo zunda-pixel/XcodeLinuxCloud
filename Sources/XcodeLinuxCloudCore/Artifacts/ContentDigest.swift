@@ -7,12 +7,7 @@ public struct ContentDigest: Hashable, Sendable, Codable, CustomStringConvertibl
 
   /// Accepts only the lowercase form, so that a digest has one spelling.
   public init?(hexadecimal: String) {
-    let isValid =
-      hexadecimal.utf8.count == 64
-      && hexadecimal.utf8.allSatisfy { byte in
-        (0x30...0x39).contains(byte) || (0x61...0x66).contains(byte)
-      }
-    guard isValid else { return nil }
+    guard Hexadecimal.bytes(hexadecimal)?.count == SHA256.byteCount else { return nil }
     self.hexadecimal = hexadecimal
   }
 
@@ -22,13 +17,7 @@ public struct ContentDigest: Hashable, Sendable, Codable, CustomStringConvertibl
 
   /// Takes the result of hashing a file in parts.
   public init(_ digest: SHA256.Digest) {
-    let digits = Array("0123456789abcdef".utf8)
-    var text: [UInt8] = []
-    for byte in digest {
-      text.append(digits[Int(byte >> 4)])
-      text.append(digits[Int(byte & 0x0F)])
-    }
-    hexadecimal = String(decoding: text, as: UTF8.self)
+    hexadecimal = Hexadecimal.text(digest)
   }
 
   public init(from decoder: any Decoder) throws {

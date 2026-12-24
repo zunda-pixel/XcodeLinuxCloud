@@ -3,8 +3,11 @@ import XcodeLinuxCloudCore
 
 /// A job together with what only the coordinator needs to know about it.
 ///
-/// A new property must be optional, or need a new ``JobDirectory/formatVersion``.
-public struct StoredJob: Hashable, Sendable, Codable {
+/// A new property must be optional, or need a new ``formatVersion``.
+public struct StoredJob: Hashable, Sendable, Codable, DirectoryRecord {
+  static let formatVersion = 1
+
+  public var id: JobID { job.id }
   public internal(set) var job: Job
   /// The client that submitted the job. No other client may learn that it exists.
   public let client: ClientID

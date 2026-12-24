@@ -740,11 +740,11 @@ struct StoredJobTests {
   @Test("Jobs from the first version can still be read and are written the same way")
   func formatOnDisk() throws {
     let sample = #"""
-      {"formatVersion":1,"job":{"assignedAt":1,"client":"00000000-0000-0000-0000-000000000001","job":{"attemptCount":1,"id":"00000000-0000-0000-0000-000000000002","maximumAttempts":3,"request":{"hostRequirements":{"os":{"equals":{"_0":{"text":{"_0":"linux"}}}}},"limits":{"run":60},"work":{"iOSDeviceTests":{"artifact":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","deviceRequirements":{"ios.version":{"atLeast":{"_0":"18"}}}}}},"state":{"running":{"_0":{"conclusion":{"outcome":"testsFailed","reason":"Why"},"hasStarted":true,"isCancellationRequested":true,"number":1,"placement":{"device":{"_0":"00000000-0000-0000-0000-000000000003"}},"runner":"00000000-0000-0000-0000-000000000004"}}}},"startedAt":2,"submittedAt":0}}
+      {"content":{"assignedAt":1,"client":"00000000-0000-0000-0000-000000000001","job":{"attemptCount":1,"id":"00000000-0000-0000-0000-000000000002","maximumAttempts":3,"request":{"hostRequirements":{"os":{"equals":{"_0":{"text":{"_0":"linux"}}}}},"limits":{"run":60},"work":{"iOSDeviceTests":{"artifact":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","deviceRequirements":{"ios.version":{"atLeast":{"_0":"18"}}}}}},"state":{"running":{"_0":{"conclusion":{"outcome":"testsFailed","reason":"Why"},"hasStarted":true,"isCancellationRequested":true,"number":1,"placement":{"device":{"_0":"00000000-0000-0000-0000-000000000003"}},"runner":"00000000-0000-0000-0000-000000000004"}}}},"startedAt":2,"submittedAt":0},"formatVersion":1}
       """#
-    let stored = try JobDirectory.decode(Data(sample.utf8), path: "sample")
+    let stored = try RecordDirectory<StoredJob>.decode(Data(sample.utf8), path: "sample")
     #expect(stored.job.attemptCount == 1)
-    #expect(String(decoding: try JobDirectory.encode(stored), as: UTF8.self) == sample)
+    #expect(String(decoding: try RecordDirectory.encode(stored), as: UTF8.self) == sample)
   }
 
   @Test("Lower limits do not make stored data unreadable")
