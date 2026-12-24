@@ -57,7 +57,7 @@ struct CoordinatorIdentityTests {
     #expect(throws: CoordinatorIdentity.Failure.alreadyExists) {
       try CoordinatorIdentity.create(in: directory)
     }
-    let file = directory.appending(path: "identity.json").path()
+    let file = directory.appending(path: "identity/identity.json").path()
     let attributes = try FileManager.default.attributesOfItem(atPath: file)
     #expect(attributes[.posixPermissions] as? Int == 0o600)
   }
@@ -87,17 +87,22 @@ struct CoordinatorIdentityTests {
   @Test("Of many commands at once, only one creates an identity")
   func concurrentCreation() async throws {
     defer { try? FileManager.default.removeItem(at: directory) }
-    let created = await withTaskGroup(of: CoordinatorIdentity?.self) { [directory] group in
-      for _ in 0..<20 {
-        group.addTask { @concurrent in try? CoordinatorIdentity.create(in: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    // Many rounds, because the commands disturb each other only at certain moments.
+    for round in 0..<100 {
+      let directory = directory.appending(path: "\(round)")
+      let created = await withTaskGroup(of: CoordinatorIdentity?.self) { group in
+        for _ in 0..<10 {
+          group.addTask { @concurrent in try? CoordinatorIdentity.create(in: directory) }
+        }
+        return await group.reduce(into: [CoordinatorIdentity]()) {
+          if let identity = $1 { $0.append(identity) }
+        }
       }
-      return await group.reduce(into: [CoordinatorIdentity]()) {
-        if let identity = $1 { $0.append(identity) }
-      }
+      try #require(created.count == 1)
+      let loaded = try CoordinatorIdentity.load(from: directory)
+      #expect(loaded.certificate == created.first?.certificate)
     }
-    #expect(created.count == 1)
-    let loaded = try CoordinatorIdentity.load(from: directory)
-    #expect(loaded.certificate == created.first?.certificate)
   }
 
   @Test("A damaged identity is refused, and the error does not contain the key")
@@ -107,7 +112,7 @@ struct CoordinatorIdentityTests {
     defer { try? FileManager.default.removeItem(at: other) }
     let first = try CoordinatorIdentity.create(in: directory)
     let second = try CoordinatorIdentity.create(in: other)
-    let file = directory.appending(path: "identity.json")
+    let file = directory.appending(path: "identity/identity.json")
     let mixed: [String: Any] = [
       "formatVersion": 1, "certificate": first.certificate, "privateKey": second.privateKey,
     ]
