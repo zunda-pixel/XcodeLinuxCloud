@@ -20,7 +20,7 @@ CI checks the Swift package. It does not use an iPhone, go-ios, `usbmuxd`, or a 
 
 ## Updates
 
-- **Dependabot** proposes new versions of actions and Swift packages once a week, seven days after their release at the earliest. Its pull requests are untrusted like any other. The owner approves them before they are merged or run on the PC. Fixes for known vulnerabilities do not wait seven days.
+- **Dependabot** proposes new versions of actions and of the Swift packages in `Package.swift` once a week, seven days after their release at the earliest. Its pull requests are untrusted like any other. The owner approves them before they are merged or run on the PC. Fixes for known vulnerabilities do not wait seven days.
 - **Swift:** change [`.swift-version`](../.swift-version), and the tag and digest of the image in both jobs of `ci.yml`. Docker uses the digest and ignores the tag. The Linux job fails if the version differs. Dependabot does not update the image. This command prints the digest of a tag:
 
   ```sh
@@ -30,7 +30,7 @@ CI checks the Swift package. It does not use an iPhone, go-ios, `usbmuxd`, or a 
 
 ## When a job does not start
 
-GitHub sometimes has no free Mac and cancels the job after 15 minutes. "Required checks" then fails. Run the failed jobs again. A job that did not run is not a pass, so never merge without it.
+GitHub sometimes has no free Mac and cancels the job after about 15 minutes. This happened in about half of the first runs. "Required checks" then fails. Run the failed jobs again. A job that did not run is not a pass, so never merge without it.
 
 ## Review gates
 
@@ -46,9 +46,9 @@ GitHub can enforce only part of the rules in [Review and merge](../AGENTS.md#rev
 
 The owner approved these settings on 2026-12-25:
 
-- The ruleset "Protect main" blocks direct pushes, force pushes, and deletion. It requires a pull request, a squash merge, and "Required checks".
+- The ruleset "Protect main" blocks direct pushes, force pushes, and deletion. It requires a pull request, a squash merge, and "Required checks". A branch does not have to be up to date with `main`, so look at the run on `main` after each merge.
 - CI for a pull request from outside waits until the owner allows it.
-- Only actions made by GitHub can run, and only when they are pinned to a commit.
+- Only actions made by GitHub or by the owner can run, and only when they are pinned to a commit.
 - Dependabot reports vulnerable packages and opens pull requests that fix them.
 
 These commands show the current state:
@@ -56,6 +56,7 @@ These commands show the current state:
 ```sh
 gh api repos/zunda-pixel/XcodeLinuxCloud/rules/branches/main
 gh api repos/zunda-pixel/XcodeLinuxCloud/actions/permissions
+gh api repos/zunda-pixel/XcodeLinuxCloud/actions/permissions/selected-actions
 gh api repos/zunda-pixel/XcodeLinuxCloud/actions/permissions/fork-pr-contributor-approval
 gh api repos/zunda-pixel/XcodeLinuxCloud/automated-security-fixes
 ```
