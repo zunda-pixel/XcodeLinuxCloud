@@ -1,6 +1,6 @@
 # CI
 
-[`ci.yml`](../.github/workflows/ci.yml) runs for every pull request and for every commit on `main`.
+[`ci.yml`](../.github/workflows/ci.yml) runs for every pull request and for every push to `main`. For a pull request from a new contributor, GitHub waits until the owner allows the run.
 
 | Job | Runner | Checks |
 | --- | --- | --- |
@@ -20,9 +20,17 @@ CI checks the Swift package. It does not use an iPhone, go-ios, `usbmuxd`, or a 
 
 ## Updates
 
-- **Dependabot** proposes new versions of actions and Swift packages once a week, seven days after their release at the earliest. Its pull requests are untrusted like any other. The owner approves them before they are merged or run on the PC. Alerts and pull requests for security updates are a separate setting of the repository.
-- **Swift:** change [`.swift-version`](../.swift-version) and the image in `ci.yml` together. The Linux job fails if they differ. Dependabot does not update the image.
+- **Dependabot** proposes new versions of actions and Swift packages once a week, seven days after their release at the earliest. Its pull requests are untrusted like any other. The owner approves them before they are merged or run on the PC. Alerts and pull requests for security updates are separate settings of the repository, which only the owner can change. `gh api repos/zunda-pixel/XcodeLinuxCloud/automated-security-fixes` shows the state of the second one.
+- **Swift:** change [`.swift-version`](../.swift-version), and the tag and digest of the image in both jobs of `ci.yml`. Docker uses the digest and ignores the tag. The Linux job fails if the version differs. Dependabot does not update the image. This command prints the digest of a tag:
+
+  ```sh
+  docker buildx imagetools inspect swift:6.4.4-resolute
+  ```
 - **actionlint and zizmor:** change the version and the digest in `ci.yml` by hand.
+
+## When a job does not start
+
+GitHub sometimes has no free Mac and cancels the job after 15 minutes. "Required checks" then fails. Run the failed jobs again. A job that did not run is not a pass, so never merge without it.
 
 ## Review gates
 

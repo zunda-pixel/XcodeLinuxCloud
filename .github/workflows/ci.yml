@@ -20,12 +20,10 @@ jobs:
     name: Format
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    container: &swift
-      # Keep the version equal to .swift-version. The step "Check the Swift version" compares them.
+    container:
       image: swift:6.4.4-resolute@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: swift format lint --strict --recursive --parallel Package.swift Sources Tests
@@ -34,9 +32,13 @@ jobs:
     name: Linux
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: *swift
+    container:
+      # Keep the version equal to .swift-version, here and above. The first step compares them.
+      image: swift:6.4.4-resolute@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e
     steps:
-      - *checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check the Swift version
         run: swift --version 2>&1 | grep -F "Swift version $(cat .swift-version) "
       - run: swift build --build-tests --force-resolved-versions
@@ -48,7 +50,9 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
-      - *checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Show the tool versions
         run: |
           sw_vers
@@ -62,7 +66,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - *checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install actionlint and zizmor
         env:
           ACTIONLINT: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
