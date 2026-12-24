@@ -8,10 +8,14 @@ import sys
 
 import yaml
 
-ALLOWED = {"ubuntu-latest", "xcode-27"}
+ALLOWED = {"ubuntu-latest"}
+
+paths = sorted(pathlib.Path(sys.argv[1]).glob("*.y*ml"))
+if not paths:
+    sys.exit(f"No workflow found in {sys.argv[1]}")
 
 problems = []
-for path in sorted(pathlib.Path(sys.argv[1]).glob("*.y*ml")):
+for path in paths:
     for name, job in yaml.safe_load(path.read_text())["jobs"].items():
         runner = job.get("runs-on")
         # A job without a runner calls a workflow that chooses one somewhere else.

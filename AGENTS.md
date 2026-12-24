@@ -55,7 +55,7 @@ swift test
 swift format lint --strict --recursive --parallel Package.swift Sources Tests
 ```
 
-These check the Swift package. They say nothing about building or testing an iOS app. Run `actionlint` as well after changing a GitHub Actions workflow. [CI](docs/ci.md) runs all of these on Linux, repeats the build and tests on macOS, and also checks workflows with `zizmor`.
+These check the Swift package. They say nothing about building or testing an iOS app. Run `actionlint` as well after changing a GitHub Actions workflow. [CI](docs/ci.md) runs all of these on Linux and also checks workflows with `zizmor`. It does not cover macOS, so list macOS as not verified in a PR unless somebody ran the tests on a Mac.
 
 ## Security
 

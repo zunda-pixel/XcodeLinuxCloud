@@ -36,7 +36,7 @@ A person with root access to the Linux PC or with access to the owner's Mac acco
 
 | Threat | Control | Issue |
 | --- | --- | --- |
-| A public pull request runs on the PC or the iPhone | No self-hosted runner is registered for this repository. [CI](ci.md) uses only GitHub's machines Pull requests never become jobs | [#4](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/4) |
+| A public pull request runs on the PC or the iPhone | No self-hosted runner is registered for this repository. [CI](ci.md) uses only GitHub's machines. Pull requests never become jobs | [#4](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/4) |
 | Somebody on the network submits a job, or reads or changes traffic | TLS 1.3 with a pinned certificate, and a token for each client | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
 | The coordinator is reachable from the internet | It refuses wildcard and globally routable addresses. The owner forwards no port to it | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
 | Somebody uses a pairing text that leaked | The secret works once and for 10 minutes. The owner confirms only if both machines show the same code | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
