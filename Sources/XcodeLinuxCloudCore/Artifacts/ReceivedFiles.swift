@@ -5,12 +5,19 @@ extension ArtifactManifest {
   /// What the receiver measured while it read a file.
   public struct Measurement: Hashable, Sendable {
     public var size: Int64
-    public var sha256: SHA256Digest
+    public var sha256: ContentDigest
 
-    public init(size: Int64, sha256: SHA256Digest) {
+    public init(size: Int64, sha256: ContentDigest) {
       self.size = size
       self.sha256 = sha256
     }
+  }
+
+  /// The names of an app that decide whether it conflicts with an installed one.
+  public struct AppNames: Hashable, Sendable {
+    public let bundleIdentifier: BundleIdentifier
+    /// The `CFBundleName`, which go-ios uses to find the app under a UI test.
+    public let bundleName: String?
   }
 
   public enum ContentProblem: Error, Hashable, Sendable {
@@ -37,8 +44,10 @@ extension ArtifactManifest {
     }
   }
 
-  /// Checks the `Info.plist` of an app to install.
-  public func check(infoPlist data: Data, of bundle: Bundle) throws(ContentProblem) {
+  /// Checks the `Info.plist` of an app to install and returns the names in it.
+  public func appNames(
+    infoPlist data: Data, of bundle: Bundle
+  ) throws(ContentProblem) -> AppNames {
     let content = try? PropertyListValue(untrusted: data).dictionary
     guard let identifier = content?["CFBundleIdentifier"]?.string else {
       throw .unreadableInfoPlist(bundle.path)
@@ -46,5 +55,7 @@ extension ArtifactManifest {
     guard identifier.utf8.elementsEqual(bundle.bundleIdentifier.string.utf8) else {
       throw .bundleIdentifierMismatch(bundle.path)
     }
+    return AppNames(
+      bundleIdentifier: bundle.bundleIdentifier, bundleName: content?["CFBundleName"]?.string)
   }
 }

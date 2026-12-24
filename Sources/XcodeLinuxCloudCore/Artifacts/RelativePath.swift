@@ -62,11 +62,6 @@ public struct RelativePath: Hashable, Sendable, Codable, CustomStringConvertible
 
   public var description: String { string }
 
-  /// Whether this path lies below `directory`.
-  public func isInside(_ directory: RelativePath) -> Bool {
-    string.utf8.starts(with: Array(directory.string.utf8) + [UInt8(ascii: "/")])
-  }
-
   /// The path of `name` inside this directory.
   public func appending(_ name: String) throws(Problem) -> RelativePath {
     try RelativePath("\(string)/\(name)")

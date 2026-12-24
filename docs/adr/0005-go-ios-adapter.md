@@ -14,7 +14,7 @@ The facts below come from reading the source of [go-ios v1.3.2](https://github.c
 - `runxctest` and `runtest` **exit with 0 even if tests fail or the connection is lost**. A failed run is logged as `Failed running Xctest` at level INFO, not ERROR.
 - The results are one JSON value on standard output, printed when the run ends. With `--log-output=-`, the output of the test goes to the same place.
 - Neither command handles signals. Stopping go-ios prints no results and skips the step that kills the test process on the device.
-- go-ios reads only ten settings per test target and drops the rest. For unit tests, it also drops the environment variables. From a version 1 file, it runs only one target.
+- go-ios reads only ten settings per test target and drops the rest. For unit tests, it also drops the environment variables. For UI tests, it gives them to the test runner, including those meant for the app under test. From a version 1 file, it runs only one target.
 - It finds the app under a UI test by comparing `CFBundleName` with the file name, among all apps installed by the user.
 - A test case gets the status `stalled` when the main thread of the app hangs. go-ios then ignores a later `passed`, so the real result is unknown.
 - The results name test suites and classes, but not the test target.
@@ -77,9 +77,9 @@ go-ios ignores most settings, and Xcode writes many of them into every file. The
 
 | Group | Examples | Action |
 | --- | --- | --- |
-| Used | Test selection, arguments, and the environment of UI tests | Accept |
-| Known to be harmless if ignored | Module names, attachment lifetime, Xcode's own environment variables such as `OS_ACTIVITY_DT_MODE` | Accept |
-| Changes what the test does | Environment variables that the user set for unit tests, arguments for the app under a UI test, another language or region | Refuse, and name the setting |
+| Used | Test selection, arguments, and the environment of the runner of a UI test | Accept, unless go-ios needs the variable itself or the value contains one of Xcode's placeholders |
+| Known to be harmless if ignored | Attachment lifetime, Xcode's own environment variables such as `OS_ACTIVITY_DT_MODE` | Accept |
+| Changes what the test does | Environment variables that the user set for unit tests, arguments or environment variables for the app under a UI test, a module name that differs from the file name of the test bundle, another language or region | Refuse, and name the setting |
 
 A setting in none of the groups is refused, so a new Xcode version cannot change a run silently. Issue #5 confirms the groups with real Xcode output.
 

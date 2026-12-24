@@ -1,19 +1,3 @@
-/// What a client asks for. It names typed parameters and never a command or a path.
-public struct JobRequest: Hashable, Sendable, Codable {
-  public var work: Work
-  public var requirements: JobRequirements
-
-  public enum Work: Hashable, Sendable, Codable {
-    /// Runs the tests in an artifact of kind ``ArtifactManifest/Kind/iOSDeviceTests``.
-    case iOSDeviceTests(artifact: SHA256Digest)
-  }
-
-  public init(work: Work, requirements: JobRequirements) {
-    self.work = work
-    self.requirements = requirements
-  }
-}
-
 /// A job and the rules for how its state may change (ADR-0002).
 ///
 /// The coordinator owns this value. It applies a change here first, stores the result, and only
@@ -29,16 +13,34 @@ public struct Job: Hashable, Sendable, Codable {
     case queued
     case assigned(Attempt)
     case running(Attempt)
-    case finished(JobOutcome)
+    case finished(Ending)
   }
 
   /// One assignment of the job to a runner.
   public struct Attempt: Hashable, Sendable, Codable {
     public let number: Int
     public let runner: RunnerID
+    public let placement: JobPlacement
+    /// Whether the runner was allowed to change the device.
+    public internal(set) var hasStarted = false
     public internal(set) var isCancellationRequested = false
     /// Set before cleanup begins. Nothing that happens later changes it.
-    public internal(set) var outcome: JobOutcome?
+    public internal(set) var conclusion: JobConclusion?
+  }
+
+  public struct Ending: Hashable, Sendable, Codable {
+    public let conclusion: JobConclusion
+    /// The attempt that led to this ending, or `nil` if the job ended in the queue.
+    public let attempt: Attempt?
+    /// Whether the coordinator gave up on the runner before it confirmed its cleanup.
+    public let isAbandoned: Bool
+    /// Identifies the content of the one report that may follow if the attempt was abandoned.
+    public internal(set) var lateReport: ContentDigest?
+
+    /// Whether the work may still be active on the device. The runner reports only after cleanup.
+    public var mayStillBeRunning: Bool {
+      isAbandoned && attempt?.hasStarted == true && lateReport == nil
+    }
   }
 
   public enum StartDecision: Hashable, Sendable {
@@ -48,10 +50,25 @@ public struct Job: Hashable, Sendable, Codable {
     case refused
   }
 
+  public enum CancellationDecision: Hashable, Sendable {
+    /// The job ended at once.
+    case cancelled
+    /// The runner must stop the work first.
+    case requested
+    /// The outcome was already decided and does not change.
+    case tooLate
+  }
+
+  public enum LateReportDecision: Hashable, Sendable {
+    case accepted
+    /// The same report arrived before.
+    case alreadyAccepted
+  }
+
   public enum TransitionError: Error, Hashable, Sendable {
     /// The job is not in a state that allows the change.
     case notAllowed
-    /// The report belongs to an earlier attempt or comes from another runner.
+    /// The report belongs to another attempt or comes from another runner.
     case staleAttempt
     /// The attempt already has a different outcome.
     case outcomeAlreadyDecided(JobOutcome)
@@ -69,10 +86,12 @@ public struct Job: Hashable, Sendable, Codable {
 
   /// Gives a queued job to a runner and returns the attempt that its reports must name.
   @discardableResult
-  public mutating func assign(to runner: RunnerID) throws(TransitionError) -> Attempt {
+  public mutating func assign(
+    to runner: RunnerID, placement: JobPlacement
+  ) throws(TransitionError) -> Attempt {
     guard case .queued = state else { throw .notAllowed }
     attemptCount += 1
-    let attempt = Attempt(number: attemptCount, runner: runner)
+    let attempt = Attempt(number: attemptCount, runner: runner, placement: placement)
     state = .assigned(attempt)
     return attempt
   }
@@ -84,47 +103,60 @@ public struct Job: Hashable, Sendable, Codable {
   public mutating func requestStart(
     attempt number: Int, runner: RunnerID
   ) throws(TransitionError) -> StartDecision {
-    let attempt = try currentAttempt(number, runner)
-    if attempt.isCancellationRequested || attempt.outcome != nil { return .refused }
+    var attempt = try currentAttempt(number, runner)
+    if attempt.isCancellationRequested || attempt.conclusion != nil { return .refused }
+    attempt.hasStarted = true
     state = .running(attempt)
     return .confirmed
   }
 
   /// Stores how the work ended. The runner calls this before it cleans up.
-  public mutating func reportOutcome(
-    _ outcome: JobOutcome, attempt number: Int, runner: RunnerID
+  ///
+  /// Reporting the same outcome again changes nothing.
+  public mutating func reportConclusion(
+    _ conclusion: JobConclusion, attempt number: Int, runner: RunnerID
   ) throws(TransitionError) {
     var attempt = try currentAttempt(number, runner)
-    if let decided = attempt.outcome {
-      guard decided == outcome else { throw .outcomeAlreadyDecided(decided) }
+    if let decided = attempt.conclusion {
+      guard decided.outcome == conclusion.outcome else {
+        throw .outcomeAlreadyDecided(decided.outcome)
+      }
       return
     }
-    if case .assigned = state, outcome.requiresRunning { throw .notAllowed }
-    attempt.outcome = outcome
+    if case .assigned = state, conclusion.outcome.requiresStart { throw .notAllowed }
+    guard request.work.canEnd(as: conclusion.outcome) else { throw .notAllowed }
+    attempt.conclusion = conclusion
     replaceAttempt(with: attempt)
   }
 
   /// Ends the job after the runner has cleaned up, or after cleanup reached its time limit.
+  ///
+  /// The runner repeats this if the answer got lost.
   public mutating func finishCleanup(
     attempt number: Int, runner: RunnerID
   ) throws(TransitionError) {
+    if case .finished(let ending) = state, !ending.isAbandoned, let attempt = ending.attempt,
+      attempt.number == number, attempt.runner == runner
+    {
+      return
+    }
     let attempt = try currentAttempt(number, runner)
-    guard let outcome = attempt.outcome else { throw .notAllowed }
-    state = .finished(outcome)
+    guard let conclusion = attempt.conclusion else { throw .notAllowed }
+    finish(conclusion, attempt: attempt)
   }
 
   /// Records that the user wants the job to stop.
-  ///
-  /// A queued job ends at once. Otherwise the runner stops the work, reports the outcome, and
-  /// cleans up. A cancellation after the outcome is decided has no effect.
-  public mutating func requestCancellation() throws(TransitionError) {
+  @discardableResult
+  public mutating func requestCancellation() throws(TransitionError) -> CancellationDecision {
     switch state {
     case .queued:
-      state = .finished(.cancelled)
+      finish(JobConclusion(.cancelled), attempt: nil)
+      return .cancelled
     case .assigned(var attempt), .running(var attempt):
-      guard attempt.outcome == nil else { return }
+      guard attempt.conclusion == nil else { return .tooLate }
       attempt.isCancellationRequested = true
       replaceAttempt(with: attempt)
+      return .requested
     case .finished:
       throw .notAllowed
     }
@@ -133,7 +165,7 @@ public struct Job: Hashable, Sendable, Codable {
   /// Ends a job that waited in the queue for too long.
   public mutating func expireInQueue() throws(TransitionError) {
     guard case .queued = state else { throw .notAllowed }
-    state = .finished(.timedOut)
+    finish(JobConclusion(.timedOut, reason: "No runner took the job in time"), attempt: nil)
   }
 
   /// Handles a runner that missed its heartbeats or started a new session.
@@ -142,14 +174,12 @@ public struct Job: Hashable, Sendable, Codable {
   /// device.
   public mutating func loseRunner(attempt number: Int, runner: RunnerID) throws(TransitionError) {
     let attempt = try currentAttempt(number, runner)
-    if let outcome = attempt.outcome {
-      state = .finished(outcome)
-    } else if attempt.isCancellationRequested {
-      state = .finished(.cancelled)
-    } else if case .assigned = state, attemptCount < maximumAttempts {
+    if case .assigned = state, attempt.conclusion == nil, !attempt.isCancellationRequested,
+      attemptCount < maximumAttempts
+    {
       state = .queued
     } else {
-      state = .finished(.infrastructureError)
+      giveUp(on: attempt, reason: "The connection to the runner was lost")
     }
   }
 
@@ -157,8 +187,40 @@ public struct Job: Hashable, Sendable, Codable {
   public mutating func endOverdueAttempt(
     attempt number: Int, runner: RunnerID
   ) throws(TransitionError) {
-    let attempt = try currentAttempt(number, runner)
-    state = .finished(attempt.outcome ?? .infrastructureError)
+    giveUp(on: try currentAttempt(number, runner), reason: "The runner exceeded its time limits")
+  }
+
+  /// Accepts one report from a runner that the coordinator had given up on.
+  ///
+  /// The runner sends it after it has cleaned up. The outcome of the job does not change.
+  ///
+  /// - Parameter content: The digest of the report, which recognizes a report that is sent again.
+  public mutating func acceptLateReport(
+    _ content: ContentDigest, attempt number: Int, runner: RunnerID
+  ) throws(TransitionError) -> LateReportDecision {
+    guard case .finished(var ending) = state, let attempt = ending.attempt else {
+      throw .notAllowed
+    }
+    guard attempt.number == number, attempt.runner == runner else { throw .staleAttempt }
+    if ending.lateReport == content { return .alreadyAccepted }
+    guard ending.isAbandoned, ending.lateReport == nil else { throw .notAllowed }
+    ending.lateReport = content
+    state = .finished(ending)
+    return .accepted
+  }
+
+  private mutating func giveUp(on attempt: Attempt, reason: String) {
+    let fallback =
+      attempt.isCancellationRequested
+      ? JobConclusion(.cancelled) : JobConclusion(.infrastructureError, reason: reason)
+    finish(attempt.conclusion ?? fallback, attempt: attempt, isAbandoned: true)
+  }
+
+  private mutating func finish(
+    _ conclusion: JobConclusion, attempt: Attempt?, isAbandoned: Bool = false
+  ) {
+    state = .finished(
+      Ending(conclusion: conclusion, attempt: attempt, isAbandoned: isAbandoned))
   }
 
   private func currentAttempt(

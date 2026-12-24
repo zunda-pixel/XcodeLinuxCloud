@@ -42,12 +42,4 @@ struct RelativePathTests {
     #expect(Set([composed, decomposed]).count == 2)
     #expect(composed.collisionKey == decomposed.collisionKey)
   }
-
-  @Test("Only paths below a directory are inside it")
-  func containment() throws {
-    let app = try RelativePath("a/App.app")
-    #expect(try RelativePath("a/App.app/Info.plist").isInside(app))
-    #expect(try !RelativePath("a/App.app").isInside(app))
-    #expect(try !RelativePath("a/App.appx/Info.plist").isInside(app))
-  }
 }

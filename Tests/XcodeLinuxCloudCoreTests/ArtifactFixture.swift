@@ -19,7 +19,7 @@ struct ArtifactFixture {
     manifestBytes: 1 << 20, fileCount: 100, fileBytes: 1000, totalBytes: 5000)
   var overrides: [String: Any] = [:]
 
-  static let digest = SHA256Digest(of: Data())
+  static let digest = ContentDigest(of: Data())
 
   /// The JSON as a client could send it, including values that our own types cannot express.
   func json() throws -> Data {
@@ -42,7 +42,7 @@ struct ArtifactFixture {
 
   func manifest() throws -> ArtifactManifest {
     let data = try json()
-    return try ArtifactManifest(untrusted: data, id: SHA256Digest(of: data), limits: limits)
+    return try ArtifactManifest(untrusted: data, id: ContentDigest(of: data), limits: limits)
   }
 
   func expectRejection(

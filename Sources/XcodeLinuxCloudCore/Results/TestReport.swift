@@ -25,8 +25,10 @@ public struct TestReport: Hashable, Sendable, Codable {
     case passed
     case expectedFailure
     case failed
-    /// The tool reported something that does not say whether the test passed.
-    case unclear(String)
+    /// The app stopped responding. The test may have passed afterwards.
+    case stalled
+    /// The tool reported a status that this project does not know, or none at all.
+    case unknown(String)
   }
 
   public struct Failure: Hashable, Sendable, Codable {
@@ -49,8 +51,18 @@ public struct TestReport: Hashable, Sendable, Codable {
   ///
   /// Do not use this for a run that was interrupted. Its missing tests would go unnoticed.
   public var outcomeOfCompleteRun: JobOutcome {
-    if cases.contains(where: { $0.status == .failed }) { return .testsFailed }
-    let allClear = cases.allSatisfy { $0.status == .passed || $0.status == .expectedFailure }
-    return allClear && !cases.isEmpty ? .passed : .infrastructureError
+    var hasFailure = false
+    var hasStall = false
+    for testCase in cases {
+      switch testCase.status {
+      case .passed, .expectedFailure: break
+      case .failed: hasFailure = true
+      case .stalled: hasStall = true
+      // Without a known status, the run was not complete after all.
+      case .unknown: return .infrastructureError
+      }
+    }
+    if hasFailure { return .testsFailed }
+    return hasStall || cases.isEmpty ? .infrastructureError : .passed
   }
 }

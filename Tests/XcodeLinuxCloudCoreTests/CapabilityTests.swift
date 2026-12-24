@@ -11,27 +11,41 @@ struct CapabilityTests {
   let xtool = CapabilityKey("experimental.xtool")!
 
   func device(
-    _ values: [CapabilityKey: CapabilityValue], isAvailable: Bool = true
+    _ values: [CapabilityKey: CapabilityValue],
+    availability: DeviceCapabilities.Availability = .available
   ) -> RunnerCapabilities.Device {
-    .init(id: DeviceID(), capabilities: .init(isAvailable: isAvailable, values: values))
+    .init(id: DeviceID(), capabilities: .init(availability: availability, values: values))
   }
 
   func version(_ string: String) -> CapabilityValue { .version(Version(string)!) }
 
-  @Test("A device job matches the first available device that meets every requirement")
+  func request(
+    host: [CapabilityKey: CapabilityRequirement] = [:],
+    device: [CapabilityKey: CapabilityRequirement] = [:]
+  ) -> JobRequest {
+    JobRequest(
+      work: .iOSDeviceTests(artifact: ContentDigest(of: Data()), deviceRequirements: device),
+      hostRequirements: host)
+  }
+
+  @Test("A device job runs on the first available device that meets every requirement")
   func matchDevice() {
-    let wanted = device([iOS: version("18.2"), model: .text("iPhone16,1")])
+    let suitable: [CapabilityKey: CapabilityValue] = [
+      iOS: version("18.2"), model: .text("iPhone16,1"),
+    ]
+    let wanted = device(suitable)
     let runner = RunnerCapabilities(
       host: [os: .text("linux"), goIOS: version("1.3.2")],
       devices: [
-        device([iOS: version("18.2"), model: .text("iPhone16,1")], isAvailable: false),
+        device(suitable, availability: .leased),
+        device(suitable, availability: .unavailable(reason: "Cleanup failed")),
         device([iOS: version("17.7"), model: .text("iPhone16,1")]),
         wanted,
       ])
-    let requirements = JobRequirements(
+    let request = request(
       host: [os: .equals(.text("linux")), goIOS: .atLeast(Version("1.3")!)],
       device: [iOS: .atLeast(Version("18")!), model: .equals(.text("iPhone16,1"))])
-    #expect(requirements.match(runner) == .device(wanted.id))
+    #expect(request.placement(on: runner) == .device(wanted.id))
   }
 
   @Test("Requirements are not met by two devices together")
@@ -42,34 +56,43 @@ struct CapabilityTests {
         device([iOS: version("18.2"), model: .text("iPhone15,4")]),
         device([iOS: version("17.7"), model: .text("iPhone16,1")]),
       ])
-    let requirements = JobRequirements(
-      host: [:],
+    let request = request(
       device: [iOS: .atLeast(Version("18")!), model: .equals(.text("iPhone16,1"))])
-    #expect(requirements.match(runner) == nil)
+    #expect(request.placement(on: runner) == nil)
+  }
+
+  @Test("A device job without requirements still needs a device")
+  func noDevice() {
+    let host = RunnerCapabilities(host: [:], devices: [])
+    #expect(request().placement(on: host) == nil)
+    let phone = device([:])
+    #expect(
+      request().placement(on: RunnerCapabilities(host: [:], devices: [phone]))
+        == .device(phone.id))
   }
 
   @Test("A missing value or a value of another type does not match")
   func missingValue() {
-    let runner = RunnerCapabilities(host: [goIOS: .text("1.3.2")], devices: [])
-    for requirement in [
-      JobRequirements(host: [os: .equals(.text("linux"))], device: nil),
-      JobRequirements(host: [goIOS: .atLeast(Version("1")!)], device: nil),
-      JobRequirements(host: [goIOS: .equals(version("1.3.2"))], device: nil),
-      JobRequirements(host: [:], device: [:]),
+    let runner = RunnerCapabilities(host: [goIOS: .text("1.3.2")], devices: [device([:])])
+    for request in [
+      request(host: [os: .equals(.text("linux"))]),
+      request(host: [goIOS: .atLeast(Version("1")!)]),
+      request(host: [goIOS: .equals(version("1.3.2"))]),
+      request(device: [iOS: .atLeast(Version("18")!)]),
     ] {
-      #expect(requirement.match(runner) == nil)
+      #expect(request.placement(on: runner) == nil)
     }
   }
 
   @Test("An experimental capability does not stand in for the regular one")
   func experimental() {
-    let runner = RunnerCapabilities(host: [xtool: version("2.0")], devices: [])
-    let regular = JobRequirements(
-      host: [CapabilityKey("xtool")!: .atLeast(Version("1")!)], device: nil)
-    let experimental = JobRequirements(host: [xtool: .atLeast(Version("2")!)], device: nil)
+    let phone = device([:])
+    let runner = RunnerCapabilities(host: [xtool: version("2.0")], devices: [phone])
+    let regular = request(host: [CapabilityKey("xtool")!: .atLeast(Version("1")!)])
+    let experimental = request(host: [xtool: .atLeast(Version("2")!)])
     #expect(xtool.isExperimental)
-    #expect(regular.match(runner) == nil)
-    #expect(experimental.match(runner) == .host)
+    #expect(regular.placement(on: runner) == nil)
+    #expect(experimental.placement(on: runner) == .device(phone.id))
   }
 
   @Test(
@@ -124,12 +147,13 @@ struct TestReportTests {
       })
   }
 
-  @Test("Only a report in which every test clearly passed is a pass")
+  @Test("Only a report in which every test is known to have passed is a pass")
   func outcomes() {
     #expect(report(.passed, .expectedFailure).outcomeOfCompleteRun == .passed)
     #expect(report(.passed, .failed).outcomeOfCompleteRun == .testsFailed)
-    #expect(report(.unclear("stalled"), .failed).outcomeOfCompleteRun == .testsFailed)
-    #expect(report(.passed, .unclear("stalled")).outcomeOfCompleteRun == .infrastructureError)
+    #expect(report(.stalled, .failed).outcomeOfCompleteRun == .testsFailed)
+    #expect(report(.passed, .stalled).outcomeOfCompleteRun == .infrastructureError)
+    #expect(report(.failed, .unknown("")).outcomeOfCompleteRun == .infrastructureError)
     #expect(report().outcomeOfCompleteRun == .infrastructureError)
   }
 }

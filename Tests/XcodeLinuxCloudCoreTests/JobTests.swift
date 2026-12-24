@@ -5,19 +5,19 @@ import XcodeLinuxCloudCore
 @Suite("Job lifecycle")
 struct JobTests {
   let runner = RunnerID()
+  let placement = JobPlacement.device(DeviceID())
+  let report = ContentDigest(of: Data("report".utf8))
 
   func queued(maximumAttempts: Int = 3) -> Job {
-    let artifact = SHA256Digest(of: Data("manifest".utf8))
+    let artifact = ContentDigest(of: Data("manifest".utf8))
     return Job(
-      request: JobRequest(
-        work: .iOSDeviceTests(artifact: artifact),
-        requirements: JobRequirements(host: [:], device: [:])),
+      request: JobRequest(work: .iOSDeviceTests(artifact: artifact, deviceRequirements: [:])),
       maximumAttempts: maximumAttempts)
   }
 
   func assigned(maximumAttempts: Int = 3) throws -> Job {
     var job = queued(maximumAttempts: maximumAttempts)
-    try job.assign(to: runner)
+    try job.assign(to: runner, placement: placement)
     return job
   }
 
@@ -29,18 +29,45 @@ struct JobTests {
 
   func finished() throws -> Job {
     var job = try running()
-    try job.reportOutcome(.passed, attempt: 1, runner: runner)
+    try job.reportConclusion(JobConclusion(.passed), attempt: 1, runner: runner)
     try job.finishCleanup(attempt: 1, runner: runner)
     return job
   }
 
-  @Test("A run ends with the reported outcome after cleanup", arguments: JobOutcome.allCases)
+  func ending(_ job: Job) throws -> Job.Ending {
+    guard case .finished(let ending) = job.state else {
+      throw TestError("The job is not finished: \(job.state)")
+    }
+    return ending
+  }
+
+  struct TestError: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+  }
+
+  static let deviceTestOutcomes = JobOutcome.allCases.filter { $0 != .buildFailed }
+
+  @Test(
+    "A run ends with the reported outcome and reason after cleanup", arguments: deviceTestOutcomes)
   func completeRun(outcome: JobOutcome) throws {
     var job = try running()
-    try job.reportOutcome(outcome, attempt: 1, runner: runner)
-    #expect(job.state != .finished(outcome))
+    let conclusion = JobConclusion(outcome, reason: "Because")
+    try job.reportConclusion(conclusion, attempt: 1, runner: runner)
+    #expect(throws: TestError.self) { try ending(job) }
     try job.finishCleanup(attempt: 1, runner: runner)
-    #expect(job.state == .finished(outcome))
+    let ending = try ending(job)
+    #expect(ending.conclusion == conclusion)
+    #expect(ending.attempt?.placement == placement)
+    #expect(!ending.mayStillBeRunning)
+  }
+
+  @Test("A job that only runs tests cannot end with a build failure")
+  func buildFailure() throws {
+    var job = try running()
+    #expect(throws: Job.TransitionError.notAllowed) {
+      try job.reportConclusion(JobConclusion(.buildFailed), attempt: 1, runner: runner)
+    }
   }
 
   @Test("Repeating a request to start gives the same answer")
@@ -54,14 +81,14 @@ struct JobTests {
   @Test("A cancelled job never starts on the device")
   func cancelledBeforeStart() throws {
     var job = try assigned()
-    try job.requestCancellation()
+    #expect(try job.requestCancellation() == .requested)
     #expect(try job.requestStart(attempt: 1, runner: runner) == .refused)
     #expect(throws: Job.TransitionError.notAllowed) {
-      try job.reportOutcome(.passed, attempt: 1, runner: runner)
+      try job.reportConclusion(JobConclusion(.passed), attempt: 1, runner: runner)
     }
-    try job.reportOutcome(.cancelled, attempt: 1, runner: runner)
+    try job.reportConclusion(JobConclusion(.cancelled), attempt: 1, runner: runner)
     try job.finishCleanup(attempt: 1, runner: runner)
-    #expect(job.state == .finished(.cancelled))
+    #expect(try ending(job).conclusion.outcome == .cancelled)
   }
 
   @Test("A lost confirmation followed by a cancellation refuses the repeated request")
@@ -71,108 +98,152 @@ struct JobTests {
     #expect(try job.requestStart(attempt: 1, runner: runner) == .refused)
   }
 
-  @Test("A queued job is cancelled at once")
-  func cancelInQueue() throws {
-    var job = queued()
-    try job.requestCancellation()
-    #expect(job.state == .finished(.cancelled))
-  }
-
-  @Test("A queued job that waits too long times out")
-  func expireInQueue() throws {
-    var job = queued()
-    try job.expireInQueue()
-    #expect(job.state == .finished(.timedOut))
+  @Test("A job in the queue ends at once when it is cancelled or waits too long")
+  func endInQueue() throws {
+    var cancelled = queued()
+    #expect(try cancelled.requestCancellation() == .cancelled)
+    #expect(try ending(cancelled).conclusion.outcome == .cancelled)
+    var expired = queued()
+    try expired.expireInQueue()
+    #expect(try ending(expired).conclusion.outcome == .timedOut)
+    #expect(try ending(expired).attempt == nil)
   }
 
   @Test("The first outcome wins, and the same report may arrive twice")
   func firstOutcomeWins() throws {
     var job = try running()
-    try job.reportOutcome(.passed, attempt: 1, runner: runner)
-    try job.reportOutcome(.passed, attempt: 1, runner: runner)
+    try job.reportConclusion(JobConclusion(.passed), attempt: 1, runner: runner)
+    try job.reportConclusion(JobConclusion(.passed), attempt: 1, runner: runner)
     #expect(throws: Job.TransitionError.outcomeAlreadyDecided(.passed)) {
-      try job.reportOutcome(.timedOut, attempt: 1, runner: runner)
+      try job.reportConclusion(JobConclusion(.timedOut), attempt: 1, runner: runner)
     }
-    try job.requestCancellation()
+    #expect(try job.requestCancellation() == .tooLate)
     try job.finishCleanup(attempt: 1, runner: runner)
-    #expect(job.state == .finished(.passed))
+    #expect(try ending(job).conclusion.outcome == .passed)
   }
 
-  @Test("Results of a job that never started are rejected", arguments: JobOutcome.allCases)
+  @Test("Results of a job that never started are rejected", arguments: deviceTestOutcomes)
   func outcomeBeforeStart(outcome: JobOutcome) throws {
     var job = try assigned()
-    if [.passed, .testsFailed, .buildFailed].contains(outcome) {
+    if [.passed, .testsFailed].contains(outcome) {
       #expect(throws: Job.TransitionError.notAllowed) {
-        try job.reportOutcome(outcome, attempt: 1, runner: runner)
+        try job.reportConclusion(JobConclusion(outcome), attempt: 1, runner: runner)
       }
     } else {
-      try job.reportOutcome(outcome, attempt: 1, runner: runner)
+      try job.reportConclusion(JobConclusion(outcome), attempt: 1, runner: runner)
     }
   }
 
   @Test("Losing a runner before the start queues the job again, up to the limit")
   func loseAssignedRunner() throws {
-    var job = queued(maximumAttempts: 2)
-    try job.assign(to: runner)
+    var job = try assigned(maximumAttempts: 2)
     try job.loseRunner(attempt: 1, runner: runner)
     #expect(job.state == .queued)
-    #expect(try job.assign(to: runner).number == 2)
+    #expect(try job.assign(to: runner, placement: placement).number == 2)
     try job.loseRunner(attempt: 2, runner: runner)
-    #expect(job.state == .finished(.infrastructureError))
+    let ending = try ending(job)
+    #expect(ending.conclusion.outcome == .infrastructureError)
+    #expect(ending.conclusion.reason != nil)
+    #expect(!ending.mayStillBeRunning)
   }
 
-  @Test("Losing a runner during a run never queues the job again")
+  @Test("Losing a runner during a run ends the job, which may still be active on the device")
   func loseRunningRunner() throws {
     var job = try running()
     try job.loseRunner(attempt: 1, runner: runner)
-    #expect(job.state == .finished(.infrastructureError))
+    let ending = try ending(job)
+    #expect(ending.conclusion.outcome == .infrastructureError)
+    #expect(ending.mayStillBeRunning)
   }
 
-  @Test("Losing a runner after a cancellation cancels the job", arguments: [false, true])
-  func loseRunnerAfterCancellation(isRunning: Bool) throws {
-    var job = try isRunning ? running() : assigned()
-    try job.requestCancellation()
-    try job.loseRunner(attempt: 1, runner: runner)
-    #expect(job.state == .finished(.cancelled))
-  }
-
-  @Test("Losing a runner during cleanup keeps the outcome, even with a cancellation")
-  func loseRunnerDuringCleanup() throws {
-    var job = try running()
-    try job.requestCancellation()
-    try job.reportOutcome(.passed, attempt: 1, runner: runner)
-    try job.loseRunner(attempt: 1, runner: runner)
-    #expect(job.state == .finished(.passed))
-  }
-
-  @Test("An overdue attempt ends with its outcome, or as an infrastructure error")
-  func overdue() throws {
-    var undecided = try running()
-    try undecided.endOverdueAttempt(attempt: 1, runner: runner)
-    #expect(undecided.state == .finished(.infrastructureError))
-
-    var decided = try running()
-    try decided.reportOutcome(.testsFailed, attempt: 1, runner: runner)
-    try decided.endOverdueAttempt(attempt: 1, runner: runner)
-    #expect(decided.state == .finished(.testsFailed))
-  }
-
-  /// Every change that a runner can ask for.
-  static let runnerChanges: [@Sendable (inout Job, Int, RunnerID) throws -> Void] = [
-    { job, attempt, runner in _ = try job.requestStart(attempt: attempt, runner: runner) },
-    { job, attempt, runner in
-      try job.reportOutcome(.infrastructureError, attempt: attempt, runner: runner)
-    },
-    { job, attempt, runner in try job.finishCleanup(attempt: attempt, runner: runner) },
+  /// The two ways in which the coordinator gives up on a runner.
+  static let abandonments: [@Sendable (inout Job, Int, RunnerID) throws -> Void] = [
     { job, attempt, runner in try job.loseRunner(attempt: attempt, runner: runner) },
     { job, attempt, runner in try job.endOverdueAttempt(attempt: attempt, runner: runner) },
   ]
 
-  @Test("Reports from an old attempt or another runner change nothing", arguments: 0..<5)
+  @Test("Giving up on a runner after a cancellation cancels the job", arguments: 0..<2)
+  func abandonAfterCancellation(index: Int) throws {
+    for var job in [try running(), try assigned()] {
+      try job.requestCancellation()
+      try Self.abandonments[index](&job, 1, runner)
+      #expect(try ending(job).conclusion.outcome == .cancelled)
+    }
+  }
+
+  @Test("Giving up on a runner during cleanup keeps the outcome", arguments: 0..<2)
+  func abandonDuringCleanup(index: Int) throws {
+    var job = try running()
+    try job.requestCancellation()
+    try job.reportConclusion(JobConclusion(.testsFailed), attempt: 1, runner: runner)
+    try Self.abandonments[index](&job, 1, runner)
+    #expect(try ending(job).conclusion.outcome == .testsFailed)
+    #expect(try ending(job).mayStillBeRunning)
+  }
+
+  @Test("One late report is accepted, may be sent again, and does not change the outcome")
+  func lateReport() throws {
+    var job = try running()
+    try job.loseRunner(attempt: 1, runner: runner)
+    let conclusion = try ending(job).conclusion
+    #expect(throws: Job.TransitionError.staleAttempt) {
+      try job.acceptLateReport(report, attempt: 1, runner: RunnerID())
+    }
+    #expect(throws: Job.TransitionError.staleAttempt) {
+      try job.acceptLateReport(report, attempt: 2, runner: runner)
+    }
+    #expect(try job.acceptLateReport(report, attempt: 1, runner: runner) == .accepted)
+    #expect(try job.acceptLateReport(report, attempt: 1, runner: runner) == .alreadyAccepted)
+    #expect(throws: Job.TransitionError.notAllowed) {
+      try job.acceptLateReport(
+        ContentDigest(of: Data("other".utf8)), attempt: 1, runner: runner)
+    }
+    #expect(try ending(job).conclusion == conclusion)
+    #expect(try !ending(job).mayStillBeRunning)
+  }
+
+  @Test("A job that ended normally accepts no late report")
+  func unexpectedLateReport() throws {
+    var inQueue = queued()
+    try inQueue.requestCancellation()
+    for var job in [try finished(), try running(), queued(), inQueue] {
+      #expect(throws: Job.TransitionError.notAllowed) {
+        try job.acceptLateReport(report, attempt: 1, runner: runner)
+      }
+    }
+  }
+
+  @Test("The runner may repeat the end of cleanup, but only after a normal end")
+  func repeatedCleanup() throws {
+    var job = try finished()
+    let before = job
+    try job.finishCleanup(attempt: 1, runner: runner)
+    #expect(job == before)
+    #expect(throws: Job.TransitionError.notAllowed) {
+      try job.finishCleanup(attempt: 1, runner: RunnerID())
+    }
+    var lost = try running()
+    try lost.loseRunner(attempt: 1, runner: runner)
+    #expect(throws: Job.TransitionError.notAllowed) {
+      try lost.finishCleanup(attempt: 1, runner: runner)
+    }
+  }
+
+  /// Every change that a runner can cause, except those with rules of their own.
+  static let runnerChanges: [@Sendable (inout Job, Int, RunnerID) throws -> Void] =
+    abandonments + [
+      { job, attempt, runner in _ = try job.requestStart(attempt: attempt, runner: runner) },
+      { job, attempt, runner in
+        try job.reportConclusion(
+          JobConclusion(.infrastructureError), attempt: attempt, runner: runner)
+      },
+    ]
+
+  @Test("Reports from an old attempt or another runner change nothing", arguments: 0..<4)
   func staleReports(index: Int) throws {
     var job = try assigned()
     try job.loseRunner(attempt: 1, runner: runner)
-    try job.assign(to: runner)
+    try job.assign(to: runner, placement: placement)
     let before = job
     let change = Self.runnerChanges[index]
     #expect(throws: Job.TransitionError.staleAttempt) { try change(&job, 1, runner) }
@@ -181,7 +252,7 @@ struct JobTests {
     #expect(job == before)
   }
 
-  @Test("A finished or queued job accepts no change from a runner", arguments: 0..<5)
+  @Test("A finished or queued job accepts no change from a runner", arguments: 0..<4)
   func changesWithoutAttempt(index: Int) throws {
     let change = Self.runnerChanges[index]
     for var job in [try finished(), queued()] {
@@ -195,7 +266,9 @@ struct JobTests {
   func changesAfterEnd() throws {
     var job = try finished()
     let before = job
-    #expect(throws: Job.TransitionError.notAllowed) { try job.assign(to: runner) }
+    #expect(throws: Job.TransitionError.notAllowed) {
+      try job.assign(to: runner, placement: placement)
+    }
     #expect(throws: Job.TransitionError.notAllowed) { try job.requestCancellation() }
     #expect(throws: Job.TransitionError.notAllowed) { try job.expireInQueue() }
     #expect(job == before)
@@ -204,7 +277,9 @@ struct JobTests {
   @Test("An active job is not assigned twice and does not expire in the queue")
   func activeJob() throws {
     for var job in [try assigned(), try running()] {
-      #expect(throws: Job.TransitionError.notAllowed) { try job.assign(to: RunnerID()) }
+      #expect(throws: Job.TransitionError.notAllowed) {
+        try job.assign(to: RunnerID(), placement: placement)
+      }
       #expect(throws: Job.TransitionError.notAllowed) { try job.expireInQueue() }
     }
   }
@@ -219,11 +294,32 @@ struct JobTests {
 
   @Test("A job survives being stored and read again")
   func coding() throws {
-    var job = try running()
-    try job.requestCancellation()
-    for job in [queued(), job, try finished()] {
+    var cancelled = try running()
+    try cancelled.requestCancellation()
+    var lost = try running()
+    try lost.loseRunner(attempt: 1, runner: runner)
+    _ = try lost.acceptLateReport(report, attempt: 1, runner: runner)
+    for job in [queued(), cancelled, try finished(), lost] {
       let data = try JSONEncoder().encode(job)
       #expect(try JSONDecoder().decode(Job.self, from: data) == job)
     }
+  }
+}
+
+@Suite("Time limits")
+struct TimeLimitsTests {
+  let maximum = TimeLimits(queue: 100, preparation: 50, run: 200, cleanup: 30)
+
+  @Test("A job can shorten its limits but not extend them")
+  func shorten() {
+    let request = RequestedTimeLimits(queue: 10, preparation: 1000, run: nil)
+    #expect(
+      maximum.shortened(by: request)
+        == TimeLimits(queue: 10, preparation: 50, run: 200, cleanup: 30))
+  }
+
+  @Test("A negative wish counts as zero")
+  func negative() {
+    #expect(maximum.shortened(by: RequestedTimeLimits(run: -5)).run == 0)
   }
 }

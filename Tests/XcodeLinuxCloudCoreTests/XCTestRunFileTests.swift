@@ -41,7 +41,12 @@ struct XCTestRunFileTests {
       "TestHostBundleIdentifier": "com.example.AppUITests.xctrunner",
       "TestHostPath": "__TESTROOT__/Debug-iphoneos/AppUITests-Runner.app",
       "UITargetAppCommandLineArguments": [String](),
-      "UITargetAppEnvironmentVariables": ["SERVER": "test"],
+      "ProductModuleName": "AppUITests",
+      "TestBundlePath": "__TESTHOST__/PlugIns/AppUITests.xctest",
+      "TestingEnvironmentVariables": [String: String](),
+      "UITargetAppEnvironmentVariables": [
+        "APP_DISTRIBUTOR_ID_OVERRIDE": "com.apple.AppStore"
+      ],
       "UITargetAppPath": "__TESTROOT__/Debug-iphoneos/App.app",
     ] as [String: any Sendable]
   ) { $1 }
@@ -138,9 +143,27 @@ struct XCTestRunFileTests {
     expectRefusal(
       .unsupportedSetting("UITargetAppCommandLineArguments"),
       ["UITargetAppCommandLineArguments": ["-reset"]], base: Self.uiTest)
+    // go-ios would give this to the test runner instead of the app.
+    expectRefusal(
+      .unsupportedSetting("UITargetAppEnvironmentVariables.SERVER"),
+      ["UITargetAppEnvironmentVariables": ["SERVER": "test"]], base: Self.uiTest)
+    expectRefusal(
+      .unsupportedSetting("ProductModuleName"), ["ProductModuleName": "OtherTests"])
   }
 
-  @Test("A UI test may set environment variables, because go-ios passes them on")
+  @Test(
+    "Variables that would break the runner of a UI test are refused",
+    arguments: [
+      ("DYLD_INSERT_LIBRARIES", "libclang_rt.asan_ios.dylib"), ("XCTestSessionIdentifier", "x"),
+      ("DATA", "__TESTROOT__/data"),
+    ])
+  func reservedVariables(name: String, value: String) {
+    expectRefusal(
+      .unsupportedSetting("EnvironmentVariables.\(name)"),
+      ["EnvironmentVariables": [name: value]], base: Self.uiTest)
+  }
+
+  @Test("The runner of a UI test may get variables, because go-ios passes them on")
   func uiTestEnvironment() throws {
     let target = Self.uiTest.merging(["EnvironmentVariables": ["SERVER": "test"]]) { $1 }
     #expect(throws: Never.self) { try read(version2([target])) }
@@ -177,6 +200,16 @@ struct XCTestRunFileTests {
     for path in ["/Applications/App.app", "__TESTROOT__/../App.app", "__TESTROOT__App.app"] {
       expectRefusal(.invalidValue("TestHostPath"), ["TestHostPath": path])
     }
+  }
+
+  @Test(
+    "A test bundle is accepted only where go-ios looks for it",
+    arguments: [
+      "__TESTROOT__/Elsewhere/AppTests.xctest", "__TESTHOST__/PlugIns/AppTests.bundle",
+      "__TESTHOST__/PlugIns/a/AppTests.xctest", "__TESTHOST__/PlugIns/.xctest", "AppTests.xctest",
+    ])
+  func testBundlePath(path: String) {
+    expectRefusal(.invalidValue("TestBundlePath"), ["TestBundlePath": path])
   }
 
   @Test("Settings with an unexpected type are refused")

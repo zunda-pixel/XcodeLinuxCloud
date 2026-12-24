@@ -71,11 +71,19 @@ public enum CapabilityRequirement: Hashable, Sendable, Codable {
 }
 
 public struct DeviceCapabilities: Hashable, Sendable, Codable {
-  public var isAvailable: Bool
+  public var availability: Availability
   public var values: [CapabilityKey: CapabilityValue]
 
-  public init(isAvailable: Bool, values: [CapabilityKey: CapabilityValue]) {
-    self.isAvailable = isAvailable
+  public enum Availability: Hashable, Sendable, Codable {
+    case available
+    /// A job holds the lease.
+    case leased
+    /// The device needs attention. The reason must not contain its UDID, serial number, or name.
+    case unavailable(reason: String)
+  }
+
+  public init(availability: Availability, values: [CapabilityKey: CapabilityValue]) {
+    self.availability = availability
     self.values = values
   }
 }
@@ -100,40 +108,8 @@ public struct RunnerCapabilities: Hashable, Sendable, Codable {
   }
 }
 
-/// What a job needs from a runner and, if it uses a device, from that one device.
-public struct JobRequirements: Hashable, Sendable, Codable {
-  public var host: [CapabilityKey: CapabilityRequirement]
-  /// `nil` if the job needs no device. An empty dictionary accepts any available device.
-  public var device: [CapabilityKey: CapabilityRequirement]?
-
-  public init(
-    host: [CapabilityKey: CapabilityRequirement],
-    device: [CapabilityKey: CapabilityRequirement]?
-  ) {
-    self.host = host
-    self.device = device
-  }
-
-  public enum Match: Hashable, Sendable {
-    case host
-    case device(DeviceID)
-  }
-
-  /// Returns where the job can run, or `nil` if the runner cannot take it now.
-  public func match(_ runner: RunnerCapabilities) -> Match? {
-    guard Self.isSatisfied(host, by: runner.host) else { return nil }
-    guard let device else { return .host }
-    let candidate = runner.devices.first { candidate in
-      candidate.capabilities.isAvailable
-        && Self.isSatisfied(device, by: candidate.capabilities.values)
-    }
-    return candidate.map { .device($0.id) }
-  }
-
-  private static func isSatisfied(
-    _ requirements: [CapabilityKey: CapabilityRequirement],
-    by values: [CapabilityKey: CapabilityValue]
-  ) -> Bool {
-    requirements.allSatisfy { key, requirement in requirement.isSatisfied(by: values[key]) }
+extension [CapabilityKey: CapabilityRequirement] {
+  func areSatisfied(by values: [CapabilityKey: CapabilityValue]) -> Bool {
+    allSatisfy { key, requirement in requirement.isSatisfied(by: values[key]) }
   }
 }

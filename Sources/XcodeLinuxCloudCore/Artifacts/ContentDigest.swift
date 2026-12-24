@@ -2,7 +2,7 @@ import Crypto
 import Foundation
 
 /// A SHA-256 digest, written as 64 lowercase hexadecimal digits.
-public struct SHA256Digest: Hashable, Sendable, Codable, CustomStringConvertible {
+public struct ContentDigest: Hashable, Sendable, Codable, CustomStringConvertible {
   public let hexadecimal: String
 
   /// Accepts only the lowercase form, so that a digest has one spelling.
@@ -33,7 +33,7 @@ public struct SHA256Digest: Hashable, Sendable, Codable, CustomStringConvertible
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.singleValueContainer()
-    guard let digest = SHA256Digest(hexadecimal: try container.decode(String.self)) else {
+    guard let digest = ContentDigest(hexadecimal: try container.decode(String.self)) else {
       throw DecodingError.dataCorruptedError(
         in: container, debugDescription: "Not a lowercase SHA-256 digest")
     }

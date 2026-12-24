@@ -68,7 +68,7 @@ A runner advertises facts as typed keys and values, such as the OS, architecture
 
 ### Time limits
 
-Waiting in the queue, preparing, running, and cleaning up have separate limits. The owner sets the maximum, and a job can only ask for less. The coordinator enforces the limit for the queue, and the runner enforces the others. If a runner exceeds them by a margin and no outcome is stored, the coordinator ends the job as `infrastructureError`. When a job is submitted and no connected runner matches it, the CLI says so at once.
+Waiting in the queue, preparing, running, and cleaning up have separate limits. The owner sets the maximum. A job can ask for less, except for cleaning up, which protects the device. The coordinator enforces the limit for the queue, and the runner enforces the others. If a runner exceeds them by a margin and no outcome is stored, the coordinator ends the job as `infrastructureError`, or as `cancelled` if a cancellation is stored. When a job is submitted and no connected runner matches it, the CLI says so at once.
 
 ### Cancellation
 

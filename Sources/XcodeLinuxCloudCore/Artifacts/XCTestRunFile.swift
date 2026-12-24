@@ -45,6 +45,12 @@ public struct XCTestRunFile: Hashable, Sendable {
       throw .appNotInArtifact("TestHostBundleIdentifier")
     }
 
+    let bundleName = try Self.testBundleName(target["TestBundlePath"])
+    // go-ios derives the module from the file name instead of reading it.
+    if let module = target["ProductModuleName"]?.string, module != bundleName {
+      throw .unsupportedSetting("ProductModuleName")
+    }
+
     var appPath: RelativePath?
     if let value = target["UITargetAppPath"], !value.isEmpty {
       let path = try Self.path(value, "UITargetAppPath", manifest)
@@ -106,7 +112,7 @@ public struct XCTestRunFile: Hashable, Sendable {
   ) throws(Refusal) {
     switch name {
     // go-ios uses these.
-    case "TestHostBundleIdentifier", "TestBundlePath", "UITargetAppPath":
+    case "TestHostBundleIdentifier", "TestBundlePath", "ProductModuleName", "UITargetAppPath":
       guard value.string != nil else { throw .invalidValue(name) }
     case "OnlyTestIdentifiers", "SkipTestIdentifiers", "CommandLineArguments":
       guard let items = value.array, items.allSatisfy({ $0.string != nil }) else {
@@ -115,14 +121,16 @@ public struct XCTestRunFile: Hashable, Sendable {
     case "IsUITestBundle":
       guard case .boolean = value else { throw .invalidValue(name) }
 
-    // go-ios uses these only for UI tests.
+    // go-ios passes the first two only to the runner of a UI test, and the third to no app at all.
     case "EnvironmentVariables", "TestingEnvironmentVariables", "UITargetAppEnvironmentVariables":
       guard let variables = value.dictionary, variables.values.allSatisfy({ $0.string != nil })
       else { throw .invalidValue(name) }
-      guard !isUITest else { break }
-      for (variable, content) in variables.sorted(by: { $0.key < $1.key })
-      where !isSetByXcode(variable, content.string ?? "") {
-        throw .unsupportedSetting("\(name).\(variable)")
+      let isPassedOn = isUITest && name != "UITargetAppEnvironmentVariables"
+      for (variable, content) in variables.sorted(by: { $0.key < $1.key }) {
+        let content = content.string ?? ""
+        guard isPassedOn ? canPassOn(variable, content) : isSetByXcode(variable, content) else {
+          throw .unsupportedSetting("\(name).\(variable)")
+        }
       }
 
     // Dropping these does not change what a test does.
@@ -130,7 +138,7 @@ public struct XCTestRunFile: Hashable, Sendable {
       "BundleIdentifiersForCrashReportEmphasis", "ClangProfileDataDirectoryPath",
       "DefaultTestExecutionTimeAllowance", "DependentProductPaths", "DiagnosticCollectionPolicy",
       "IsAppHostedTestBundle", "IsXCTRunnerHostedTestBundle", "MaximumTestExecutionTimeAllowance",
-      "ParallelizationEnabled", "PreferredScreenCaptureFormat", "ProductModuleName",
+      "ParallelizationEnabled", "PreferredScreenCaptureFormat",
       "SystemAttachmentLifetime", "TestHostPath", "ToolchainsSettingValue",
       "UserAttachmentLifetime":
       break
@@ -148,7 +156,16 @@ public struct XCTestRunFile: Hashable, Sendable {
     }
   }
 
-  /// Whether Xcode adds this variable to every unit test by itself.
+  /// Whether go-ios can give this variable to the runner of a UI test without breaking it.
+  private static func canPassOn(_ name: String, _ value: String) -> Bool {
+    // go-ios lets these replace its own values, without which the runner cannot start.
+    guard !["DYLD_", "XCTest", "XCInject"].contains(where: name.hasPrefix) else { return false }
+    // Xcode would replace a placeholder such as __TESTROOT__. go-ios passes it on as it is.
+    return !["__TESTROOT__", "__TESTHOST__", "__TESTBUNDLE__", "__PLATFORMS__", "__DERIVEDDATA__"]
+      .contains(where: value.contains)
+  }
+
+  /// Whether Xcode adds this variable to every test by itself.
   private static func isSetByXcode(_ name: String, _ value: String) -> Bool {
     switch name {
     case "APP_DISTRIBUTOR_ID_OVERRIDE": value == "com.apple.AppStore"
@@ -161,6 +178,21 @@ public struct XCTestRunFile: Hashable, Sendable {
       value == "__TESTHOST__/Frameworks/libXCTestBundleInject.dylib"
     default: false
     }
+  }
+
+  /// Reads the name in `__TESTHOST__/PlugIns/Name.xctest`, the only place where go-ios looks.
+  private static func testBundleName(_ value: PropertyListValue?) throws(Refusal) -> String {
+    let prefix = "__TESTHOST__/PlugIns/"
+    let suffix = ".xctest"
+    guard let string = value?.string, string.hasPrefix(prefix), string.hasSuffix(suffix) else {
+      throw .invalidValue("TestBundlePath")
+    }
+    let file = String(string.dropFirst(prefix.count))
+    let name = String(file.dropLast(suffix.count))
+    guard !name.isEmpty, !file.utf8.contains(UInt8(ascii: "/")),
+      (try? RelativePath(file)) != nil
+    else { throw .invalidValue("TestBundlePath") }
+    return name
   }
 
   /// Resolves a path such as `__TESTROOT__/Debug-iphoneos/App.app`.

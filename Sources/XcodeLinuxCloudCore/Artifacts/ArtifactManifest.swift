@@ -23,10 +23,10 @@ public struct ArtifactManifest: Hashable, Sendable {
   public struct File: Hashable, Sendable, Codable {
     public let path: RelativePath
     public let size: Int64
-    public let sha256: SHA256Digest
+    public let sha256: ContentDigest
     public let isExecutable: Bool
 
-    public init(path: RelativePath, size: Int64, sha256: SHA256Digest, isExecutable: Bool) {
+    public init(path: RelativePath, size: Int64, sha256: ContentDigest, isExecutable: Bool) {
       self.path = path
       self.size = size
       self.sha256 = sha256
@@ -96,11 +96,11 @@ public struct ArtifactManifest: Hashable, Sendable {
   ///
   /// - Parameter id: The digest that names the artifact, such as the one in the job.
   public init(
-    untrusted data: Data, id: SHA256Digest, limits: Limits
+    untrusted data: Data, id: ContentDigest, limits: Limits
   ) throws(Rejection) {
     // Check the size before the parser sees the data.
     guard data.count <= limits.manifestBytes else { throw .manifestTooLarge }
-    guard SHA256Digest(of: data) == id else { throw .digestMismatch }
+    guard ContentDigest(of: data) == id else { throw .digestMismatch }
 
     let content: Content
     do {
@@ -123,7 +123,7 @@ public struct ArtifactManifest: Hashable, Sendable {
   }
 
   /// Returns the bytes to send and the digest that identifies them.
-  public func encoded() throws -> (data: Data, id: SHA256Digest) {
+  public func encoded() throws -> (data: Data, id: ContentDigest) {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     let data = try encoder.encode(
@@ -131,7 +131,7 @@ public struct ArtifactManifest: Hashable, Sendable {
         formatVersion: Self.formatVersion, kind: kind, files: files, xctestrun: xctestrun,
         bundles: bundles, xcodeVersion: xcodeVersion, sdkVersion: sdkVersion,
         minimumIOSVersion: minimumIOSVersion))
-    return (data, SHA256Digest(of: data))
+    return (data, ContentDigest(of: data))
   }
 
   private struct FormatVersion: Decodable {

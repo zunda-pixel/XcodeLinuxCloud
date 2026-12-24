@@ -55,7 +55,7 @@ struct ArtifactManifestTests {
     let data = Data(json.replacing(original, with: replacement).utf8)
     #expect(throws: ArtifactManifest.Rejection.malformed) {
       try ArtifactManifest(
-        untrusted: data, id: SHA256Digest(of: data), limits: ArtifactFixture().limits)
+        untrusted: data, id: ContentDigest(of: data), limits: ArtifactFixture().limits)
     }
   }
 
@@ -69,7 +69,7 @@ struct ArtifactManifestTests {
   func notJSON(data: Data) {
     #expect(throws: ArtifactManifest.Rejection.malformed) {
       try ArtifactManifest(
-        untrusted: data, id: SHA256Digest(of: data), limits: ArtifactFixture().limits)
+        untrusted: data, id: ContentDigest(of: data), limits: ArtifactFixture().limits)
     }
   }
 
@@ -82,7 +82,7 @@ struct ArtifactManifestTests {
       while let range = data.range(of: name) { data.replaceSubrange(range, with: replacement) }
       #expect(throws: ArtifactManifest.Rejection.malformed) {
         try ArtifactManifest(
-          untrusted: data, id: SHA256Digest(of: data), limits: ArtifactFixture().limits)
+          untrusted: data, id: ContentDigest(of: data), limits: ArtifactFixture().limits)
       }
     }
   }
@@ -203,7 +203,7 @@ struct ArtifactManifestTests {
     #expect(throws: ArtifactManifest.ContentProblem.sizeMismatch(path)) {
       try manifest.check(changed)
     }
-    changed[path] = .init(size: 10, sha256: SHA256Digest(of: Data("x".utf8)))
+    changed[path] = .init(size: 10, sha256: ContentDigest(of: Data("x".utf8)))
     #expect(throws: ArtifactManifest.ContentProblem.digestMismatch(path)) {
       try manifest.check(changed)
     }
@@ -214,22 +214,25 @@ struct ArtifactManifestTests {
     }
   }
 
-  @Test("The Info.plist of an app must have the identifier from the manifest")
+  @Test("The names of an app are read only if its identifier matches the manifest")
   func infoPlist() throws {
     let manifest = try ArtifactFixture().manifest()
     let bundle = manifest.bundles[0]
     func plist(_ content: [String: Any]) throws -> Data {
       try PropertyListSerialization.data(fromPropertyList: content, format: .binary, options: 0)
     }
-    #expect(throws: Never.self) {
-      try manifest.check(infoPlist: plist(["CFBundleIdentifier": "com.example.App"]), of: bundle)
-    }
+    let names = try manifest.appNames(
+      infoPlist: plist(["CFBundleIdentifier": "com.example.App", "CFBundleName": "App"]),
+      of: bundle)
+    #expect(names.bundleIdentifier == bundle.bundleIdentifier)
+    #expect(names.bundleName == "App")
     #expect(throws: ArtifactManifest.ContentProblem.bundleIdentifierMismatch(bundle.path)) {
-      try manifest.check(infoPlist: plist(["CFBundleIdentifier": "com.example.Mail"]), of: bundle)
+      try manifest.appNames(
+        infoPlist: plist(["CFBundleIdentifier": "com.example.Mail"]), of: bundle)
     }
     for data in [try plist([:]), Data("not a plist".utf8)] {
       #expect(throws: ArtifactManifest.ContentProblem.unreadableInfoPlist(bundle.path)) {
-        try manifest.check(infoPlist: data, of: bundle)
+        try manifest.appNames(infoPlist: data, of: bundle)
       }
     }
   }
@@ -237,10 +240,10 @@ struct ArtifactManifestTests {
   @Test("A digest is the lowercase SHA-256 of the data")
   func digest() {
     let known = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    #expect(SHA256Digest(of: Data("abc".utf8)).hexadecimal == known)
-    #expect(SHA256Digest(hexadecimal: known) != nil)
-    #expect(SHA256Digest(hexadecimal: known.uppercased()) == nil)
-    #expect(SHA256Digest(hexadecimal: String(known.dropLast())) == nil)
-    #expect(SHA256Digest(hexadecimal: String(known.dropLast()) + "g") == nil)
+    #expect(ContentDigest(of: Data("abc".utf8)).hexadecimal == known)
+    #expect(ContentDigest(hexadecimal: known) != nil)
+    #expect(ContentDigest(hexadecimal: known.uppercased()) == nil)
+    #expect(ContentDigest(hexadecimal: String(known.dropLast())) == nil)
+    #expect(ContentDigest(hexadecimal: String(known.dropLast()) + "g") == nil)
   }
 }
