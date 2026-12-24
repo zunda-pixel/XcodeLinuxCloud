@@ -1,0 +1,42 @@
+name: Task
+description: Plan a feature, investigation, or maintenance task
+title: "[AREA-000] "
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What should be possible or known when this is done?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: List conditions that someone can verify.
+      value: "- [ ] "
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies
+      description: List blocking issues and related ADRs, or write "None". A maintainer also records blockers as GitHub issue dependencies.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification plan
+      description: Name the builds, tests, and device checks, and say whether a security review is needed.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched existing issues and PRs for duplicates.
+          required: true
+        - label: This issue contains no credentials, signing identities, device identifiers, or pairing records.
+          required: true

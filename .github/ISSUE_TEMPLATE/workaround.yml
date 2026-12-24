@@ -1,0 +1,33 @@
+name: Workaround
+description: Track a temporary workaround and the condition for removing it
+title: "[Workaround] "
+labels: ["workaround"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and reason
+      description: What breaks without the workaround, and in which environment?
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Workaround
+      description: Describe what it does and link the code or PR.
+    validations:
+      required: true
+  - type: textarea
+    id: upstream
+    attributes:
+      label: Upstream issue
+      description: Link the upstream issue or PR, or explain why there is none.
+    validations:
+      required: true
+  - type: textarea
+    id: removal
+    attributes:
+      label: Removal condition
+      description: When can it be removed, when should we check again, and how do we test that the problem is gone?
+    validations:
+      required: true

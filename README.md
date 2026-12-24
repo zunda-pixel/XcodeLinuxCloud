@@ -1,1 +1,58 @@
 # XcodeLinuxCloud
+
+A self-hosted system that offloads builds and tests for Apple platform apps to your own Linux PC and physical iPhone.
+
+> [!IMPORTANT]
+> This project is at the scaffold stage. It cannot build, transfer, or test an app yet. The only code is a small Swift package for checking the toolchain.
+
+## Planned MVP
+
+1. A Mac runs `xcodebuild build-for-testing` and signs the products. Signing keys stay on the Mac.
+2. The Mac sends the signed products to an Ubuntu runner over an authenticated connection on a private network.
+3. The runner uses [go-ios](https://github.com/danielpaulus/go-ios) to install the products on a physical iPhone and run the tests.
+4. The results and logs return to the Mac.
+
+None of these steps has been implemented or verified. [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) checks the go-ios step on real hardware before we build on it.
+
+Out of scope for the MVP:
+
+- Running Apple's Simulator on Linux.
+- Compiling Apple platform apps on Linux. [Issue #8](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/8) investigates xtool separately, and only after the license review in [Issue #7](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/7).
+
+## Components
+
+| Component | Planned responsibility | Status |
+| --- | --- | --- |
+| Core | Shared types for jobs, capabilities, artifacts, and results | Scaffold only |
+| CLI | Submit jobs and read their status, logs, and results | Not started |
+| Coordinator | Queue jobs and lease devices | Not started |
+| Runner | Run jobs on a host and report its capabilities | Not started |
+| Xcode backend | Build and sign tests on a Mac | Not started |
+| SwiftPM backend | Build and test Swift packages | Not started |
+| go-ios backend | Run tests on a physical device | Not started |
+| xtool backend | Experimental builds on Linux | Not started |
+
+[Issue #2](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/2) settles the architecture and dependencies. The [issues](https://github.com/zunda-pixel/XcodeLinuxCloud/issues) track progress.
+
+## Build and test the package
+
+These commands check this repository's Swift package. They do not build or test an iOS app.
+
+```sh
+swift build
+swift test
+swift format lint --strict --recursive --parallel Package.swift Sources Tests
+```
+
+| Host | Setup | Verified |
+| --- | --- | --- |
+| Linux | Install the Swift version in [`.swift-version`](.swift-version) and its system packages from [swift.org](https://www.swift.org/install/linux/) | Ubuntu 26.04.1 (x86_64), Swift 6.4.4 |
+| macOS | Install an Xcode or Swift toolchain that supports Swift 6 | Not yet |
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[Apache License 2.0](LICENSE)
