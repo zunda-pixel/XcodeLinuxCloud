@@ -6,11 +6,10 @@
 | --- | --- | --- |
 | Format | Ubuntu, Swift container | `swift format lint --strict` |
 | Linux | Ubuntu, Swift container | Swift version, build, and tests |
-| macOS | GitHub's runner with Xcode 27 | Build and tests |
 | Workflows | Ubuntu | `actionlint`, `zizmor`, and the list of allowed runners |
 | Required checks | Ubuntu | Succeeds only if all the others did |
 
-CI checks the Swift package. It does not use an iPhone, go-ios, `usbmuxd`, or a signing certificate. A device test needs the owner's PC and is recorded by hand in the pull request.
+CI does not cover macOS. See [below](#macos). It checks the Swift package. It does not use an iPhone, go-ios, `usbmuxd`, or a signing certificate. A device test needs the owner's PC and is recorded by hand in the pull request.
 
 ## Security
 
@@ -21,16 +20,18 @@ CI checks the Swift package. It does not use an iPhone, go-ios, `usbmuxd`, or a 
 ## Updates
 
 - **Dependabot** proposes new versions of actions and of the Swift packages in `Package.swift` once a week, seven days after their release at the earliest. Its pull requests are untrusted like any other. The owner approves them before they are merged or run on the PC. Fixes for known vulnerabilities do not wait seven days.
-- **Swift:** change [`.swift-version`](../.swift-version), and the tag and digest of the image in both jobs of `ci.yml`. Docker uses the digest and ignores the tag. The Linux job fails if the version differs. Dependabot does not update the image. This command prints the digest of a tag:
+- **Swift:** change [`.swift-version`](../.swift-version), and the tag and digest of the image in both Swift jobs of `ci.yml`. Docker uses the digest and ignores the tag. The Linux job fails if the version differs. Dependabot does not update the image. This command prints the digest of a tag:
 
   ```sh
   docker buildx imagetools inspect swift:6.4.4-resolute
   ```
 - **actionlint and zizmor:** change the version and the digest in `ci.yml` by hand.
 
-## When a job does not start
+## macOS
 
-GitHub sometimes has no free Mac and cancels the job after about 15 minutes. This happened in about half of the first runs. "Required checks" then fails. Run the failed jobs again. A job that did not run is not a pass, so never merge without it.
+CI had a macOS job on GitHub's free runner with Xcode 27, but GitHub rarely assigned a machine to it. It ran in two of its first ten attempts. The owner decided on 2026-12-25 to remove the job, because it blocked every merge. [Issue #28](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/28) brings it back when a free runner works.
+
+Until then, a change is not verified on macOS unless somebody ran the tests on a Mac. Say so in the pull request.
 
 ## Review gates
 

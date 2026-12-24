@@ -23,7 +23,7 @@ Out of scope for the MVP:
 
 | Component | Planned responsibility | Status |
 | --- | --- | --- |
-| Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux and macOS. Nothing uses them yet |
+| Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux. Nothing uses them yet |
 | CLI | Submit jobs and read their status, logs, and results | Not started |
 | Coordinator | Queue jobs and lease devices | Not started |
 | Runner | Run jobs on a host and report its capabilities | Not started |
@@ -47,7 +47,7 @@ swift format lint --strict --recursive --parallel Package.swift Sources Tests
 | Host | Setup | Verified |
 | --- | --- | --- |
 | Linux | Install the Swift version in [`.swift-version`](.swift-version) and its system packages from [swift.org](https://www.swift.org/install/linux/) | Ubuntu 26.04.1 (x86_64), Swift 6.4.4 |
-| macOS | Install an Xcode or Swift toolchain with Swift 6.4 or later | macOS 27.0.1 (arm64), Xcode 27.1, Swift 6.4, in [CI](docs/ci.md) |
+| macOS | Install an Xcode or Swift toolchain with Swift 6.4 or later | Last on 2026-12-25 with macOS 27.0.1 (arm64), Xcode 27.1, and Swift 6.4. Later changes are not verified, because [CI](docs/ci.md#macos) runs only on Linux |
 
 ## Contributing
 

@@ -8,7 +8,7 @@ import sys
 
 import yaml
 
-ALLOWED = {"ubuntu-latest", "xcode-27"}
+ALLOWED = {"ubuntu-latest"}
 
 paths = sorted(pathlib.Path(sys.argv[1]).glob("*.y*ml"))
 if not paths:
