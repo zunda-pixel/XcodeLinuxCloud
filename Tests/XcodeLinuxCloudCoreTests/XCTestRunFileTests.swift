@@ -311,6 +311,17 @@ struct XCTestRunFileTests {
       ["a" + String(repeating: "\u{301}", count: 5_000): true])
   }
 
+  @Test("An invisible character in the name of the test bundle is visible when printed")
+  func invisibleBundleName() throws {
+    var fixture = ArtifactFixture()
+    fixture.files.append("Debug-iphoneos/App.app/PlugIns/A\u{202E}B.xctest/Info.plist")
+    let target = Self.unitTest.merging([
+      "TestBundlePath": "__TESTHOST__/PlugIns/A\u{202E}B.xctest"
+    ]) { $1 }
+    let file = try read(version2([target]), fixture: fixture)
+    #expect(file.description == #"A\u{202E}B in com.example.App"#)
+  }
+
   @Test("Printing a file does not reveal its variables or arguments")
   func secrets() throws {
     let target = Self.uiTest.merging(

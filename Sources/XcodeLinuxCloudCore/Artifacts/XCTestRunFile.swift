@@ -298,9 +298,11 @@ public struct XCTestRunFile: Hashable, Sendable {
 
 /// Leaves out the arguments and variables, so that printing a value does not reveal a secret.
 extension XCTestRunFile: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-  public var description: String { "\(testBundleName) in \(testHost)" }
+  public var description: String {
+    "\(testBundleName.escapingInvisibleCharacters) in \(testHost)"
+  }
   public var debugDescription: String { description }
   public var customMirror: Mirror {
-    Mirror(self, children: ["testBundleName": testBundleName, "testHost": testHost])
+    Mirror(self, children: ["description": description])
   }
 }
