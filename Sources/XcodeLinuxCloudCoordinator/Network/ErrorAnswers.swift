@@ -1,6 +1,9 @@
 import Foundation
 import HTTPTypes
 import Hummingbird
+import NIOCore
+import NIOHTTP1
+import NIOSSL
 import XcodeLinuxCloudCore
 
 /// Turns every error into an answer that is safe to send.
@@ -17,7 +20,7 @@ struct ErrorAnswers: RouterMiddleware {
         // Only the journal of the host may have the details.
         context.logger.error("A request failed", metadata: ["error": "\(error)"])
       }
-      return answer.response
+      return try answer.response()
     }
   }
 }
@@ -33,10 +36,13 @@ extension APIError {
     case let error as HTTPError:
       switch error.status {
       case .notFound: self.init(.notFound)
-      case .contentTooLarge: self.init(.limitReached)
+      case .contentTooLarge: self.init(.limitReached, limit: .bodySize)
       case let status where status.kind == .clientError: self.init(.malformedRequest)
       default: self.init(.internalError)
       }
+    // The client broke the connection or the format. Clients must not be able to fill the journal.
+    case is CancellationError, is IOError, is ChannelError, is NIOSSLError, is HTTPParserError:
+      self.init(.malformedRequest)
     default: self.init(.internalError)
     }
   }
@@ -46,7 +52,7 @@ extension APIError {
     case .inconsistentLimits, .alreadyInUse, .unsafeDirectory, .unreadableFile,
       .unknownFormatVersion:
       self.init(.internalError)
-    case .limitReached(let limit): self.init(.limitReached, detail: "\(limit)")
+    case .limitReached(let limit): self.init(.limitReached, limit: Limit(limit))
     case .sizeMismatch: self.init(.sizeMismatch)
     case .digestMismatch: self.init(.digestMismatch)
     case .manifestRejected(let rejection):
@@ -65,31 +71,48 @@ extension APIError {
     case .forbidden: .forbidden
     case .notFound, .unknownArtifact, .unknownJob: .notFound
     case .malformedRequest, .sizeMismatch, .digestMismatch, .manifestRejected: .badRequest
-    case .limitReached: .tooManyRequests
+    case .limitReached:
+      switch limit {
+      case .fileSize, .bodySize: .contentTooLarge
+      case .space, .files, .manifests, .jobs, .freeSpace:
+        .init(code: 507, reasonPhrase: "Insufficient Storage")
+      case .uploads, nil: .tooManyRequests
+      }
     case .tooSlow: .requestTimeout
     case .missingFiles: .conflict
     case .internalError: .internalServerError
     }
   }
 
-  var response: Response {
-    var response = Response.json(self, status: status)
+  func response() throws -> Response {
+    var response = try Response.json(self, status: status)
     if code == .unauthorized { response.headers[.wwwAuthenticate] = "Bearer" }
     return response
   }
 }
 
+extension APIError.Limit {
+  fileprivate init(_ limit: StoreError.Limit) {
+    self =
+      switch limit {
+      case .fileSize: .fileSize
+      case .jobRequestSize: .bodySize
+      case .space: .space
+      case .files: .files
+      case .manifests: .manifests
+      case .jobs: .jobs
+      case .uploads: .uploads
+      case .freeSpace: .freeSpace
+      }
+  }
+}
+
 extension Response {
-  static func json(_ value: some Encodable, status: HTTPResponse.Status = .ok) -> Response {
-    let encoder = JSONEncoder()
-    encoder.dateEncodingStrategy = .iso8601
-    do {
-      let data = try encoder.encode(value)
-      return Response(
-        status: status, headers: [.contentType: "application/json", .cacheControl: "no-store"],
-        body: .init(byteBuffer: ByteBuffer(bytes: data)))
-    } catch {
-      return Response(status: .internalServerError)
-    }
+  static func json(
+    _ value: some Encodable, status: HTTPResponse.Status = .ok
+  ) throws -> Response {
+    Response(
+      status: status, headers: [.contentType: "application/json", .cacheControl: "no-store"],
+      body: .init(byteBuffer: ByteBuffer(bytes: try APICoding.encode(value))))
   }
 }

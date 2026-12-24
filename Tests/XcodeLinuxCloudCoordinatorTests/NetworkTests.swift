@@ -7,6 +7,7 @@ import NIOFoundationCompat
 import NIOPosix
 import NIOSSL
 import Testing
+import X509
 import XcodeLinuxCloudCore
 
 @testable import XcodeLinuxCloudCoordinator
@@ -59,6 +60,44 @@ struct CoordinatorIdentityTests {
     #expect(attributes[.posixPermissions] as? Int == 0o600)
   }
 
+  /// https://support.apple.com/en-us/103769 and RFC 5280
+  @Test("The certificate has what Apple's systems require")
+  func certificate() throws {
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    for index in 0..<20 {
+      let identity = try CoordinatorIdentity.create(in: directory.appending(path: "\(index)"))
+      let certificate = try Certificate(pemEncoded: identity.certificate)
+      // One more byte would come in front of a first byte of 0x80 or more.
+      #expect(certificate.serialNumber.bytes.count < 20)
+      let days = certificate.notValidAfter.timeIntervalSince(certificate.notValidBefore) / 86400
+      #expect(days <= 825)
+      #expect(certificate.notValidBefore < Date())
+      #expect(
+        try certificate.extensions.extendedKeyUsage.map(Array.init) == [.serverAuth])
+      #expect(try certificate.extensions.basicConstraints == .notCertificateAuthority)
+      #expect(
+        try certificate.extensions.subjectAlternativeNames.map(Array.init)
+          == [.dnsName(CoordinatorIdentity.hostName)])
+    }
+  }
+
+  @Test("Of many commands at once, only one creates an identity")
+  func concurrentCreation() async throws {
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let created = await withTaskGroup(of: CoordinatorIdentity?.self) { [directory] group in
+      for _ in 0..<20 {
+        group.addTask { @concurrent in try? CoordinatorIdentity.create(in: directory) }
+      }
+      return await group.reduce(into: [CoordinatorIdentity]()) {
+        if let identity = $1 { $0.append(identity) }
+      }
+    }
+    #expect(created.count == 1)
+    let loaded = try CoordinatorIdentity.load(from: directory)
+    #expect(loaded.certificate == created.first?.certificate)
+  }
+
   @Test("A damaged identity is refused, and the error does not contain the key")
   func damaged() throws {
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -93,10 +132,8 @@ struct CoordinatorIdentityTests {
     let now = Date(timeIntervalSince1970: 1_000_000_000)
     let day: TimeInterval = 24 * 60 * 60
     let identity = try CoordinatorIdentity.create(in: directory, now: now)
-    #expect(identity.expiresAt < now + 825 * day)
-    #expect(identity.expiresAt > now + 824 * day)
-    #expect(!identity.expiresSoon(now: now + 764 * day))
-    #expect(identity.expiresSoon(now: now + 766 * day))
+    #expect(!identity.expiresSoon(now: now + 759 * day))
+    #expect(identity.expiresSoon(now: now + 761 * day))
     var dumped = ""
     dump(identity, to: &dumped)
     #expect(!dumped.contains("KEY"))
@@ -191,8 +228,50 @@ final class ServerFixture: Sendable {
     }
   }
 
+  /// Opens a TLS connection without any HTTP client that would hide what the server does.
+  func connect() async throws -> RawConnection {
+    let context = try NIOSSLContext(configuration: tls())
+    let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+      .connect(host: "127.0.0.1", port: port) { channel in
+        channel.eventLoop.makeCompletedFuture {
+          try channel.pipeline.syncOperations.addHandler(
+            NIOSSLClientHandler(context: context, serverHostname: CoordinatorIdentity.hostName))
+          return try NIOAsyncChannel<ByteBuffer, ByteBuffer>(
+            wrappingChannelSynchronously: channel)
+        }
+      }
+    return RawConnection(channel: channel, authorization: "Authorization: Bearer \(token.text)")
+  }
+
   func upload(_ content: Data) async throws -> UInt {
     try await send("PUT", "v1/files/\(ContentDigest(of: content))", body: .bytes(content)).status
+  }
+}
+
+struct RawConnection {
+  let channel: NIOAsyncChannel<ByteBuffer, ByteBuffer>
+  /// The header with the token of the paired client.
+  let authorization: String
+
+  /// Sends the text, and collects what arrives until the condition is true or the server closes.
+  /// Returns `nil` instead of the time if the server did not close.
+  func exchange(
+    _ parts: [String], until isDone: @escaping @Sendable (String) -> Bool = { _ in false }
+  ) async throws -> (received: String, closedAfter: Duration?) {
+    let start = ContinuousClock.now
+    return try await channel.executeThenClose { inbound, outbound in
+      var received = ""
+      var iterator = inbound.makeAsyncIterator()
+      for part in parts { try await outbound.write(ByteBuffer(string: part)) }
+      do {
+        while !isDone(received), let next = try await iterator.next() {
+          received += String(buffer: next)
+        }
+      } catch is IOError {
+        // The server may also close with a reset.
+      }
+      return (received, isDone(received) ? nil : .now - start)
+    }
   }
 }
 
@@ -246,19 +325,17 @@ struct CoordinatorServerTests {
       let submitted = try await server.send(
         "POST", "v1/jobs", body: .bytes(JSONEncoder().encode(request)))
       #expect(submitted.status == 201)
-      let decoder = JSONDecoder()
-      decoder.dateDecodingStrategy = .iso8601
-      let status = try decoder.decode(JobStatus.self, from: submitted.body)
+      let status = try APICoding.decode(JobStatus.self, from: submitted.body)
       #expect(status.job.request == request)
       let path = "v1/jobs/\(status.job.id)"
       #expect(
-        try decoder.decode(JobStatus.self, from: await server.send("GET", path).body) == status)
+        try APICoding.decode(JobStatus.self, from: await server.send("GET", path).body) == status)
       #expect(
-        try decoder.decode([JobStatus].self, from: await server.send("GET", "v1/jobs").body)
+        try APICoding.decode([JobStatus].self, from: await server.send("GET", "v1/jobs").body)
           == [status])
       for decision in [Job.CancellationDecision.cancelled, .tooLate] {
         let answer = try await server.send("POST", path + "/cancellation")
-        #expect(try decoder.decode(JobCancellation.self, from: answer.body).decision == decision)
+        #expect(try APICoding.decode(JobCancellation.self, from: answer.body).decision == decision)
       }
     }
   }
@@ -350,6 +427,7 @@ struct CoordinatorServerTests {
       let artifact = "v1/artifacts/\(digest)"
       let withoutLength = HTTPClientRequest.Body.stream(
         [ByteBuffer(data: content)].async, length: .unknown)
+      let tooLarge = HTTPClientRequest.Body.bytes(Data(count: 100_001))
       let requests: [(String, String, HTTPClientRequest.Body?, APIError.Code)] = [
         ("PUT", file, .bytes(Data("other".utf8)), .digestMismatch),
         ("PUT", file, .bytes(Data(count: 1001)), .limitReached),
@@ -357,7 +435,7 @@ struct CoordinatorServerTests {
         ("PUT", "v1/files/nothing", .bytes(content), .malformedRequest),
         ("PUT", "v1/files/..%2F..%2Fx", .bytes(content), .malformedRequest),
         ("PUT", artifact, .bytes(content), .manifestRejected),
-        ("PUT", artifact, .bytes(Data(count: 100_001)), .limitReached),
+        ("PUT", artifact, tooLarge, .limitReached),
         ("POST", "v1/jobs", .bytes(content), .malformedRequest),
         ("POST", "v1/jobs", .bytes(Data(count: 2001)), .limitReached),
         ("GET", "v1/jobs/nothing", nil, .unknownJob),
@@ -369,6 +447,21 @@ struct CoordinatorServerTests {
       }
       #expect(await server.store.usedBytes(by: server.client) == 0)
       #expect(try await server.upload(content) == 201)
+
+      // A client must be able to tell what it can repeat.
+      for (path, body, limit) in [
+        (file, HTTPClientRequest.Body.bytes(Data(count: 1001)), APIError.Limit.fileSize),
+        (artifact, tooLarge, .bodySize),
+      ] {
+        let answer = try await server.send("PUT", path, body: body)
+        #expect(answer.status == 413)
+        #expect(try APICoding.decode(APIError.self, from: answer.body).limit == limit)
+      }
+      for index in 0..<7 { #expect(try await server.upload(Data("\(index)".utf8)) == 201) }
+      let full = try await server.send(
+        "PUT", "v1/files/\(ContentDigest(of: Data()))", body: .bytes(Data()))
+      #expect(full.status == 507)
+      #expect(try APICoding.decode(APIError.self, from: full.body).limit == .files)
     }
   }
 
@@ -395,30 +488,170 @@ struct CoordinatorServerTests {
     arguments: [false, true])
   func endlessBody(isAuthorized: Bool) async throws {
     try await withServer { server async throws in
-      // A complete HTTP client would stop by itself after the answer.
-      let context = try NIOSSLContext(configuration: server.tls())
-      let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-        .channelInitializer { channel in
-          channel.eventLoop.makeCompletedFuture {
-            try channel.pipeline.syncOperations.addHandler(
-              NIOSSLClientHandler(
-                context: context, serverHostname: CoordinatorIdentity.hostName))
+      let connection = try await server.connect()
+      let token = isAuthorized ? connection.authorization + "\r\n" : ""
+      let start = ContinuousClock.now
+      try? await connection.channel.executeThenClose { inbound, outbound in
+        try await outbound.write(
+          ByteBuffer(
+            string: "GET /v1/jobs HTTP/1.1\r\nHost: a\r\n\(token)"
+              + "Transfer-Encoding: chunked\r\n\r\n"))
+        // The end of a TLS connection may wait up to 5 seconds for the other side.
+        while ContinuousClock.now - start < .seconds(15) {
+          try await outbound.write(ByteBuffer(string: "1\r\nx\r\n"))
+          try await Task.sleep(for: .milliseconds(5))
+        }
+      }
+      #expect(ContinuousClock.now - start < .seconds(10))
+    }
+  }
+
+  @Test("One connection serves several requests, also when one of them fails")
+  func keepAlive() async throws {
+    try await withServer { server async throws in
+      let connection = try await server.connect()
+      func request(_ path: String, _ header: String) -> String {
+        "GET \(path) HTTP/1.1\r\nHost: a\r\n\(header)\r\n\r\n"
+      }
+      let token = connection.authorization
+      let answers = try await connection.exchange([
+        request("/v1/jobs", token) + request("/v1/nothing", token) + request("/v1/jobs", "X: y")
+          + request("/v1/jobs", token)
+      ]) { $0.components(separatedBy: "HTTP/1.1 ").count == 5 && $0.hasSuffix("[]") }
+      let statuses = answers.received.components(separatedBy: "HTTP/1.1 ").dropFirst().map {
+        $0.prefix(3)
+      }
+      #expect(statuses == ["200", "404", "401", "200"])
+      #expect(answers.closedAfter == nil)
+      #expect(!answers.received.lowercased().contains("connection: close"))
+    }
+  }
+
+  @Test(
+    "A connection on which nothing arrives is closed",
+    arguments: ["", "GET /v1/jobs HTTP/1.1\r\nHost:"])
+  func idle(start: String) async throws {
+    try await withServer {
+      $0.idleTime = .milliseconds(200)
+    } _: { server async throws in
+      let answer = try await server.connect().exchange([start])
+      #expect(answer.received.isEmpty)
+      #expect(answer.closedAfter.map { $0 < .seconds(10) } == true)
+    }
+  }
+
+  @Test(
+    "A request to change the protocol does not let the server collect data without a limit",
+    arguments: ["CONNECT a:1 HTTP/1.1", "GET / HTTP/1.1\r\nConnection: upgrade\r\nUpgrade: x"])
+  func protocolChange(start: String) async throws {
+    try await withServer { server async throws in
+      let connection = try await server.connect()
+      let part = ByteBuffer(repeating: 0, count: 1 << 20)
+      let begin = ContinuousClock.now
+      let channel = connection.channel.channel
+      var sent = 0
+      do {
+        try await channel.writeAndFlush(ByteBuffer(string: "\(start)\r\nHost: a\r\n\r\n"))
+        // Waits until the system has taken the data, and fails when the server has closed.
+        while sent < 100 {
+          try await channel.writeAndFlush(part)
+          sent += 1
+        }
+      } catch {}
+      try? await channel.close()
+      #expect(sent < 50)
+      #expect(ContinuousClock.now - begin < .seconds(10))
+      #expect(try await server.send("GET", "v1/jobs").status == 200)
+    }
+  }
+
+  @Test("A connection is closed if the client does not read the answers")
+  func unreadAnswers() async throws {
+    try await withServer {
+      $0.idleTime = .milliseconds(200)
+    } _: { server async throws in
+      let connection = try await server.connect()
+      let requests = ByteBuffer(
+        string: String(repeating: "GET / HTTP/1.1\r\nHost: a\r\n\r\n", count: 1000))
+      let begin = ContinuousClock.now
+      try? await connection.channel.executeThenClose { inbound, outbound in
+        while ContinuousClock.now - begin < .seconds(20) { try await outbound.write(requests) }
+      }
+      #expect(ContinuousClock.now - begin < .seconds(15))
+    }
+  }
+
+  @Test("Unfinished manifests of one client are limited before they arrive")
+  func unfinishedManifests() async throws {
+    try await withServer { server async throws in
+      let connections = try await (0..<6).asyncMap { _ in try await server.connect() }
+      let statuses = try await withThrowingTaskGroup(of: Substring.self) { group in
+        for connection in connections {
+          group.addTask {
+            let answer = try await connection.exchange([
+              "PUT /v1/artifacts/\(ContentDigest(of: Data())) HTTP/1.1\r\nHost: a\r\n"
+                + "\(connection.authorization)\r\nContent-Length: 1000\r\n\r\nx"
+            ]) { $0.contains("\r\n\r\n") }
+            return answer.received.dropFirst("HTTP/1.1 ".count).prefix(3)
           }
         }
-        .connect(host: "127.0.0.1", port: server.port).get()
-      let token = isAuthorized ? "Authorization: Bearer \(server.token.text)\r\n" : ""
-      try await channel.writeAndFlush(
-        ByteBuffer(
-          string: "GET /v1/jobs HTTP/1.1\r\nHost: a\r\n\(token)"
-            + "Transfer-Encoding: chunked\r\n\r\n"))
-      let start = ContinuousClock.now
-      // The end of a TLS connection may wait up to 5 seconds for the other side.
-      while channel.isActive, ContinuousClock.now - start < .seconds(15) {
-        try? await channel.writeAndFlush(ByteBuffer(string: "1\r\nx\r\n"))
-        try await Task.sleep(for: .milliseconds(5))
+        var statuses: [Substring] = []
+        for _ in 0..<4 { if let status = try await group.next() { statuses.append(status) } }
+        group.cancelAll()
+        return statuses
       }
-      #expect(!channel.isActive)
-      try? await channel.close()
+      #expect(statuses == ["429", "429", "429", "429"])
+    }
+  }
+
+  @Test("A client cannot end the process with an extreme size")
+  func extremeSize() async throws {
+    try await withServer {
+      $0.uploadTime = UploadTime(base: .seconds(1), bytesPerSecond: 1)
+    } _: { server async throws in
+      let connection = try await server.connect()
+      let answer = try await connection.exchange([
+        "PUT /v1/files/\(ContentDigest(of: Data())) HTTP/1.1\r\nHost: a\r\n"
+          + "\(connection.authorization)\r\nContent-Length: \(Int64.max)\r\n\r\n"
+      ]) { $0.contains("\r\n\r\n") }
+      #expect(answer.received.hasPrefix("HTTP/1.1 413"))
+    }
+  }
+
+  @Test("Headers that are too large are refused")
+  func largeHeader() async throws {
+    try await withServer { server async throws in
+      let connection = try await server.connect()
+      let value = String(repeating: "x", count: 20_000)
+      let answer = try? await connection.exchange([
+        "GET /v1/jobs HTTP/1.1\r\nHost: a\r\n\(connection.authorization)\r\nX: \(value)\r\n\r\n"
+      ])
+      #expect(answer?.received.contains("200") != true)
+      #expect(try await server.send("GET", "v1/jobs").status == 200)
+    }
+  }
+
+  @Test("More connections than allowed wait until another one ends")
+  func connectionLimit() async throws {
+    try await withServer {
+      $0.connections = 1
+    } _: { server async throws in
+      let first = try await server.connect()
+      let request = "GET /v1/jobs HTTP/1.1\r\nHost: a\r\n\(first.authorization)\r\n\r\n"
+      let start = ContinuousClock.now
+      let second = try await first.channel.executeThenClose { inbound, outbound in
+        try await outbound.write(ByteBuffer(string: request))
+        var iterator = inbound.makeAsyncIterator()
+        _ = try await iterator.next()
+        let second = Task {
+          (try await server.send("GET", "v1/jobs").status, ContinuousClock.now - start)
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        return second
+      }
+      let (status, duration) = try await second.value
+      #expect(status == 200)
+      #expect(duration > .milliseconds(500))
     }
   }
 
@@ -483,5 +716,15 @@ extension Array where Element: Sendable {
       for element in self { continuation.yield(element) }
       continuation.finish()
     }
+  }
+}
+
+extension Range where Bound == Int {
+  fileprivate func asyncMap<Result>(_ transform: (Int) async throws -> Result) async rethrows
+    -> [Result]
+  {
+    var results: [Result] = []
+    for value in self { results.append(try await transform(value)) }
+    return results
   }
 }

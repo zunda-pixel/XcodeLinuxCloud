@@ -9,8 +9,8 @@ public struct CoordinatorIdentity: Sendable {
 
   private static let fileName = "identity.json"
   private static let formatVersion = 1
-  /// The most that Apple's systems accept.
-  private static let validity: TimeInterval = 825 * 24 * 60 * 60
+  /// Apple's systems accept 825 days. This leaves a margin for different ways to count.
+  private static let validity: TimeInterval = 820 * 24 * 60 * 60
 
   /// The certificate as PEM. Clients pin it.
   public let certificate: String
@@ -38,14 +38,21 @@ public struct CoordinatorIdentity: Sendable {
 
   static func create(in directory: URL, now: Date) throws -> CoordinatorIdentity {
     let directory = try StorageDirectory(directory)
+    // Two commands at once could otherwise both find nothing, and the second would replace the
+    // identity of the first.
+    let lock = try DirectoryLock(in: directory)
+    defer { withExtendedLifetime(lock) {} }
     guard try !directory.names().contains(fileName) else { throw Failure.alreadyExists }
     let key = P256.Signing.PrivateKey()
     let name = try DistinguishedName { CommonName("XcodeLinuxCloud coordinator") }
     // The clock of a client may be a little behind.
     let start = now.addingTimeInterval(-60 * 60)
+    // The default has 20 random bytes, which can become 21. RFC 5280 allows 20.
+    var generator = SystemRandomNumberGenerator()
+    let serialNumber = (0..<16).map { _ in UInt8.random(in: 0...255, using: &generator) }
     let certificate = try Certificate(
-      version: .v3, serialNumber: Certificate.SerialNumber(), publicKey: .init(key.publicKey),
-      notValidBefore: start, notValidAfter: start.addingTimeInterval(validity - 1),
+      version: .v3, serialNumber: .init(bytes: serialNumber), publicKey: .init(key.publicKey),
+      notValidBefore: start, notValidAfter: start.addingTimeInterval(validity),
       issuer: name, subject: name, signatureAlgorithm: .ecdsaWithSHA256,
       extensions: Certificate.Extensions {
         Critical(BasicConstraints.notCertificateAuthority)

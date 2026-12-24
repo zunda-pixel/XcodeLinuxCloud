@@ -9,6 +9,7 @@ public struct APIError: Error, Hashable, Sendable, Codable {
     case forbidden
     case notFound
     case malformedRequest
+    /// See ``APIError/limit``.
     case limitReached
     /// The upload took longer than its size allows.
     case tooSlow
@@ -22,14 +23,31 @@ public struct APIError: Error, Hashable, Sendable, Codable {
     case internalError
   }
 
+  public enum Limit: String, Sendable, Codable {
+    /// The request can never succeed as it is.
+    case fileSize, bodySize
+    /// The client must remove something or wait until something expires.
+    case space, files, manifests, jobs
+    /// The disk of the coordinator is almost full.
+    case freeSpace
+    /// Trying again soon can help.
+    case uploads
+  }
+
   public var code: Code
+  /// The limit, if ``code`` is ``Code/limitReached``.
+  public var limit: Limit?
   /// More about the reason, for people.
   public var detail: String?
   /// Files to upload. There may be more, which the next attempt reports.
   public var missingFiles: [ContentDigest]?
 
-  public init(_ code: Code, detail: String? = nil, missingFiles: [ContentDigest]? = nil) {
+  public init(
+    _ code: Code, limit: Limit? = nil, detail: String? = nil,
+    missingFiles: [ContentDigest]? = nil
+  ) {
     self.code = code
+    self.limit = limit
     self.detail = detail
     self.missingFiles = missingFiles
   }

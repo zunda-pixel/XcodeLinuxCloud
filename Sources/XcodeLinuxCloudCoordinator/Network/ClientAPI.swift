@@ -12,6 +12,14 @@ struct ClientAPI: Sendable {
   let store: Store
   let limits: StoreLimits
   let uploadTime: UploadTime
+  /// A client sends these one after the other. The second slot is for one whose connection broke.
+  private let slots = BodySlots(perClient: 2)
+
+  init(store: Store, limits: StoreLimits, uploadTime: UploadTime) {
+    self.store = store
+    self.limits = limits
+    self.uploadTime = uploadTime
+  }
 
   func addRoutes(to group: RouterGroup<ClientRequestContext>) {
     group.put("files/{digest}", use: uploadFile)
@@ -33,6 +41,10 @@ struct ClientAPI: Sendable {
     guard let text = request.headers[.contentLength], let size = Int64(text), size >= 0 else {
       throw APIError(.malformedRequest, detail: "The request needs a Content-Length")
     }
+    // Before the calculation of the time, which an extreme size could overflow.
+    guard size <= limits.manifest.fileBytes else {
+      throw APIError(.limitReached, limit: .fileSize)
+    }
     let body = request.body.map(\.readableBytesView)
     let result = try await withTimeout(uploadTime.limit(for: size)) { [store] in
       try await store.upload(digest, size: size, from: context.client, body: body)
@@ -49,8 +61,10 @@ struct ClientAPI: Sendable {
     _ request: Request, _ context: ClientRequestContext
   ) async throws -> Response {
     let digest = try context.digest()
-    let data = try await read(request, upTo: limits.manifest.manifestBytes)
-    try await store.acceptManifest(data, id: digest, from: context.client)
+    try await slots.use(by: context.client) {
+      let data = try await read(request, upTo: limits.manifest.manifestBytes)
+      try await store.acceptManifest(data, id: digest, from: context.client)
+    }
     return Response(status: .noContent)
   }
 
@@ -60,7 +74,7 @@ struct ClientAPI: Sendable {
       do {
         return try await request.body.collect(upTo: size)
       } catch is NIOTooManyBytesError {
-        throw APIError(.limitReached, detail: "The body is too large")
+        throw APIError(.limitReached, limit: .bodySize)
       }
     }
     guard let body else { throw APIError(.tooSlow) }
@@ -73,24 +87,28 @@ struct ClientAPI: Sendable {
   private func submit(
     _ request: Request, _ context: ClientRequestContext
   ) async throws -> Response {
-    let data = try await read(request, upTo: limits.jobRequestBytes)
-    guard let job = try? JSONDecoder().decode(JobRequest.self, from: data) else {
+    let data = try await slots.use(by: context.client) {
+      try await read(request, upTo: limits.jobRequestBytes)
+    }
+    guard let job = try? APICoding.decode(JobRequest.self, from: data) else {
       throw APIError(.malformedRequest, detail: "This is not a job")
     }
     let stored = try await store.submit(job, from: context.client)
-    return .json(JobStatus(stored), status: .created)
+    return try .json(JobStatus(stored), status: .created)
   }
 
   @Sendable
-  private func jobs(_ request: Request, _ context: ClientRequestContext) async -> Response {
-    .json(await store.jobs(of: context.client).map(JobStatus.init))
+  private func jobs(
+    _ request: Request, _ context: ClientRequestContext
+  ) async throws -> Response {
+    try .json(await store.jobs(of: context.client).map(JobStatus.init))
   }
 
   @Sendable
   private func job(
     _ request: Request, _ context: ClientRequestContext
   ) async throws -> Response {
-    .json(JobStatus(try await store.job(try context.job(), of: context.client)))
+    try .json(JobStatus(await store.job(try context.job(), of: context.client)))
   }
 
   @Sendable
@@ -98,14 +116,16 @@ struct ClientAPI: Sendable {
     _ request: Request, _ context: ClientRequestContext
   ) async throws -> Response {
     let decision = try await store.cancel(try context.job(), of: context.client)
-    return .json(JobCancellation(decision: decision))
+    return try .json(JobCancellation(decision: decision))
   }
 }
 
 /// How long an upload may take. This is a deadline and a minimum speed in one.
+///
+/// For a file, it depends on the announced size. For other bodies, it depends on the size limit.
 public struct UploadTime: Hashable, Sendable {
-  public var base: Duration
-  public var bytesPerSecond: Int64
+  public let base: Duration
+  public let bytesPerSecond: Int64
 
   public init(base: Duration, bytesPerSecond: Int64) {
     precondition(base > .zero && bytesPerSecond > 0)

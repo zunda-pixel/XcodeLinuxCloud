@@ -16,7 +16,9 @@ public struct CoordinatorServer: Sendable {
     public var uploadTime: UploadTime
     /// Open connections of all clients.
     public var connections: Int
-    /// How long a connection may stay open without a complete request.
+    /// How long a connection may stay open while nothing arrives and nothing is being answered, or
+    /// while the other side does not read its answers. The time for a body that arrives slowly is
+    /// ``uploadTime``.
     public var idleTime: Duration
 
     public init(
@@ -59,7 +61,9 @@ public struct CoordinatorServer: Sendable {
       server: try .tls(
         .http1(
           configuration: .init(
-            additionalChannelHandlers: [UnreadRequestHandler()],
+            additionalChannelHandlers: [
+              ConnectionGuard(stallTime: TimeAmount(configuration.idleTime))
+            ],
             idleTimeout: TimeAmount(configuration.idleTime),
             httpDecoderConfiguration: .init(
               maxHeaderFieldSize: 8 * 1024, maxHeaderListSize: 16 * 1024,
