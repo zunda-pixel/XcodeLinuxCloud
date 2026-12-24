@@ -15,6 +15,8 @@ enum PropertyListValue: Hashable, Sendable {
     case tooLarge
     case tooDeep
     case malformed
+    /// Foundation reads something else from the same data.
+    case ambiguous
   }
 
   static let maximumBytes = 4 << 20
@@ -22,62 +24,43 @@ enum PropertyListValue: Hashable, Sendable {
 
   /// Reads an XML or binary property list.
   ///
-  /// On Linux with Swift 6.4.4, `PropertyListDecoder` overflows the stack on deeply nested data.
-  /// `PropertyListSerialization` refuses such data, but it needs exponential time for a binary list
-  /// whose arrays share elements. Neither may see untrusted data that was not checked first.
+  /// Foundation's readers must not see untrusted data first. With Swift 6.4.4 on Linux, small files
+  /// make them crash or run for minutes. Our own readers are strict and have limits. Foundation then
+  /// reads the accepted data again, and the results must agree, because iOS and Xcode use the same
+  /// family of readers.
   init(untrusted data: Data) throws(ReadingError) {
     guard data.count <= Self.maximumBytes else { throw .tooLarge }
-    if data.starts(with: BinaryPropertyListReader.header) {
+    let isBinary = data.starts(with: BinaryPropertyListReader.header)
+    if isBinary {
       var reader = try BinaryPropertyListReader(data)
       self = try reader.root()
-      return
-    }
-    var format = PropertyListSerialization.PropertyListFormat.xml
-    guard let content = try? PropertyListSerialization.propertyList(from: data, format: &format),
-      format == .xml
-    else { throw .malformed }
-    guard Self.isShallow(content, remainingDepth: Self.maximumDepth) else { throw .tooDeep }
-    do {
-      self = try PropertyListDecoder().decode(XMLValue.self, from: data).value
-    } catch {
-      throw .malformed
-    }
-  }
-
-  private static func isShallow(_ content: Any, remainingDepth: Int) -> Bool {
-    let children: [Any]
-    if let array = content as? [Any] {
-      children = array
-    } else if let dictionary = content as? [String: Any] {
-      children = Array(dictionary.values)
     } else {
-      return true
+      var reader = XMLPropertyListReader(data)
+      self = try reader.root()
     }
-    return remainingDepth > 0
-      && children.allSatisfy { isShallow($0, remainingDepth: remainingDepth - 1) }
+    var format = PropertyListSerialization.PropertyListFormat.openStep
+    guard let other = try? PropertyListSerialization.propertyList(from: data, format: &format),
+      format == (isBinary ? .binary : .xml), agrees(with: other)
+    else { throw .ambiguous }
   }
 
-  /// Decodes an XML list whose depth is known to be safe.
-  private struct XMLValue: Decodable {
-    let value: PropertyListValue
-
-    init(from decoder: any Decoder) throws {
-      let container = try decoder.singleValueContainer()
-      if let value = try? container.decode(Bool.self) {
-        self.value = .boolean(value)
-      } else if let value = try? container.decode(Int.self) {
-        self.value = .integer(value)
-      } else if let value = try? container.decode(Double.self) {
-        self.value = .real(value)
-      } else if let value = try? container.decode(String.self) {
-        self.value = .string(value)
-      } else if let value = try? container.decode([XMLValue].self) {
-        self.value = .array(value.map(\.value))
-      } else if let value = try? container.decode([String: XMLValue].self) {
-        self.value = .dictionary(value.mapValues(\.value))
-      } else {
-        self.value = .other
+  /// Whether another reader found the same structure and the same strings.
+  private func agrees(with other: Any) -> Bool {
+    switch self {
+    case .string(let value):
+      return (other as? String)?.utf8.elementsEqual(value.utf8) == true
+    case .array(let values):
+      guard let others = other as? [Any], others.count == values.count else { return false }
+      return zip(values, others).allSatisfy { $0.agrees(with: $1) }
+    case .dictionary(let values):
+      guard let others = other as? [String: Any], others.count == values.count else { return false }
+      return others.allSatisfy { key, other in
+        guard let index = values.index(forKey: key) else { return false }
+        return values[index].key.utf8.elementsEqual(key.utf8)
+          && values[index].value.agrees(with: other)
       }
+    case .boolean, .integer, .real, .other:
+      return !(other is String || other is [Any] || other is [String: Any])
     }
   }
 

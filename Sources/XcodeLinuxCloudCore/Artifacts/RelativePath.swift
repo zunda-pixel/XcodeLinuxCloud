@@ -10,6 +10,7 @@ public struct RelativePath: Hashable, Sendable, Codable, CustomStringConvertible
 
   public static let maximumComponentBytes = 255
   public static let maximumBytes = 1024
+  public static let maximumComponents = 64
 
   public enum Problem: Error, Hashable, Sendable {
     case empty
@@ -30,9 +31,10 @@ public struct RelativePath: Hashable, Sendable, Codable, CustomStringConvertible
       if scalar.properties.generalCategory == .control { throw .controlCharacter }
     }
     // Split bytes, not characters. A combining mark after "/" would hide the separator.
-    for component in string.utf8.split(
+    let components = string.utf8.split(
       separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
-    {
+    guard components.count <= Self.maximumComponents else { throw .tooLong }
+    for component in components {
       if component.isEmpty { throw .emptyComponent }
       if component.count > Self.maximumComponentBytes { throw .tooLong }
       if component.elementsEqual(".".utf8) || component.elementsEqual("..".utf8) {
@@ -60,7 +62,15 @@ public struct RelativePath: Hashable, Sendable, Codable, CustomStringConvertible
     hasher.combine(UInt8.max)
   }
 
-  public var description: String { string }
+  /// The path for a message. Invisible characters are escaped, because they can make one name look
+  /// like another.
+  public var description: String { string.escapingInvisibleCharacters }
+
+  /// Whether the last component has this extension and a name in front of it.
+  func hasName(endingIn suffix: String) -> Bool {
+    let name = string.utf8.split(separator: UInt8(ascii: "/")).last ?? string.utf8[...]
+    return name.count > suffix.utf8.count && name.reversed().starts(with: suffix.utf8.reversed())
+  }
 
   /// The path of `name` inside this directory.
   public func appending(_ name: String) throws(Problem) -> RelativePath {
@@ -79,5 +89,18 @@ public struct RelativePath: Hashable, Sendable, Codable, CustomStringConvertible
       .folding(options: .caseInsensitive, locale: nil)
       .precomposedStringWithCanonicalMapping
     return Array(folded.utf8)
+  }
+}
+
+extension String {
+  var escapingInvisibleCharacters: String {
+    unicodeScalars.reduce(into: "") { result, scalar in
+      switch scalar.properties.generalCategory {
+      case .control, .format, .lineSeparator, .paragraphSeparator, .unassigned, .privateUse:
+        result += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
+      default:
+        result.unicodeScalars.append(scalar)
+      }
+    }
   }
 }

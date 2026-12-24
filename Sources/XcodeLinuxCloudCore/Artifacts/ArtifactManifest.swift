@@ -161,16 +161,21 @@ public struct ArtifactManifest: Hashable, Sendable {
   }
 
   private func checkPathConflicts() throws(Rejection) {
+    let keys = files.map(\.path.collisionKey)
     var pathsByKey: [[UInt8]: RelativePath] = [:]
-    for file in files {
-      if let other = pathsByKey.updateValue(file.path, forKey: file.path.collisionKey) {
+    for (key, file) in zip(keys, files) {
+      if let other = pathsByKey.updateValue(file.path, forKey: key) {
         throw .conflictingPaths(other, file.path)
       }
     }
-    for file in files {
-      let key = file.path.collisionKey
-      for index in key.indices where key[index] == UInt8(ascii: "/") {
-        if let other = pathsByKey[Array(key[..<index])] {
+    var checkedDirectories: Set<[UInt8]> = []
+    for (key, file) in zip(keys, files) {
+      var directory = key[...]
+      while let slash = directory.lastIndex(of: UInt8(ascii: "/")) {
+        directory = directory[..<slash]
+        // The directories above a known one were checked together with it.
+        guard checkedDirectories.insert(Array(directory)).inserted else { break }
+        if let other = pathsByKey[Array(directory)] {
           throw .conflictingPaths(other, file.path)
         }
       }
@@ -189,7 +194,7 @@ public struct ArtifactManifest: Hashable, Sendable {
       else { throw .duplicateBundle(bundle.path) }
       // An app for a device keeps its `Info.plist` at the top. Its presence among the files also
       // shows that the bundle is a directory, because no file can lie below another file.
-      guard bundle.path.string.utf8.reversed().starts(with: ".app".utf8.reversed()),
+      guard bundle.path.hasName(endingIn: ".app"),
         let infoPlist = try? bundle.path.appending("Info.plist"), paths.contains(infoPlist)
       else { throw .notAnAppBundle(bundle.path) }
     }

@@ -8,6 +8,9 @@ struct ArtifactFixture {
   var files = [
     "Tests.xctestrun", "Debug-iphoneos/App.app/Info.plist", "Debug-iphoneos/App.app/App",
     "Debug-iphoneos/AppUITests-Runner.app/Info.plist",
+    "Debug-iphoneos/App.app/PlugIns/AppTests.xctest/Info.plist",
+    "Debug-iphoneos/App.app/PlugIns/App-Tests.xctest/Info.plist",
+    "Debug-iphoneos/AppUITests-Runner.app/PlugIns/AppUITests.xctest/Info.plist",
   ]
   var bundles = [
     ("Debug-iphoneos/App.app", "com.example.App"),

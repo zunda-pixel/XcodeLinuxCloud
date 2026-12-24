@@ -195,13 +195,13 @@ struct XCTestRunFileTests {
   @Test("An app outside the artifact is refused")
   func foreignApp() {
     expectRefusal(
-      .appNotInArtifact("TestHostBundleIdentifier"),
+      .notInArtifact("TestHostBundleIdentifier"),
       ["TestHostBundleIdentifier": "com.apple.mobilemail"])
     expectRefusal(
-      .appNotInArtifact("TestHostBundleIdentifier"),
+      .notInArtifact("TestHostBundleIdentifier"),
       ["TestHostPath": "__TESTROOT__/Debug-iphoneos/AppUITests-Runner.app"])
     expectRefusal(
-      .appNotInArtifact("UITargetAppPath"),
+      .notInArtifact("UITargetAppPath"),
       ["UITargetAppPath": "__TESTROOT__/Debug-iphoneos/Mail.app"], base: Self.uiTest)
   }
 
@@ -220,6 +220,66 @@ struct XCTestRunFileTests {
     ])
   func testBundlePath(path: String) {
     expectRefusal(.invalidValue("TestBundlePath"), ["TestBundlePath": path])
+  }
+
+  @Test("A test bundle that the artifact does not contain is refused")
+  func missingTestBundle() {
+    expectRefusal(
+      .notInArtifact("TestBundlePath"),
+      ["TestBundlePath": "__TESTHOST__/PlugIns/OtherTests.xctest"])
+  }
+
+  @Test("go-ios gets a new file that says the same and nothing more")
+  func contentForGoIOS() throws {
+    var target = Self.uiTest
+    target["OnlyTestIdentifiers"] = ["A/testB"]
+    target["CommandLineArguments"] = ["-x"]
+    target["EnvironmentVariables"] = ["SERVER": "a", "KEEP": "1"]
+    target["TestingEnvironmentVariables"] = ["SERVER": "b"]
+    let content = try read(version2([target])).contentForGoIOS(uiTargetAppName: "My App")
+    let value = try PropertyListValue(untrusted: content)
+    #expect(
+      value
+        == .dictionary([
+          "__xctestrun_metadata__": .dictionary(["FormatVersion": .integer(2)]),
+          "TestConfigurations": .array([
+            .dictionary([
+              "Name": .string("Default"),
+              "TestTargets": .array([
+                .dictionary([
+                  "IsUITestBundle": .boolean(true),
+                  "TestHostBundleIdentifier": .string("com.example.AppUITests.xctrunner"),
+                  "TestBundlePath": .string("__TESTHOST__/PlugIns/AppUITests.xctest"),
+                  "UITargetAppPath": .string("__TESTROOT__/My App.app"),
+                  "OnlyTestIdentifiers": .array([.string("A/testB")]),
+                  "SkipTestIdentifiers": .array([.string("SlowTests")]),
+                  "CommandLineArguments": .array([.string("-x")]),
+                  "EnvironmentVariables": .dictionary([
+                    "SERVER": .string("b"), "KEEP": .string("1"),
+                  ]),
+                ])
+              ]),
+            ])
+          ]),
+        ]))
+  }
+
+  @Test("An app name that go-ios cannot look up is refused", arguments: [nil, "", "a/b"])
+  func unusableAppName(name: String?) throws {
+    let file = try read(version2([Self.uiTest]))
+    #expect(throws: XCTestRunFile.EncodingProblem.unusableAppName) {
+      try file.contentForGoIOS(uiTargetAppName: name)
+    }
+    #expect(throws: Never.self) {
+      try read(version2([Self.unitTest])).contentForGoIOS(uiTargetAppName: nil)
+    }
+  }
+
+  @Test("A long or invisible name is shortened and escaped in the message")
+  func excerpt() {
+    expectRefusal(
+      .unknownSetting(#"\u{202E}"# + String(repeating: "x", count: 99)),
+      ["\u{202E}" + String(repeating: "x", count: 5_000): true])
   }
 
   @Test("Settings with an unexpected type are refused")

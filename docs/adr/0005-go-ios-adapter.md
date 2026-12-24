@@ -85,10 +85,15 @@ A setting in none of the groups is refused, so a new Xcode version cannot change
 
 Until issue #5 shows that go-ios reports them, tests written with Swift Testing are not supported. Without that check, a run could count as `passed` although some of its tests never appeared.
 
+### The file for go-ios
+
+The runner writes a new `.xctestrun` file that contains only the checked settings, and gives go-ios that one. A difference between our reader and the one in go-ios then has no effect. The new file names the app under a UI test by its `CFBundleName`, because go-ios looks for that name and not for the file name.
+
 ### Before and after a run
 
 - List the installed apps first. Refuse the job and name the app if one has the bundle identifier of a bundle in the manifest, or a bundle name that equals the bundle name or file name of one. go-ios could otherwise test the wrong app. The installed app may also be the owner's own copy with real data. Never overwrite or remove an app that a job did not install.
-- Install the bundles listed in the manifest, then start the test.
+- Refuse a job in which two bundles have the same `CFBundleName`, because go-ios could not tell them apart.
+- Install the bundles listed in the manifest. Then list the installed apps again, and continue only if exactly the expected bundle identifiers and names appeared. Start the test after that.
 - After every run, stop the test runner and the app under test, uninstall every bundle that the job installed, and check both. This removes the data in their containers. Keychain items and changes outside the app may remain.
 - Accept that a process is gone only if the process list is not empty and contains a process that always runs. Otherwise the device becomes unavailable.
 
@@ -128,7 +133,7 @@ Issue #5 must answer these questions, because the source does not settle them:
 2. Do tests written with Swift Testing appear in the results, and how can the Xcode backend detect them?
 3. What do the output and the device look like after go-ios is stopped, and after the cable is pulled?
 4. Does `--userspace` work for a whole run, without root?
-5. Does a UI test run if its module name differs from the file name of its bundle? Does it find its app if the app's display name differs from the file name?
+5. Does a UI test run if its module name differs from the file name of its bundle?
 6. Does a healthy run log any record at level ERROR? If so, the rule for a complete run is too strict.
 7. How can results be matched to test targets?
 8. Must the developer disk image be mounted again after the iPhone restarts? Does an image that the Mac mounted stay usable after the iPhone moves to the Linux PC?

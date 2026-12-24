@@ -90,16 +90,94 @@ struct PropertyListValueTests {
     }
   }
 
-  @Test("Data over the size limit and other formats are refused")
-  func otherData() {
-    let large = Data(count: PropertyListValue.maximumBytes + 1)
+  @Test("Data over the size limit is refused")
+  func size() {
     #expect(throws: PropertyListValue.ReadingError.tooLarge) {
-      try PropertyListValue(untrusted: large)
+      try PropertyListValue(untrusted: Data(count: PropertyListValue.maximumBytes + 1))
     }
-    for text in ["", "{ a = b; }", "bplist00", "bplist01" + String(repeating: "x", count: 40)] {
+  }
+
+  @Test(
+    "Everything but the XML that Apple writes is refused",
+    arguments: [
+      "", "{ a = b; }", "<true/>", "<plist><true/></plist>", "<plist version=\"1.0\"></plist>",
+      "<plist version=\"1.0\"><true/><true/></plist>",
+      "<plist version=\"1.0\"><true/></plist><plist version=\"1.0\"><false/></plist>",
+      "<plist version=\"1.0\"><!-- --><true/></plist>",
+      "<plist version=\"1.0\"><string><![CDATA[a]]></string></plist>",
+      "<plist version=\"1.0\"><string a=\"b\">a</string></plist>",
+      "<plist version=\"1.0\"><string>&other;</string></plist>",
+      "<plist version=\"1.0\"><string>&#0;</string></plist>",
+      "<plist version=\"1.0\"><string>a\r</string></plist>",
+      "<plist version=\"1.0\"><string>\u{FEFF}a</string></plist>",
+      "\u{FEFF}<plist version=\"1.0\"><true/></plist>",
+      "<plist version=\"1.0\"><dict><key>a</key></dict></plist>",
+      "<plist version=\"1.0\"><dict><string>a</string><true/></dict></plist>",
+      "<plist version=\"1.0\"><integer>0x10</integer></plist>",
+      "<!DOCTYPE plist [<!ENTITY a \"b\">]><plist version=\"1.0\"><true/></plist>",
+      // go-ios would read the second list, and Foundation the first.
+      "<!DOCTYPE plist \"><plist version='1.0'><true/></plist><!-- \"><plist><false/></plist> -->",
+    ])
+  func unusualXML(text: String) {
+    #expect(throws: PropertyListValue.ReadingError.malformed) {
+      try PropertyListValue(untrusted: Data(text.utf8))
+    }
+  }
+
+  @Test(
+    "Two spellings of one key are refused",
+    arguments: [("a", "a"), ("\u{E9}", "e\u{301}"), ("a", "&#97;"), ("a", "\u{FEFF}a")])
+  func duplicateKeys(first: String, second: String) {
+    let text =
+      "<plist version=\"1.0\"><dict><key>\(first)</key><true/><key>\(second)</key><false/></dict></plist>"
+    #expect(throws: PropertyListValue.ReadingError.malformed) {
+      try PropertyListValue(untrusted: Data(text.utf8))
+    }
+  }
+
+  @Test("Character references are replaced")
+  func references() throws {
+    let text =
+      "<plist version=\"1.0\"><string>&lt;&amp;&#x1F600;&#97;&apos;&quot;&gt;</string></plist>"
+    #expect(try PropertyListValue(untrusted: Data(text.utf8)) == .string("<&😀a'\">"))
+  }
+
+  @Test("Only the binary version that our reader knows reaches any reader")
+  func otherBinaryVersions() {
+    // With this header, Foundation on Linux crashed on the second input.
+    var bomb = Self.nested(24, fanout: 2)
+    bomb[7] = UInt8(ascii: "1")
+    let crash =
+      "62706c6973743031cf130000000000000001010251621200010000000000080000001400000016000000"
+      + "000000040100000000000000030000000000000000000000000000001b"
+    for data in [bomb, Self.bytes(crash)] {
       #expect(throws: PropertyListValue.ReadingError.malformed) {
-        try PropertyListValue(untrusted: Data(text.utf8))
+        try PropertyListValue(untrusted: data)
       }
+    }
+  }
+
+  static func bytes(_ hexadecimal: String) -> Data {
+    let digits = Array(hexadecimal.utf8).map { UInt8($0 > 0x39 ? $0 - 0x57 : $0 - 0x30) }
+    return Data(stride(from: 0, to: digits.count, by: 2).map { digits[$0] << 4 | digits[$0 + 1] })
+  }
+
+  @Test("A binary list with free space that could hold another format is refused")
+  func freeSpace() throws {
+    let content = ["CFBundleIdentifier": "a.host"]
+    let original = try PropertyListSerialization.data(
+      fromPropertyList: content, format: .binary, options: 0)
+    #expect(throws: Never.self) { try PropertyListValue(untrusted: original) }
+    // Moves every object back to make room for text after the header.
+    let text = Data(#"=x;CFBundleIdentifier="com.owner.app";//"#.utf8)
+    let trailer = original.count - BinaryPropertyListReader.trailerSize
+    let table = Int(original[original.count - 1])
+    var changed = original[..<8] + text + original[8..<table]
+    changed += Data(original[table..<trailer].map { $0 + UInt8(text.count) })
+    changed += original[trailer..<(original.count - 1)]
+    changed.append(UInt8(table + text.count))
+    #expect(throws: PropertyListValue.ReadingError.malformed) {
+      try PropertyListValue(untrusted: Data(changed))
     }
   }
 

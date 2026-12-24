@@ -4,6 +4,10 @@ import Foundation
 ///
 /// The format lets several containers refer to the same object, so a few bytes can describe a value
 /// of any size, or one that contains itself. Every visit to an object uses up part of a budget.
+///
+/// The reader accepts only the layout that Apple's writer produces, in which the objects follow each
+/// other without gaps. Free space could hold data that makes the file mean something else to a
+/// reader that falls back to another format.
 struct BinaryPropertyListReader {
   static let header = Data("bplist00".utf8)
   static let trailerSize = 32
@@ -26,8 +30,9 @@ struct BinaryPropertyListReader {
     let count = try Self.integer(bytes, at: trailer + 8, size: 8)
     rootIndex = try Self.integer(bytes, at: trailer + 16, size: 8)
     let table = try Self.integer(bytes, at: trailer + 24, size: 8)
-    guard table >= Self.header.count, table <= trailer,
-      count <= (trailer - table) / offsetSize
+    guard bytes[trailer..<trailer + 6].allSatisfy({ $0 == 0 }), table >= Self.header.count,
+      table <= trailer, (trailer - table).isMultiple(of: offsetSize),
+      count == (trailer - table) / offsetSize
     else { throw .malformed }
     var offsets: [Int] = []
     for index in 0..<count {
@@ -36,6 +41,42 @@ struct BinaryPropertyListReader {
       offsets.append(offset)
     }
     self.offsets = offsets
+    try checkLayout(end: table)
+  }
+
+  private func checkLayout(end: Int) throws(PropertyListValue.ReadingError) {
+    var position = Self.header.count
+    for offset in offsets {
+      guard offset == position else { throw .malformed }
+      position += try size(ofObjectAt: offset)
+      guard position <= end else { throw .malformed }
+    }
+    guard position == end else { throw .malformed }
+  }
+
+  private func size(ofObjectAt offset: Int) throws(PropertyListValue.ReadingError) -> Int {
+    let low = Int(bytes[offset] & 0x0F)
+    switch bytes[offset] >> 4 {
+    case 0x0: return 1
+    case 0x1, 0x2:
+      guard low <= 3 else { throw .malformed }
+      return 1 + (1 << low)
+    case 0x3:
+      guard low == 3 else { throw .malformed }
+      return 9
+    case 0x4, 0x5: return try contentEnd(low, offset, elementSize: 1)
+    case 0x6: return try contentEnd(low, offset, elementSize: 2)
+    case 0xA: return try contentEnd(low, offset, elementSize: referenceSize)
+    case 0xD: return try contentEnd(low, offset, elementSize: 2 * referenceSize)
+    default: throw .malformed
+    }
+  }
+
+  private func contentEnd(
+    _ low: Int, _ offset: Int, elementSize: Int
+  ) throws(PropertyListValue.ReadingError) -> Int {
+    let (count, start) = try length(low, after: offset)
+    return start - offset + count * elementSize
   }
 
   mutating func root() throws(PropertyListValue.ReadingError) -> PropertyListValue {
@@ -70,7 +111,7 @@ struct BinaryPropertyListReader {
           Double(bitPattern: try Self.unsignedInteger(bytes, at: offset + 1, size: 8)))
       default: throw .malformed
       }
-    case 0x3, 0x4, 0x8:
+    case 0x3, 0x4:
       return .other
     case 0x5:
       let (count, start) = try length(low, after: offset)

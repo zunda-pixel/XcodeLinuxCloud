@@ -8,7 +8,7 @@ struct ArtifactManifestTests {
   @Test("A valid manifest is read, and keeps its identity when it is sent again")
   func valid() throws {
     let manifest = try ArtifactFixture().manifest()
-    #expect(manifest.files.count == 4)
+    #expect(manifest.files.count == ArtifactFixture().files.count)
     #expect(manifest.bundles.first?.bundleIdentifier.string == "com.example.App")
     let (data, id) = try manifest.encoded()
     let copy = try ArtifactManifest(untrusted: data, id: id, limits: ArtifactFixture().limits)
@@ -103,18 +103,18 @@ struct ArtifactManifestTests {
   @Test("Limits on the number and size of files are enforced")
   func limits() throws {
     var count = ArtifactFixture()
-    count.limits.fileCount = 3
+    count.limits.fileCount = count.files.count - 1
     count.expectRejection(.tooManyFiles)
     var size = ArtifactFixture()
-    size.sizes = [10, 1001, 10, 10]
+    size.sizes = [10, 1001, 10, 10, 10, 10, 10]
     size.expectRejection(.invalidSize(try RelativePath("Debug-iphoneos/App.app/Info.plist")))
     var negative = ArtifactFixture()
-    negative.sizes = [-1, 10, 10, 10]
+    negative.sizes = [-1, 10, 10, 10, 10, 10, 10]
     negative.expectRejection(.invalidSize(try RelativePath("Tests.xctestrun")))
     var total = ArtifactFixture()
-    total.limits.totalBytes = 39
+    total.limits.totalBytes = 69
     total.expectRejection(.totalTooLarge)
-    total.limits.totalBytes = 40
+    total.limits.totalBytes = 70
     #expect(throws: Never.self) { try total.manifest() }
   }
 
@@ -123,7 +123,7 @@ struct ArtifactManifestTests {
     var fixture = ArtifactFixture()
     fixture.limits.fileBytes = .max
     fixture.limits.totalBytes = .max
-    fixture.sizes = [.max, .max, .max, .max]
+    fixture.sizes = fixture.files.map { _ in .max }
     fixture.expectRejection(.totalTooLarge)
   }
 
@@ -152,6 +152,19 @@ struct ArtifactManifestTests {
     #expect(throws: Never.self) { try fixture.manifest() }
   }
 
+  @Test("Many files with deep paths are checked quickly", .timeLimit(.minutes(1)))
+  func deepPaths() throws {
+    var fixture = ArtifactFixture()
+    let directory = String(repeating: "a/", count: RelativePath.maximumComponents - 1)
+    fixture.files += (0..<5_000).map { "\(directory)\($0)" }
+    fixture.limits.fileCount = .max
+    fixture.limits.totalBytes = .max
+    fixture.limits.manifestBytes = .max
+    let start = ContinuousClock.now
+    #expect(throws: Never.self) { try fixture.manifest() }
+    #expect(ContinuousClock.now - start < .seconds(10))
+  }
+
   @Test("The .xctestrun file must be one of the files")
   func missingTestRun() {
     var fixture = ArtifactFixture()
@@ -177,11 +190,13 @@ struct ArtifactManifestTests {
 
   @Test(
     "A bundle that is a file, is missing, or has another extension is rejected",
-    arguments: ["Archive.app", "Missing.app", "Plugin.xctest"])
+    arguments: ["Archive.app", "Missing.app", "Plugin.xctest", ".app", "a/.app"])
   func notAnApp(path: String) throws {
     var fixture = ArtifactFixture()
     // go-ios would treat a regular file as a zip archive and install its content.
-    fixture.files += ["Archive.app", "Plugin.xctest/Info.plist"]
+    fixture.files += [
+      "Archive.app", "Plugin.xctest/Info.plist", ".app/Info.plist", "a/.app/Info.plist",
+    ]
     fixture.bundles.append((path, "com.example.Extra"))
     fixture.expectRejection(.notAnAppBundle(try RelativePath(path)))
   }

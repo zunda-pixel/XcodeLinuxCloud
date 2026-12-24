@@ -25,13 +25,21 @@ struct RelativePathTests {
       ("a\u{85}b", .controlCharacter), (String(repeating: "x", count: 256), .tooLong),
       // 86 characters of three bytes each exceed the limit of 255 bytes.
       (String(repeating: "あ", count: 86), .tooLong),
-      (String(repeating: "x/", count: 512) + "x", .tooLong),
+      (String(repeating: "x/", count: 64) + "x", .tooLong),
+      (String(repeating: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/", count: 33) + "x", .tooLong),
       // A combining mark merges with the slash into one `Character`.
       ("a/\u{301}/../../b", .dotComponent), ("/\u{301}a", .absolute),
       ("..\u{2F}\u{338}/..", .dotComponent),
     ] as [(String, RelativePath.Problem)])
   func invalid(string: String, problem: RelativePath.Problem) {
     #expect(throws: problem) { try RelativePath(string) }
+  }
+
+  @Test("Invisible characters are visible in messages, but unchanged in the path")
+  func description() throws {
+    let path = try RelativePath("a\u{202E}b\u{200B}名.txt")
+    #expect(path.description == #"a\u{202E}b\u{200B}名.txt"#)
+    #expect(path.string == "a\u{202E}b\u{200B}名.txt")
   }
 
   @Test("Different spellings of the same name are different paths that collide")

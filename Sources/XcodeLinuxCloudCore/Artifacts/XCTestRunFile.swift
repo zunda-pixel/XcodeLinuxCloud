@@ -4,6 +4,9 @@ import Foundation
 ///
 /// go-ios v1.3.2 silently drops most settings (ADR-0005). The Mac and the runner both read the file
 /// through this type, so both refuse the same files.
+///
+/// The runner never gives the client's file to go-ios. It writes a new one with
+/// ``contentForGoIOS(uiTargetAppName:)``, so that a difference between two readers cannot matter.
 public struct XCTestRunFile: Hashable, Sendable {
   public let targetName: String?
   public let isUITest: Bool
@@ -12,6 +15,13 @@ public struct XCTestRunFile: Hashable, Sendable {
   public let testHostPath: RelativePath
   /// The app that a UI test controls. A UI test can also work without one.
   public let uiTargetAppPath: RelativePath?
+  /// The name of the test bundle without its extension.
+  public let testBundleName: String
+  public let onlyTests: [String]
+  public let skippedTests: [String]
+  public let arguments: [String]
+  /// The variables for the runner of a UI test. They can contain secrets, so never log them.
+  public let environment: [String: String]
 
   public enum Refusal: Error, Hashable, Sendable {
     case malformed
@@ -22,8 +32,8 @@ public struct XCTestRunFile: Hashable, Sendable {
     /// This project does not know what the setting does.
     case unknownSetting(String)
     case invalidValue(String)
-    /// The file names an app that the manifest does not install.
-    case appNotInArtifact(String)
+    /// The file names an app or a test bundle that the artifact does not contain.
+    case notInArtifact(String)
   }
 
   /// - Parameters:
@@ -42,7 +52,7 @@ public struct XCTestRunFile: Hashable, Sendable {
     else { throw .invalidValue("TestHostBundleIdentifier") }
     let hostPath = try Self.path(target["TestHostPath"], "TestHostPath", manifest)
     guard manifest.bundles.contains(.init(path: hostPath, bundleIdentifier: host)) else {
-      throw .appNotInArtifact("TestHostBundleIdentifier")
+      throw .notInArtifact("TestHostBundleIdentifier")
     }
 
     let bundleName = try Self.testBundleName(target["TestBundlePath"])
@@ -56,16 +66,69 @@ public struct XCTestRunFile: Hashable, Sendable {
     if let value = target["UITargetAppPath"], !value.isEmpty {
       let path = try Self.path(value, "UITargetAppPath", manifest)
       guard manifest.bundles.contains(where: { $0.path == path }) else {
-        throw .appNotInArtifact("UITargetAppPath")
+        throw .notInArtifact("UITargetAppPath")
       }
       appPath = path
     }
 
+    guard let testBundle = try? hostPath.appending("PlugIns/\(bundleName).xctest/Info.plist"),
+      manifest.files.contains(where: { $0.path == testBundle })
+    else { throw .notInArtifact("TestBundlePath") }
+
+    func strings(_ name: String) -> [String] {
+      target[name]?.array?.compactMap(\.string) ?? []
+    }
+    func variables(_ name: String) -> [String: String] {
+      target[name]?.dictionary?.compactMapValues(\.string) ?? [:]
+    }
+    testBundleName = bundleName
+    onlyTests = strings("OnlyTestIdentifiers")
+    skippedTests = strings("SkipTestIdentifiers")
+    arguments = strings("CommandLineArguments")
+    // go-ios merges both, and the second wins. It sets what Xcode adds to unit tests by itself.
+    environment =
+      isUITest
+      ? variables("EnvironmentVariables")
+        .merging(variables("TestingEnvironmentVariables")) { $1 } : [:]
     targetName = target["BlueprintName"]?.string
     self.isUITest = isUITest
     testHost = host
     testHostPath = hostPath
     uiTargetAppPath = appPath
+  }
+
+  public enum EncodingProblem: Error, Hashable, Sendable {
+    /// go-ios cannot find an app without a name, or with a name that looks like a path.
+    case unusableAppName
+  }
+
+  /// Returns a new file with only the checked settings, for go-ios on the runner.
+  ///
+  /// - Parameter uiTargetAppName: The `CFBundleName` of the app at ``uiTargetAppPath``. go-ios
+  ///   compares the file name in this setting with the names of the installed apps, so the name that
+  ///   the client chose for the file must not appear here.
+  public func contentForGoIOS(uiTargetAppName: String?) throws -> Data {
+    var target: [String: Any] = [
+      "IsUITestBundle": isUITest,
+      "TestHostBundleIdentifier": testHost.string,
+      "TestBundlePath": "__TESTHOST__/PlugIns/\(testBundleName).xctest",
+      "OnlyTestIdentifiers": onlyTests,
+      "SkipTestIdentifiers": skippedTests,
+      "CommandLineArguments": arguments,
+      "EnvironmentVariables": environment,
+    ]
+    if uiTargetAppPath != nil {
+      guard let name = uiTargetAppName, !name.isEmpty, !name.utf8.contains(UInt8(ascii: "/")) else {
+        throw EncodingProblem.unusableAppName
+      }
+      target["UITargetAppPath"] = "__TESTROOT__/\(name).app"
+    }
+    let content: [String: Any] = [
+      Self.metadataKey: ["FormatVersion": 2],
+      "TestConfigurations": [["Name": "Default", "TestTargets": [target]]],
+    ]
+    return try PropertyListSerialization.data(
+      fromPropertyList: content, format: .xml, options: 0)
   }
 
   private static let metadataKey = "__xctestrun_metadata__"
@@ -86,7 +149,7 @@ public struct XCTestRunFile: Hashable, Sendable {
         "TestPlan",
       ]
       if let name = root.keys.sorted().first(where: { !known.contains($0) }) {
-        throw .unknownSetting(name)
+        throw .unknownSetting(excerpt(name))
       }
       guard let configurations = root["TestConfigurations"]?.array else { throw .malformed }
       var found: [PropertyListValue] = []
@@ -95,7 +158,7 @@ public struct XCTestRunFile: Hashable, Sendable {
         else { throw .malformed }
         if let name = content.keys.sorted().first(where: { !["Name", "TestTargets"].contains($0) })
         {
-          throw .unknownSetting(name)
+          throw .unknownSetting(excerpt(name))
         }
         found += targets
       }
@@ -134,7 +197,7 @@ public struct XCTestRunFile: Hashable, Sendable {
       for (variable, content) in variables.sorted(by: { $0.key < $1.key }) {
         let content = content.string ?? ""
         guard isPassedOn ? canPassOn(variable, content) : isSetByXcode(variable, content) else {
-          throw .unsupportedSetting("\(name).\(variable)")
+          throw .unsupportedSetting("\(name).\(excerpt(variable))")
         }
       }
 
@@ -157,7 +220,7 @@ public struct XCTestRunFile: Hashable, Sendable {
       guard value == .integer(0) else { throw .unsupportedSetting(name) }
 
     default:
-      throw .unknownSetting(name)
+      throw .unknownSetting(excerpt(name))
     }
   }
 
@@ -202,6 +265,11 @@ public struct XCTestRunFile: Hashable, Sendable {
       (try? RelativePath(file)) != nil
     else { throw .invalidValue("TestBundlePath") }
     return name
+  }
+
+  /// Shortens a name that the client chose, so that it is safe in a message.
+  private static func excerpt(_ name: String) -> String {
+    String(name.prefix(100)).escapingInvisibleCharacters
   }
 
   /// Resolves a path such as `__TESTROOT__/Debug-iphoneos/App.app`.
