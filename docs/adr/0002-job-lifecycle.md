@@ -68,7 +68,7 @@ A runner advertises facts as typed keys and values, such as the OS, architecture
 
 ### Time limits
 
-Waiting in the queue, preparing, running, and cleaning up have separate limits. The owner sets the maximum, and a job can only ask for less. The coordinator enforces the limit for the queue, and the runner enforces the others. If a runner exceeds them by a margin and no outcome is stored, the coordinator ends the job as `infrastructureError`. When a job is submitted and no connected runner matches it, the CLI says so at once.
+Waiting in the queue, preparing, running, and cleaning up have separate limits. The owner sets the maximum. A job can ask for less, except for cleaning up, which protects the device. The coordinator enforces the limit for the queue, and the runner enforces the others. If a runner exceeds them by a margin and no outcome is stored, the coordinator ends the job as `infrastructureError`, or as `cancelled` if a cancellation is stored. When a job is submitted and no connected runner matches it, the CLI says so at once.
 
 ### Cancellation
 
@@ -87,7 +87,7 @@ A runner that misses its heartbeats is lost. If an outcome is already stored, th
 - The limit on requeuing stops an artifact that crashes runners from taking down one after another.
 - A runner that cannot reach the coordinator continues the job it is running. It enforces the time limits itself, so the run always ends. When it reconnects, it first asks for the state of the job. If the job is `finished` or cancelled, or if the coordinator rejects its credential or the attempt, it stops at once and cleans up.
 - A job that is `finished` because its runner was lost may still be running on the device. The CLI says so.
-- The coordinator accepts one late report for a `finished` job, and treats an identical one sent again as the same report. It marks the report as late, never replaces earlier data, and refuses it after the data of the job has expired. The report does not change the outcome.
+- The runner sends a late report only after it has cleaned up. The coordinator accepts one for a `finished` job, and treats an identical one sent again as the same report. It marks the report as late, never replaces earlier data, and refuses it after the data of the job has expired. The report does not change the outcome.
 
 ### Restarts
 

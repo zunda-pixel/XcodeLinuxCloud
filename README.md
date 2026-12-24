@@ -3,7 +3,7 @@
 A self-hosted system that offloads builds and tests for Apple platform apps to your own Linux PC and physical iPhone.
 
 > [!IMPORTANT]
-> This project is at the scaffold stage. It cannot build, transfer, or test an app yet. The only code is a small Swift package for checking the toolchain.
+> This project is at the scaffold stage. It cannot build, transfer, or test an app yet. The only code is the package with the shared types.
 
 ## Planned MVP
 
@@ -23,7 +23,7 @@ Out of scope for the MVP:
 
 | Component | Planned responsibility | Status |
 | --- | --- | --- |
-| Core | Shared types for jobs, capabilities, artifacts, and results | Scaffold only |
+| Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux. Nothing uses them yet |
 | CLI | Submit jobs and read their status, logs, and results | Not started |
 | Coordinator | Queue jobs and lease devices | Not started |
 | Runner | Run jobs on a host and report its capabilities | Not started |

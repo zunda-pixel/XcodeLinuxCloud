@@ -43,12 +43,18 @@ The runner checks everything again, because it does not rely on the coordinator 
 
 - The format version is unknown, or a size, a digest, or a total limit does not match.
 - A path is empty, absolute, or not valid UTF-8, or contains a backslash or a control character.
-- A path component is empty, `.`, or `..`, or is longer than 255 bytes. File names such as `Info.plist` are fine.
+- A path component is empty, `.`, or `..`, or is longer than 255 bytes, or the whole path is longer than 1024 bytes or has more than 64 components. File names such as `Info.plist` are fine.
 - After Unicode normalization and case folding, two paths are equal, or one file's path is a parent of another.
 - The `.xctestrun` file is not among the files.
-- A bundle to install is not a directory whose name ends in `.app`, or its `Info.plist` has a different bundle identifier than the manifest.
+- A bundle to install is listed twice, or is not a directory whose name ends in `.app`, or its `Info.plist` has a different bundle identifier than the manifest.
 - The `.xctestrun` file has more than one test target.
-- The `.xctestrun` file names a test host or target app that is not one of these bundles, or it needs a setting that go-ios ignores, see [ADR-0005](0005-go-ios-adapter.md).
+- The `.xctestrun` file names a test host, a target app, or a test bundle that is not part of the artifact, or it needs a setting that go-ios ignores, see [ADR-0005](0005-go-ios-adapter.md).
+
+The `Info.plist` and `.xctestrun` files are property lists from an untrusted source. Foundation's readers are unsafe for them. With Swift 6.4.4 on Linux, a file of 71 bytes crashed one, and a file of 163 bytes needed 4 seconds and 1.9 GB. Readers also disagree about unusual files, so a file could name one app during the check and another one later. Therefore:
+
+- Core has its own strict readers. They accept only the layouts that Apple's tools write, limit size, depth, and expansion, and refuse duplicate keys, comments, and unused space.
+- Foundation reads the accepted data again, and both results must agree.
+- The runner never passes the client's `.xctestrun` file on. It writes a new one from the checked values, see [ADR-0005](0005-go-ios-adapter.md).
 
 The runner writes into a new directory that only its own user can read. It creates each file exclusively and fails if the file exists. It uses the original bytes of the path, not the normalized form, because the code signature covers file names.
 
