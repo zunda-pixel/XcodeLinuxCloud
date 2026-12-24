@@ -20,6 +20,8 @@ public struct APIError: Error, Hashable, Sendable, Codable {
     case missingFiles
     case unknownArtifact
     case unknownJob
+    /// The coordinator is ending. The same request can succeed later.
+    case unavailable
     case internalError
   }
 

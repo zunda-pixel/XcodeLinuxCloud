@@ -41,8 +41,9 @@ extension APIError {
       default: self.init(.internalError)
       }
     // The client broke the connection or the format. Clients must not be able to fill the journal.
-    case is CancellationError, is IOError, is ChannelError, is NIOSSLError, is HTTPParserError:
+    case is IOError, is ChannelError, is NIOSSLError, is HTTPParserError:
       self.init(.malformedRequest)
+    case is CancellationError: self.init(.unavailable)
     default: self.init(.internalError)
     }
   }
@@ -80,6 +81,7 @@ extension APIError {
       }
     case .tooSlow: .requestTimeout
     case .missingFiles: .conflict
+    case .unavailable: .serviceUnavailable
     case .internalError: .internalServerError
     }
   }

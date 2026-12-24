@@ -3,7 +3,9 @@ import Foundation
 import HTTPTypes
 import Logging
 import NIOCore
+import NIOEmbedded
 import NIOFoundationCompat
+import NIOHTTPTypes
 import NIOPosix
 import NIOSSL
 import Testing
@@ -141,6 +143,56 @@ struct CoordinatorIdentityTests {
   }
 }
 
+@Suite("Guard of a connection")
+struct ConnectionGuardTests {
+  /// Stands for TLS and the network. It does not close at once, like TLS, which waits for the other
+  /// side.
+  final class Network: ChannelDuplexHandler {
+    typealias InboundIn = HTTPRequestPart
+    typealias OutboundIn = HTTPResponsePart
+
+    var reads = 0
+    var closes = 0
+
+    func read(context: ChannelHandlerContext) { reads += 1 }
+
+    func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
+      closes += 1
+    }
+  }
+
+  /// A client controls when its requests arrive, so it can send the second one while the first
+  /// answer closes the connection.
+  @Test(
+    "After a request to change the protocol, nothing is read, also while the connection closes",
+    arguments: [false, true], [HTTPRequest.Method.connect, .get])
+  func protocolChange(isClosing: Bool, method: HTTPRequest.Method) throws {
+    let network = Network()
+    let channel = EmbeddedChannel(
+      handlers: [network, ConnectionGuard(stallTime: .seconds(1))])
+    if isClosing {
+      try channel.writeInbound(
+        HTTPRequestPart.head(.init(method: .post, scheme: nil, authority: "a", path: "/")))
+      channel.write(HTTPResponsePart.head(.init(status: .unauthorized)), promise: nil)
+      channel.write(HTTPResponsePart.end(nil), promise: nil)
+      #expect(network.closes == 1)
+      try channel.writeInbound(HTTPRequestPart.end(nil))
+    }
+    // While an ordinary connection closes, reading goes on, to see the end of the other side.
+    network.reads = 0
+    channel.read()
+    #expect(network.reads == 1)
+
+    let headers: HTTPFields = method == .get ? [.upgrade: "x"] : [:]
+    try channel.writeInbound(
+      HTTPRequestPart.head(
+        .init(method: method, scheme: nil, authority: "a", path: "/", headerFields: headers)))
+    channel.read()
+    #expect(network.reads == 1)
+    #expect(network.closes == (isClosing ? 2 : 1))
+  }
+}
+
 /// A running coordinator and a client that pins its certificate.
 final class ServerFixture: Sendable {
   let root = FileManager.default.temporaryDirectory.appending(path: "server-\(UUID())")
@@ -262,13 +314,13 @@ struct RawConnection {
     return try await channel.executeThenClose { inbound, outbound in
       var received = ""
       var iterator = inbound.makeAsyncIterator()
-      for part in parts { try await outbound.write(ByteBuffer(string: part)) }
       do {
+        for part in parts { try await outbound.write(ByteBuffer(string: part)) }
         while !isDone(received), let next = try await iterator.next() {
           received += String(buffer: next)
         }
-      } catch is IOError {
-        // The server may also close with a reset.
+      } catch  where error is IOError || error is NIOSSLError || error is ChannelError {
+        // The server may also close with a reset, or before TLS is ready.
       }
       return (received, isDone(received) ? nil : .now - start)
     }
@@ -331,8 +383,8 @@ struct CoordinatorServerTests {
       #expect(
         try APICoding.decode(JobStatus.self, from: await server.send("GET", path).body) == status)
       #expect(
-        try APICoding.decode([JobStatus].self, from: await server.send("GET", "v1/jobs").body)
-          == [status])
+        try APICoding.decode([JobSummary].self, from: await server.send("GET", "v1/jobs").body)
+          == [JobSummary(status)])
       for decision in [Job.CancellationDecision.cancelled, .tooLate] {
         let answer = try await server.send("POST", path + "/cancellation")
         #expect(try APICoding.decode(JobCancellation.self, from: answer.body).decision == decision)

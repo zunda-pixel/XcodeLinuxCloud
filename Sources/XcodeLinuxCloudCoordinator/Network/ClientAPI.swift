@@ -101,7 +101,7 @@ struct ClientAPI: Sendable {
   private func jobs(
     _ request: Request, _ context: ClientRequestContext
   ) async throws -> Response {
-    try .json(await store.jobs(of: context.client).map(JobStatus.init))
+    try .json(await store.jobs(of: context.client).map { JobSummary(JobStatus($0)) })
   }
 
   @Sendable

@@ -20,6 +20,9 @@ final class ConnectionGuard: ChannelDuplexHandler, RemovableChannelHandler {
   private let stallTime: TimeAmount
   private var isReceiving = false
   private var isClosing = false
+  /// Whether nothing more may arrive. Closing alone is not enough, because TLS waits for the other
+  /// side for some seconds.
+  private var isDeaf = false
   private var stall: Scheduled<Void>?
 
   init(stallTime: TimeAmount) {
@@ -27,22 +30,29 @@ final class ConnectionGuard: ChannelDuplexHandler, RemovableChannelHandler {
   }
 
   func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+    let part = unwrapInboundIn(data)
+    // Also while the connection closes. SwiftNIO parses until TLS is done with the other side.
+    if case .head(let head) = part,
+      head.method == .connect || head.headerFields[.upgrade] != nil
+    {
+      isClosing = true
+      isDeaf = true
+      context.close(promise: nil)
+      return
+    }
     // Hummingbird must not start on another request while the connection closes.
     if isClosing { return }
-    switch unwrapInboundIn(data) {
-    case .head(let head):
-      if head.method == .connect || head.headerFields[.upgrade] != nil {
-        isClosing = true
-        // Closing alone is not enough. TLS waits for the other side, and the data goes on arriving.
-        try? context.channel.syncOptions?.setOption(.autoRead, value: false)
-        context.close(promise: nil)
-        return
-      }
-      isReceiving = true
+    switch part {
+    case .head: isReceiving = true
     case .body: break
     case .end: isReceiving = false
     }
     context.fireChannelRead(data)
+  }
+
+  /// Every read from the network passes here first.
+  func read(context: ChannelHandlerContext) {
+    if !isDeaf { context.read() }
   }
 
   func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
