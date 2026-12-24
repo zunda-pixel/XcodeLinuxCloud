@@ -83,10 +83,22 @@ struct CredentialStoreTests {
     let store = try fixture.open()
     let (credential, token) = try await store.issue(.client(ClientID()), name: fixture.name)
     let file = try #require(try fixture.files().first)
+    let content = try Data(contentsOf: file)
     // A directory in place of the file cannot be deleted like a file, not even by root.
     try FileManager.default.removeItem(at: file)
     try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
-    await #expect(throws: SystemError.self) { try await store.revoke(credential.id) }
+    for _ in 0..<2 {
+      await #expect(throws: SystemError.self) { try await store.revoke(credential.id) }
+      await #expect(throws: SystemError.self) { try await store.revokeAll() }
+      #expect(await store.authenticate(token) == nil)
+      #expect(await store.credentials() == [credential])
+    }
+    // Once the problem is gone, the revocation can be repeated and lasts.
+    try FileManager.default.removeItem(at: file)
+    try content.write(to: file)
+    #expect(try await store.revoke(credential.id))
+    #expect(try fixture.files().isEmpty)
+    #expect(await store.credentials().isEmpty)
     #expect(await store.authenticate(token) == nil)
   }
 
@@ -95,6 +107,22 @@ struct CredentialStoreTests {
     let store = try fixture.open()
     #expect(throws: StoreError.alreadyInUse) { try fixture.open() }
     withExtendedLifetime(store) {}
+  }
+
+  @Test("Two files with the same token stop the start")
+  func duplicateToken() async throws {
+    do {
+      let store = try fixture.open()
+      _ = try await store.issue(.client(ClientID()), name: fixture.name)
+    }
+    let file = try #require(try fixture.files().first)
+    let original = try RecordDirectory<Credential>.decode(Data(contentsOf: file), path: "")
+    let copy = Credential(
+      id: CredentialID(), role: .runner(RunnerID()), name: original.name,
+      issuedAt: original.issuedAt, tokenDigest: original.tokenDigest)
+    try RecordDirectory.encode(copy).write(
+      to: file.deletingLastPathComponent().appending(path: "\(copy.id).json"))
+    #expect(throws: StoreError.self) { try fixture.open() }
   }
 
   /// If this test fails, a change altered the format on disk. Keep reading the old format, or use
@@ -120,26 +148,35 @@ struct PairingDeskTests {
     desk = PairingDesk(credentials: credentials)
   }
 
-  func claim(
-    _ offer: PairingDesk.Offer, nonce: PairingNonce = PairingNonce()
-  ) -> Task<PairingDesk.Grant, any Error> {
-    Task { [desk, fixture] in
-      try await desk.claim(
-        offer.secret, nonce: nonce, name: fixture.name, address: "192.0.2.1")
-    }
+  /// A client that has used the secret and now shows its code.
+  struct Client {
+    let code: String
+    let grant: Task<PairingDesk.Grant, any Error>
   }
 
-  @Test("After the owner accepts, the client has a working token")
+  func claim(_ secret: Secret, at desk: PairingDesk) async throws -> PairingDesk.Claim {
+    try await desk.claim(
+      secret, nonce: PairingNonce(), name: fixture.name, address: "192.0.2.1")
+  }
+
+  func connect(_ offer: PairingDesk.Offer, to desk: PairingDesk? = nil) async throws -> Client {
+    let desk = desk ?? self.desk
+    let nonce = PairingNonce()
+    let claim = try await desk.claim(
+      offer.secret, nonce: nonce, name: fixture.name, address: "192.0.2.1")
+    let code = PairingCode(
+      secret: offer.secret, clientNonce: nonce, coordinatorNonce: claim.nonce)
+    return Client(code: code.description, grant: Task { try await desk.grant(for: claim) })
+  }
+
+  @Test("After the owner types the code of the client, the client has a working token")
   func success() async throws {
     let offer = try await desk.open()
-    let nonce = PairingNonce()
-    let client = claim(offer, nonce: nonce)
+    let client = try await connect(offer)
     let request = try await desk.request(for: offer)
-    #expect(request.name == fixture.name)
-    #expect(request.address == "192.0.2.1")
-    #expect(request.code == PairingCode(secret: offer.secret, nonce: nonce))
-    let credential = try await desk.accept(offer)
-    let grant = try await client.value
+    #expect(request == .init(name: fixture.name, address: "192.0.2.1"))
+    let credential = try await desk.accept(offer, code: client.code)
+    let grant = try await client.grant.value
     #expect(grant.credential == credential)
     #expect(await credentials.authenticate(grant.token) == credential)
     guard case .client = credential.role else {
@@ -148,55 +185,87 @@ struct PairingDeskTests {
     }
   }
 
+  @Test("A wrong code creates no token, and the owner can type it again")
+  func wrongCode() async throws {
+    let offer = try await desk.open()
+    let client = try await connect(offer)
+    _ = try await desk.request(for: offer)
+    for code in ["", String(client.code.dropLast())] {
+      await #expect(throws: PairingError.wrongCode) { try await desk.accept(offer, code: code) }
+    }
+    #expect(await credentials.credentials().isEmpty)
+    _ = try await desk.accept(offer, code: client.code)
+    _ = try await client.grant.value
+  }
+
+  @Test("The owner hears of a client only when it can show its code")
+  func earlyRequest() async throws {
+    let offer = try await desk.open()
+    let nonce = PairingNonce()
+    let claim = try await desk.claim(
+      offer.secret, nonce: nonce, name: fixture.name, address: "192.0.2.1")
+    let code = PairingCode(
+      secret: offer.secret, clientNonce: nonce, coordinatorNonce: claim.nonce
+    ).description
+    await #expect(throws: PairingError.noRequest) { try await desk.accept(offer, code: code) }
+    let owner = Task { [desk] in try await desk.request(for: offer) }
+    await desk.leave(claim)
+    await #expect(throws: PairingError.clientLeft) { try await owner.value }
+    await #expect(throws: PairingError.clientLeft) { try await desk.grant(for: claim) }
+  }
+
   @Test("No token exists before the owner accepts, and none after a refusal")
   func declined() async throws {
     let offer = try await desk.open()
-    let client = claim(offer)
+    let client = try await connect(offer)
     _ = try await desk.request(for: offer)
     #expect(await credentials.credentials().isEmpty)
     await desk.decline(offer)
-    await #expect(throws: PairingError.declined) { try await client.value }
-    await #expect(throws: PairingError.declined) { try await desk.accept(offer) }
+    await #expect(throws: PairingError.declined) { try await client.grant.value }
+    await #expect(throws: PairingError.declined) {
+      try await desk.accept(offer, code: client.code)
+    }
     #expect(await credentials.credentials().isEmpty)
   }
 
   @Test("A wrong secret is refused and does not disturb the pairing")
   func wrongSecret() async throws {
     let offer = try await desk.open()
-    await #expect(throws: PairingError.refused) {
-      try await desk.claim(
-        Secret(), nonce: PairingNonce(), name: fixture.name, address: "192.0.2.2")
-    }
-    await #expect(throws: PairingError.noRequest) { try await desk.accept(offer) }
-    let client = claim(offer)
+    await #expect(throws: PairingError.refused) { try await claim(Secret(), at: desk) }
+    let client = try await connect(offer)
+    await #expect(throws: PairingError.refused) { try await claim(Secret(), at: desk) }
     _ = try await desk.request(for: offer)
-    _ = try await desk.accept(offer)
-    _ = try await client.value
+    _ = try await desk.accept(offer, code: client.code)
+    _ = try await client.grant.value
   }
 
   @Test("If the secret arrives twice, nobody gets a token")
   func usedTwice() async throws {
     let offer = try await desk.open()
-    let first = claim(offer)
+    let first = try await connect(offer)
     _ = try await desk.request(for: offer)
-    await #expect(throws: PairingError.alreadyUsed) { try await claim(offer).value }
-    await #expect(throws: PairingError.alreadyUsed) { try await first.value }
-    await #expect(throws: PairingError.usedTwice) { try await desk.accept(offer) }
+    await #expect(throws: PairingError.alreadyUsed) { try await claim(offer.secret, at: desk) }
+    await #expect(throws: PairingError.alreadyUsed) { try await first.grant.value }
+    await #expect(throws: PairingError.usedTwice) {
+      try await desk.accept(offer, code: first.code)
+    }
     #expect(await credentials.credentials().isEmpty)
   }
 
   @Test("A secret works only once, and the next client learns that it was used")
   func usedAfterwards() async throws {
     let offer = try await desk.open()
-    let client = claim(offer)
+    let client = try await connect(offer)
     _ = try await desk.request(for: offer)
-    _ = try await desk.accept(offer)
-    _ = try await client.value
-    await #expect(throws: PairingError.alreadyUsed) { try await claim(offer).value }
+    _ = try await desk.accept(offer, code: client.code)
+    _ = try await client.grant.value
+    await #expect(throws: PairingError.alreadyUsed) { try await claim(offer.secret, at: desk) }
     // Also while the next pairing is open.
     let next = try await desk.open()
-    await #expect(throws: PairingError.alreadyUsed) { try await claim(offer).value }
-    await #expect(throws: PairingError.noRequest) { try await desk.accept(next) }
+    await #expect(throws: PairingError.alreadyUsed) { try await claim(offer.secret, at: desk) }
+    await #expect(throws: PairingError.noRequest) {
+      try await desk.accept(next, code: client.code)
+    }
     #expect(await credentials.credentials().count == 1)
   }
 
@@ -205,12 +274,14 @@ struct PairingDeskTests {
     let old = try await desk.open()
     await desk.close(old)
     let offer = try await desk.open()
-    let client = claim(offer)
+    let client = try await connect(offer)
     _ = try await desk.request(for: offer)
-    await #expect(throws: PairingError.closed) { try await desk.accept(old) }
+    await #expect(throws: PairingError.closed) {
+      try await desk.accept(old, code: client.code)
+    }
     await desk.decline(old)
-    _ = try await desk.accept(offer)
-    _ = try await client.value
+    _ = try await desk.accept(offer, code: client.code)
+    _ = try await client.grant.value
   }
 
   @Test("Only one pairing is open at a time")
@@ -221,32 +292,59 @@ struct PairingDeskTests {
     _ = try await desk.open()
   }
 
-  @Test("After the time is over, the secret is refused and both sides stop waiting")
+  @Test("Only one command can wait for the client of a pairing")
+  func twoOwners() async throws {
+    let offer = try await desk.open()
+    try await withThrowingTaskGroup(of: PairingError?.self) { group in
+      for _ in 0..<2 {
+        group.addTask { [desk] in
+          do {
+            _ = try await desk.request(for: offer)
+            return nil
+          } catch {
+            return error as? PairingError
+          }
+        }
+      }
+      // One of them is refused at once. The other one gets the request.
+      #expect(try await group.next() == .some(.alreadyOpen))
+      _ = try await connect(offer)
+      #expect(try await group.next() == .some(nil))
+    }
+  }
+
+  @Test("After the time is over, the secret is refused, even if the timer is late")
   func expired() async throws {
-    let desk = PairingDesk(credentials: credentials, validity: .milliseconds(20))
-    let unused = try await desk.open()
-    await #expect(throws: PairingError.expired) { try await desk.request(for: unused) }
-    await #expect(throws: PairingError.refused) {
-      try await desk.claim(
-        unused.secret, nonce: PairingNonce(), name: fixture.name, address: "192.0.2.1")
-    }
-    let undecided = try await desk.open()
+    let desk = PairingDesk(credentials: credentials, validity: .zero)
+    let offer = try await desk.open()
+    await #expect(throws: PairingError.refused) { try await claim(offer.secret, at: desk) }
+    await #expect(throws: PairingError.expired) { try await desk.request(for: offer) }
+    _ = try await desk.open()
+  }
+
+  @Test("If the owner does not decide in time, both sides stop waiting")
+  func undecided() async throws {
+    // Long enough for the client to arrive, also on a busy machine.
+    let desk = PairingDesk(credentials: credentials, validity: .seconds(2))
+    let offer = try await desk.open()
+    let client = try await connect(offer, to: desk)
+    await #expect(throws: PairingError.expired) { try await client.grant.value }
     await #expect(throws: PairingError.expired) {
-      try await desk.claim(
-        undecided.secret, nonce: PairingNonce(), name: fixture.name, address: "192.0.2.1")
+      try await desk.accept(offer, code: client.code)
     }
-    await #expect(throws: PairingError.expired) { try await desk.accept(undecided) }
     #expect(await credentials.credentials().isEmpty)
   }
 
   @Test("If the client leaves before the decision, no token is created")
   func clientLeft() async throws {
     let offer = try await desk.open()
-    let client = claim(offer)
+    let client = try await connect(offer)
     _ = try await desk.request(for: offer)
-    client.cancel()
-    await #expect(throws: PairingError.clientLeft) { try await client.value }
-    await #expect(throws: PairingError.clientLeft) { try await desk.accept(offer) }
+    client.grant.cancel()
+    await #expect(throws: PairingError.clientLeft) { try await client.grant.value }
+    await #expect(throws: PairingError.clientLeft) {
+      try await desk.accept(offer, code: client.code)
+    }
     #expect(await credentials.credentials().isEmpty)
   }
 
@@ -256,20 +354,71 @@ struct PairingDeskTests {
     let owner = Task { [desk] in try await desk.request(for: offer) }
     owner.cancel()
     await #expect(throws: PairingError.closed) { try await owner.value }
-    await #expect(throws: PairingError.refused) { try await claim(offer).value }
+    await #expect(throws: PairingError.refused) { try await claim(offer.secret, at: desk) }
   }
 
-  @Test("A client that leaves while its token is created never keeps a token")
+  enum Ending: CaseIterable {
+    case clientLeft, usedTwice, declined, closed
+  }
+
+  @Test(
+    "A pairing that ends while the token is created leaves no token", arguments: Ending.allCases)
+  func endingLate(ending: Ending) async throws {
+    let (started, start) = AsyncStream<Void>.makeStream()
+    let (released, release) = AsyncStream<Void>.makeStream()
+    let desk = PairingDesk(credentials: credentials, validity: .seconds(600)) {
+      [credentials] name in
+      let result = try await credentials.issue(.client(ClientID()), name: name)
+      start.finish()
+      for await _ in released {}
+      return result
+    }
+    let offer = try await desk.open()
+    let client = try await connect(offer, to: desk)
+    _ = try await desk.request(for: offer)
+    let owner = Task { try await desk.accept(offer, code: client.code) }
+    for await _ in started {}
+    #expect(await credentials.credentials().count == 1)
+    await #expect(throws: PairingError.noRequest) {
+      try await desk.accept(offer, code: client.code)
+    }
+
+    let expected: PairingError
+    switch ending {
+    case .clientLeft:
+      client.grant.cancel()
+      while await !desk.isEnding { await Task.yield() }
+      expected = .clientLeft
+    case .usedTwice:
+      await #expect(throws: PairingError.alreadyUsed) {
+        try await claim(offer.secret, at: desk)
+      }
+      expected = .usedTwice
+    case .declined:
+      await desk.decline(offer)
+      expected = .declined
+    case .closed:
+      await desk.close(offer)
+      expected = .closed
+    }
+    release.finish()
+    await #expect(throws: expected) { try await owner.value }
+    await #expect(throws: expected == .usedTwice ? .alreadyUsed : expected) {
+      try await client.grant.value
+    }
+    #expect(await credentials.credentials().isEmpty)
+  }
+
+  @Test("Whenever a client leaves, both sides agree about the outcome")
   func leavingLate() async throws {
     for _ in 0..<200 {
       let offer = try await desk.open()
-      let client = claim(offer)
+      let client = try await connect(offer)
       _ = try await desk.request(for: offer)
-      async let accepted = try? desk.accept(offer)
-      client.cancel()
-      let grant = try? await client.value
+      async let accepted = try? desk.accept(offer, code: client.code)
+      client.grant.cancel()
+      let grant = try? await client.grant.value
       let credential = await accepted
-      // Both sides agree, and every token that exists has an owner.
       #expect(grant?.credential == credential)
       #expect(await credentials.credentials().last == credential)
       try await credentials.revokeAll()
@@ -279,13 +428,13 @@ struct PairingDeskTests {
   @Test("If the token cannot be stored, both sides get an error")
   func failedIssue() async throws {
     let offer = try await desk.open()
-    let client = claim(offer)
+    let client = try await connect(offer)
     _ = try await desk.request(for: offer)
-    // Replaces the directory, because permissions do not stop a test that runs as root.
+    // Removes the directory, because permissions do not stop a test that runs as root.
     let url = fixture.directory.appending(path: "credentials")
     try FileManager.default.removeItem(at: url)
-    await #expect(throws: SystemError.self) { try await desk.accept(offer) }
-    await #expect(throws: PairingError.closed) { try await client.value }
+    await #expect(throws: SystemError.self) { try await desk.accept(offer, code: client.code) }
+    await #expect(throws: PairingError.closed) { try await client.grant.value }
     #expect(await credentials.credentials().isEmpty)
   }
 }

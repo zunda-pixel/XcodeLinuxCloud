@@ -13,6 +13,12 @@ struct AccessTests {
     #expect(copy.text == secret.text)
     #expect(copy.matches(secret.digest))
     #expect(!Secret().matches(secret.digest))
+    for position in [0, 31, 63] {
+      var digits = Array(secret.digest.hexadecimal)
+      digits[position] = digits[position] == "0" ? "1" : "0"
+      let similar = try #require(ContentDigest(hexadecimal: String(digits)))
+      #expect(!secret.matches(similar))
+    }
   }
 
   @Test("The digest of a secret is SHA-256 of its bytes, not of its text")
@@ -51,25 +57,40 @@ struct AccessTests {
   @Test("The code for known values stays the same")
   func knownCode() throws {
     let secret = try #require(Secret(text: String(repeating: "01", count: 32)))
-    let nonce = try #require(PairingNonce(text: String(repeating: "02", count: 32)))
-    #expect(PairingCode(secret: secret, nonce: nonce).description == "2096 1916")
+    let client = try #require(PairingNonce(text: String(repeating: "02", count: 32)))
+    let coordinator = try #require(PairingNonce(text: String(repeating: "03", count: 32)))
+    let code = PairingCode(secret: secret, clientNonce: client, coordinatorNonce: coordinator)
+    #expect(code.description == "0491 8087")
+    #expect(code.matches(typed: "0491 8087"))
+    #expect(code.matches(typed: "04918087"))
+    for wrong in ["", " ", "0491", "0491 808", "0491 80870", "0491 8088", "8087 0491"] {
+      #expect(!code.matches(typed: wrong))
+    }
   }
 
-  @Test("The code depends on the secret and on the nonce, and always has eight digits")
+  @Test("The code depends on the secret and on both nonces, and always has eight digits")
   func codeInputs() {
     let secret = Secret()
-    let nonce = PairingNonce()
-    let code = PairingCode(secret: secret, nonce: nonce)
-    #expect(PairingCode(secret: secret, nonce: nonce) == code)
-    #expect(PairingCode(secret: secret, nonce: PairingNonce()) != code)
-    #expect(PairingCode(secret: Secret(), nonce: nonce) != code)
+    let (client, coordinator) = (PairingNonce(), PairingNonce())
+    func code(_ secret: Secret, _ client: PairingNonce, _ coordinator: PairingNonce) -> PairingCode
+    {
+      PairingCode(secret: secret, clientNonce: client, coordinatorNonce: coordinator)
+    }
+    let original = code(secret, client, coordinator)
+    #expect(code(secret, client, coordinator) == original)
+    #expect(code(Secret(), client, coordinator) != original)
+    #expect(code(secret, PairingNonce(), coordinator) != original)
+    #expect(code(secret, client, PairingNonce()) != original)
+    #expect(code(secret, coordinator, client) != original)
     for _ in 0..<1000 {
-      let text = PairingCode(secret: secret, nonce: PairingNonce()).description
+      let text = code(secret, PairingNonce(), PairingNonce()).description
       #expect(text.wholeMatch(of: /[0-9]{4} [0-9]{4}/) != nil)
     }
   }
 
-  @Test("Ordinary names are accepted", arguments: ["Mac", "Taro’s MacBook Pro (2)", "開発用のMac"])
+  @Test(
+    "Ordinary names are accepted",
+    arguments: ["Mac", "Taro’s MacBook Pro (2)", "開発用のMac", "か\u{3099}くせい", "2nd"])
   func validName(text: String) throws {
     let name = try #require(MachineName(text))
     #expect(name.description == text)
@@ -82,7 +103,8 @@ struct AccessTests {
     arguments: [
       "", " ", " Mac", "Mac ", "a\nb", "a\r\nb", "\u{1B}[2J", "a\u{7}", "a\u{9B}1m", "a\tb",
       "a\u{202E}b", "a\u{2066}b", "a\u{200B}b", "a\u{A0}b", "a\u{2028}b", "\u{3164}", "a\u{FE0F}",
-      "a\u{E000}", String(repeating: "a", count: 65),
+      "a\u{E000}", "a\u{13441}", "(a)", "- a", "a  b", "a" + String(repeating: "\u{301}", count: 4),
+      "\u{2800}", "\u{1D159}", "\u{301}a", String(repeating: "a", count: 65),
       "e" + String(repeating: "\u{301}", count: 64),
     ])
   func invalidName(text: String) {

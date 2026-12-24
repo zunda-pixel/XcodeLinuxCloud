@@ -4,6 +4,8 @@ import XcodeLinuxCloudCore
 /// The tokens that the coordinator accepts (ADR-0007).
 public actor CredentialStore {
   private var directory: RecordDirectory<Credential>
+  /// Credentials that are refused, but whose files could not be deleted yet.
+  private var revoked: Set<CredentialID> = []
   private let now: @Sendable () -> Date
   private let lock: DirectoryLock
 
@@ -17,7 +19,14 @@ public actor CredentialStore {
   init(directory: URL, now: @escaping @Sendable () -> Date) throws {
     self.now = now
     lock = try DirectoryLock(in: StorageDirectory(directory))
-    self.directory = try RecordDirectory(directory.appending(path: "credentials"))
+    let url = directory.appending(path: "credentials")
+    self.directory = try RecordDirectory(url)
+    // Otherwise the role of a token would depend on chance.
+    let credentials = self.directory.records.values
+    guard Set(credentials.map(\.tokenDigest)).count == credentials.count else {
+      throw StoreError.unreadableFile(
+        url.path(percentEncoded: false), reason: "Two credentials have the same token")
+    }
   }
 
   /// Creates a token. This is the only time that anybody can see it.
@@ -36,10 +45,12 @@ public actor CredentialStore {
     for credential in directory.records.values where token.matches(credential.tokenDigest) {
       result = credential
     }
+    guard let result, !revoked.contains(result.id) else { return nil }
     return result
   }
 
-  /// All credentials in the order in which they were issued.
+  /// All credentials in the order in which they were issued. This includes those whose revocation
+  /// failed, because the owner has to repeat it.
   public func credentials() -> [Credential] {
     directory.records.values.sorted {
       ($0.issuedAt, $0.id.description) < ($1.issuedAt, $1.id.description)
@@ -48,11 +59,13 @@ public actor CredentialStore {
 
   /// Refuses the token from now on, also after a restart. Returns `false` if there is none.
   ///
-  /// If this fails, the token is refused only until the next restart.
+  /// If this fails, the token is refused only until the next restart. Repeat it until it succeeds.
   @discardableResult
   public func revoke(_ id: CredentialID) throws -> Bool {
     guard directory.records[id] != nil else { return false }
+    revoked.insert(id)
     try directory.removeForGood(id)
+    revoked.remove(id)
     return true
   }
 
@@ -60,7 +73,7 @@ public actor CredentialStore {
   public func revokeAll() throws {
     var firstError: (any Error)?
     for id in directory.records.keys {
-      do { try directory.removeForGood(id) } catch { firstError = firstError ?? error }
+      do { try revoke(id) } catch { firstError = firstError ?? error }
     }
     if let firstError { throw firstError }
   }

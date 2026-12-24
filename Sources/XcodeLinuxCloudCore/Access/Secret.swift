@@ -7,7 +7,7 @@ import Foundation
 public struct Secret: Sendable {
   private static let byteCount = 32
 
-  /// Clears its memory when it is no longer used.
+  /// Clears its own memory when it is no longer used. That does not cover ``text``.
   private let key: SymmetricKey
 
   /// Creates a new secret.

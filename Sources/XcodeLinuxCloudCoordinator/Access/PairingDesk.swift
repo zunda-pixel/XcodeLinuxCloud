@@ -15,17 +15,23 @@ public enum PairingError: Error, Hashable, Sendable {
   case declined
   /// The client gave up before the owner decided.
   case clientLeft
-  /// No client has used the secret yet.
+  /// No client is waiting for a decision.
   case noRequest
+  /// The owner typed another code. The pairing goes on.
+  case wrongCode
   /// The command of the owner ended, or the coordinator failed.
   case closed
 }
 
+extension PairingError {
+  fileprivate var forClient: PairingError { self == .usedTwice ? .alreadyUsed : self }
+}
+
 /// Turns a client into a paired one, with the consent of the owner (ADR-0007).
 ///
-/// The owner opens a pairing and carries its secret to the client. The client presents the secret
-/// and waits. The owner compares the codes and accepts or declines. There is one pairing at a time,
-/// and none survives a restart.
+/// The owner opens a pairing and carries its secret to the client. The client presents the secret,
+/// shows a code, and waits. The owner types that code to accept. There is one pairing at a time, and
+/// none survives a restart.
 public actor PairingDesk {
   /// An open pairing. Only the command that opened it can decide about it.
   public struct Offer: Sendable {
@@ -35,8 +41,15 @@ public actor PairingDesk {
 
   public struct Request: Hashable, Sendable {
     public let name: MachineName
+    /// The address from which the client connected. The client cannot choose it.
     public let address: String
-    public let code: PairingCode
+  }
+
+  /// The place of a client in an open pairing.
+  public struct Claim: Sendable {
+    /// The client needs this to compute its code.
+    public let nonce = PairingNonce()
+    fileprivate let session: UUID
   }
 
   public struct Grant: Sendable {
@@ -47,8 +60,10 @@ public actor PairingDesk {
   private struct Session {
     let id: UUID
     let secretDigest: ContentDigest
+    let deadline: ContinuousClock.Instant
     let expiry: Task<Void, Never>
     var request: Request?
+    var code: PairingCode?
     var owner: CheckedContinuation<Request, any Error>?
     var client: CheckedContinuation<Grant, any Error>?
     var isIssuing = false
@@ -56,7 +71,10 @@ public actor PairingDesk {
     var failure: PairingError?
   }
 
+  typealias Issue = @Sendable (MachineName) async throws -> (Credential, Secret)
+
   private let credentials: CredentialStore
+  private let issue: Issue
   private let validity: Duration
   private var session: Session?
   private var lastFailure: (id: UUID, error: PairingError)?
@@ -64,27 +82,39 @@ public actor PairingDesk {
   private var spentDigest: ContentDigest?
 
   public init(credentials: CredentialStore, validity: Duration = .seconds(600)) {
+    self.init(credentials: credentials, validity: validity) {
+      try await credentials.issue(.client(ClientID()), name: $0)
+    }
+  }
+
+  init(credentials: CredentialStore, validity: Duration, issue: @escaping Issue) {
     self.credentials = credentials
+    self.issue = issue
     self.validity = validity
   }
 
   // MARK: Owner
 
   public func open() throws(PairingError) -> Offer {
+    endIfExpired()
     guard session == nil else { throw .alreadyOpen }
     let offer = Offer(secret: Secret())
     let expiry = Task { [weak self, validity] in
       guard (try? await Task.sleep(for: validity)) != nil else { return }
       await self?.end(offer.id, .expired)
     }
-    session = Session(id: offer.id, secretDigest: offer.secret.digest, expiry: expiry)
+    session = Session(
+      id: offer.id, secretDigest: offer.secret.digest, deadline: .now + validity, expiry: expiry)
     return offer
   }
 
-  /// Waits until a client has used the secret. Cancelling this ends the pairing.
+  /// Waits until a client has used the secret and shows its code. Cancelling this ends the pairing.
+  ///
+  /// The request does not contain the code. If the owner could read it here, they could type it
+  /// without a look at the client.
   public func request(for offer: Offer) async throws -> Request {
     try check(offer)
-    if let request = session?.request { return request }
+    if let request = session?.request, session?.client != nil { return request }
     guard session?.owner == nil else { throw PairingError.alreadyOpen }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { session?.owner = $0 }
@@ -93,18 +123,20 @@ public actor PairingDesk {
     }
   }
 
-  /// Gives the waiting client a token. Call this only after the owner has compared the codes.
-  public func accept(_ offer: Offer) async throws -> Credential {
+  /// Gives the waiting client a token.
+  ///
+  /// - Parameter code: What the owner has read on the client and typed.
+  public func accept(_ offer: Offer, code: String) async throws -> Credential {
     try check(offer)
-    guard let request = session?.request, session?.isIssuing == false else {
-      throw PairingError.noRequest
-    }
+    guard let request = session?.request, session?.client != nil, session?.isIssuing == false
+    else { throw PairingError.noRequest }
+    guard session?.code?.matches(typed: code) == true else { throw PairingError.wrongCode }
     session?.expiry.cancel()
     session?.isIssuing = true
     let credential: Credential
     let token: Secret
     do {
-      (credential, token) = try await credentials.issue(.client(ClientID()), name: request.name)
+      (credential, token) = try await issue(request.name)
     } catch {
       finish(.closed)
       throw error
@@ -129,6 +161,7 @@ public actor PairingDesk {
   }
 
   private func check(_ offer: Offer) throws(PairingError) {
+    endIfExpired()
     guard session?.id == offer.id else {
       if let lastFailure, lastFailure.id == offer.id { throw lastFailure.error }
       throw .closed
@@ -137,33 +170,64 @@ public actor PairingDesk {
 
   // MARK: Client
 
-  /// Presents the secret and waits for the owner. Cancelling this ends the pairing.
+  /// Presents the secret. This works only once.
+  ///
+  /// The caller must continue with ``grant(for:)`` or ``leave(_:)``.
   public func claim(
     _ secret: Secret, nonce: PairingNonce, name: MachineName, address: String
-  ) async throws -> Grant {
+  ) throws(PairingError) -> Claim {
+    endIfExpired()
     guard let current = session, secret.matches(current.secretDigest) else {
       let wasUsed = spentDigest.map(secret.matches) ?? false
-      throw wasUsed ? PairingError.alreadyUsed : .refused
+      throw wasUsed ? .alreadyUsed : .refused
     }
     guard current.request == nil else {
       // Two machines know the secret, and nobody can tell which one is the right one.
       end(current.id, .usedTwice)
-      throw PairingError.alreadyUsed
+      throw .alreadyUsed
     }
     spentDigest = current.secretDigest
-    let request = Request(
-      name: name, address: address, code: PairingCode(secret: secret, nonce: nonce))
-    session?.request = request
-    session?.owner?.resume(returning: request)
-    session?.owner = nil
+    let claim = Claim(session: current.id)
+    session?.request = Request(name: name, address: address)
+    session?.code = PairingCode(
+      secret: secret, clientNonce: nonce, coordinatorNonce: claim.nonce)
+    return claim
+  }
+
+  /// Waits for the owner. Call this once, when the client has what it needs to show its code.
+  /// Cancelling this ends the pairing.
+  public func grant(for claim: Claim) async throws -> Grant {
+    guard session?.id == claim.session, session?.client == nil, let request = session?.request
+    else {
+      if let lastFailure, lastFailure.id == claim.session { throw lastFailure.error.forClient }
+      throw PairingError.closed
+    }
     return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { session?.client = $0 }
+      try await withCheckedThrowingContinuation {
+        session?.client = $0
+        session?.owner?.resume(returning: request)
+        session?.owner = nil
+      }
     } onCancel: {
-      Task { await end(current.id, .clientLeft) }
+      Task { await end(claim.session, .clientLeft) }
     }
   }
 
+  /// Ends the pairing, because the connection to the client is gone.
+  public func leave(_ claim: Claim) {
+    end(claim.session, .clientLeft)
+  }
+
   // MARK: End
+
+  /// Whether the pairing will fail as soon as its token exists.
+  var isEnding: Bool { session?.failure != nil }
+
+  /// The timer may run late, for example after the PC was asleep.
+  private func endIfExpired() {
+    guard let session, !session.isIssuing, session.deadline <= .now else { return }
+    end(session.id, .expired)
+  }
 
   private func end(_ id: UUID, _ error: PairingError) {
     guard session?.id == id else { return }
@@ -180,6 +244,6 @@ public actor PairingDesk {
     lastFailure = (ended.id, error)
     ended.expiry.cancel()
     ended.owner?.resume(throwing: error)
-    ended.client?.resume(throwing: error == .usedTwice ? PairingError.alreadyUsed : error)
+    ended.client?.resume(throwing: error.forClient)
   }
 }

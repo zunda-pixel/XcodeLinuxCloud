@@ -69,12 +69,12 @@ struct RecordDirectory<Record: DirectoryRecord> {
     records[id] = nil
   }
 
-  /// Forgets the record at once, even if deleting the file fails. Returns only when the record
-  /// cannot come back after a crash.
+  /// Returns only when the record cannot come back after a crash. After an error, the record is
+  /// still there, so that the caller can try again.
   mutating func removeForGood(_ id: Record.ID) throws {
-    records[id] = nil
     try directory.remove(Self.name(id))
     try directory.synchronize()
+    records[id] = nil
   }
 
   private static func name(_ id: Record.ID) -> String { "\(id).json" }
