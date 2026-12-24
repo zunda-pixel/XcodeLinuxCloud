@@ -47,7 +47,7 @@ swift format lint --strict --recursive --parallel Package.swift Sources Tests
 | Host | Setup | Verified |
 | --- | --- | --- |
 | Linux | Install the Swift version in [`.swift-version`](.swift-version) and its system packages from [swift.org](https://www.swift.org/install/linux/) | Ubuntu 26.04.1 (x86_64), Swift 6.4.4 |
-| macOS | Install an Xcode or Swift toolchain that supports Swift 6 | Not yet |
+| macOS | Install an Xcode or Swift toolchain with Swift 6.4 or later | Not yet |
 
 ## Contributing
 
