@@ -1,0 +1,204 @@
+import Foundation
+import Testing
+
+@testable import XcodeLinuxCloudCore
+
+/// The settings imitate the sample files in go-ios. No file from a current Xcode was available.
+@Suite("Settings in an .xctestrun file")
+struct XCTestRunFileTests {
+  static let unitTest: [String: any Sendable] = [
+    "BlueprintName": "AppTests",
+    "CommandLineArguments": [String](),
+    "DefaultTestExecutionTimeAllowance": 600,
+    "DependentProductPaths": ["__TESTROOT__/Debug-iphoneos/App.app"],
+    "EnvironmentVariables": [
+      "APP_DISTRIBUTOR_ID_OVERRIDE": "com.apple.AppStore", "OS_ACTIVITY_DT_MODE": "YES",
+      "SQLITE_ENABLE_THREAD_ASSERTIONS": "1", "TERM": "dumb",
+    ],
+    "IsAppHostedTestBundle": true,
+    "ParallelizationEnabled": true,
+    "ProductModuleName": "AppTests",
+    "SkipTestIdentifiers": ["SlowTests"],
+    "SystemAttachmentLifetime": "deleteOnSuccess",
+    "TestBundlePath": "__TESTHOST__/PlugIns/AppTests.xctest",
+    "TestHostBundleIdentifier": "com.example.App",
+    "TestHostPath": "__TESTROOT__/Debug-iphoneos/App.app",
+    "TestLanguage": "",
+    "TestRegion": "",
+    "TestTimeoutsEnabled": false,
+    "TestingEnvironmentVariables": [
+      "DYLD_INSERT_LIBRARIES": "__TESTHOST__/Frameworks/libXCTestBundleInject.dylib",
+      "XCInjectBundleInto": "unused",
+    ],
+    "ToolchainsSettingValue": [String](),
+  ]
+
+  static let uiTest = unitTest.merging(
+    [
+      "BlueprintName": "AppUITests",
+      "IsUITestBundle": true,
+      "IsXCTRunnerHostedTestBundle": true,
+      "TestHostBundleIdentifier": "com.example.AppUITests.xctrunner",
+      "TestHostPath": "__TESTROOT__/Debug-iphoneos/AppUITests-Runner.app",
+      "UITargetAppCommandLineArguments": [String](),
+      "UITargetAppEnvironmentVariables": ["SERVER": "test"],
+      "UITargetAppPath": "__TESTROOT__/Debug-iphoneos/App.app",
+    ] as [String: any Sendable]
+  ) { $1 }
+
+  func version2(_ targets: [[String: any Sendable]]) -> [String: any Sendable] {
+    [
+      "__xctestrun_metadata__": ["FormatVersion": 2],
+      "ContainerInfo": ["ContainerName": "App"],
+      "TestPlan": ["Name": "App", "IsDefault": true] as [String: any Sendable],
+      "TestConfigurations": [
+        ["Name": "Default", "TestTargets": targets] as [String: any Sendable]
+      ],
+    ]
+  }
+
+  func read(
+    _ content: [String: any Sendable], fixture: ArtifactFixture = ArtifactFixture(),
+    format: PropertyListSerialization.PropertyListFormat = .xml
+  ) throws -> XCTestRunFile {
+    let data = try PropertyListSerialization.data(
+      fromPropertyList: content, format: format, options: 0)
+    return try XCTestRunFile(data, in: fixture.manifest())
+  }
+
+  func expectRefusal(
+    _ refusal: XCTestRunFile.Refusal, _ changes: [String: any Sendable],
+    base: [String: any Sendable] = unitTest, sourceLocation: SourceLocation = #_sourceLocation
+  ) {
+    #expect(throws: refusal, sourceLocation: sourceLocation) {
+      try read(version2([base.merging(changes) { $1 }]))
+    }
+  }
+
+  @Test("What Xcode writes for a unit test is accepted in both formats")
+  func unitTest() throws {
+    let version1: [String: any Sendable] = [
+      "__xctestrun_metadata__": ["FormatVersion": 1], "AppTests": Self.unitTest,
+    ]
+    for file in [
+      try read(version2([Self.unitTest])), try read(version1),
+      try read(version2([Self.unitTest]), format: .binary),
+    ] {
+      #expect(file.targetName == "AppTests")
+      #expect(!file.isUITest)
+      #expect(file.testHost.string == "com.example.App")
+      #expect(file.uiTargetAppPath == nil)
+    }
+  }
+
+  @Test("A UI test names its runner and the app that it controls")
+  func uiTest() throws {
+    let file = try read(version2([Self.uiTest]))
+    #expect(file.isUITest)
+    #expect(file.testHostPath.string == "Debug-iphoneos/AppUITests-Runner.app")
+    #expect(file.uiTargetAppPath?.string == "Debug-iphoneos/App.app")
+  }
+
+  @Test("Paths are relative to the directory of the .xctestrun file")
+  func subdirectory() throws {
+    var fixture = ArtifactFixture()
+    fixture.files = fixture.files.map { "Products/\($0)" }
+    fixture.bundles = fixture.bundles.map { ("Products/\($0.0)", $0.1) }
+    fixture.xctestrun = "Products/Tests.xctestrun"
+    let file = try read(version2([Self.unitTest]), fixture: fixture)
+    #expect(file.testHostPath.string == "Products/Debug-iphoneos/App.app")
+  }
+
+  @Test("A file with no target or several targets is refused")
+  func targetCount() {
+    for targets in [[], [Self.unitTest, Self.uiTest]] {
+      #expect(throws: XCTestRunFile.Refusal.notExactlyOneTarget(targets.count)) {
+        try read(version2(targets))
+      }
+    }
+    #expect(throws: XCTestRunFile.Refusal.notExactlyOneTarget(2)) {
+      try read([
+        "__xctestrun_metadata__": ["FormatVersion": 1], "A": Self.unitTest, "B": Self.uiTest,
+      ])
+    }
+  }
+
+  @Test("Settings that go-ios would silently drop are refused")
+  func droppedSettings() {
+    expectRefusal(
+      .unsupportedSetting("EnvironmentVariables.SERVER"),
+      ["EnvironmentVariables": ["SERVER": "test"]])
+    expectRefusal(
+      .unsupportedSetting("TestingEnvironmentVariables.DYLD_INSERT_LIBRARIES"),
+      ["TestingEnvironmentVariables": ["DYLD_INSERT_LIBRARIES": "libclang_rt.asan_ios.dylib"]])
+    expectRefusal(.unsupportedSetting("TestLanguage"), ["TestLanguage": "ja"])
+    expectRefusal(.unsupportedSetting("TestRegion"), ["TestRegion": "JP"])
+    expectRefusal(.unsupportedSetting("TestTimeoutsEnabled"), ["TestTimeoutsEnabled": true])
+    expectRefusal(.unsupportedSetting("RunOrder"), ["RunOrder": 1])
+    expectRefusal(
+      .unsupportedSetting("UITargetAppCommandLineArguments"),
+      ["UITargetAppCommandLineArguments": ["-reset"]], base: Self.uiTest)
+  }
+
+  @Test("A UI test may set environment variables, because go-ios passes them on")
+  func uiTestEnvironment() throws {
+    let target = Self.uiTest.merging(["EnvironmentVariables": ["SERVER": "test"]]) { $1 }
+    #expect(throws: Never.self) { try read(version2([target])) }
+  }
+
+  @Test("Unknown settings are refused at every level")
+  func unknownSettings() {
+    expectRefusal(.unknownSetting("NewInXcode"), ["NewInXcode": true])
+    var root = version2([Self.unitTest])
+    root["NewAtTop"] = true
+    #expect(throws: XCTestRunFile.Refusal.unknownSetting("NewAtTop")) { try read(root) }
+    root["NewAtTop"] = nil
+    root["TestConfigurations"] = [
+      ["Name": "A", "TestTargets": [Self.unitTest], "NewInside": 1] as [String: any Sendable]
+    ]
+    #expect(throws: XCTestRunFile.Refusal.unknownSetting("NewInside")) { try read(root) }
+  }
+
+  @Test("An app outside the artifact is refused")
+  func foreignApp() {
+    expectRefusal(
+      .appNotInArtifact("TestHostBundleIdentifier"),
+      ["TestHostBundleIdentifier": "com.apple.mobilemail"])
+    expectRefusal(
+      .appNotInArtifact("TestHostBundleIdentifier"),
+      ["TestHostPath": "__TESTROOT__/Debug-iphoneos/AppUITests-Runner.app"])
+    expectRefusal(
+      .appNotInArtifact("UITargetAppPath"),
+      ["UITargetAppPath": "__TESTROOT__/Debug-iphoneos/Mail.app"], base: Self.uiTest)
+  }
+
+  @Test("A path outside the artifact is refused")
+  func foreignPath() {
+    for path in ["/Applications/App.app", "__TESTROOT__/../App.app", "__TESTROOT__App.app"] {
+      expectRefusal(.invalidValue("TestHostPath"), ["TestHostPath": path])
+    }
+  }
+
+  @Test("Settings with an unexpected type are refused")
+  func wrongTypes() {
+    expectRefusal(.invalidValue("IsUITestBundle"), ["IsUITestBundle": "YES"])
+    expectRefusal(.invalidValue("OnlyTestIdentifiers"), ["OnlyTestIdentifiers": "Tests"])
+    expectRefusal(.invalidValue("EnvironmentVariables"), ["EnvironmentVariables": ["A": 1]])
+    expectRefusal(
+      .invalidValue("TestHostBundleIdentifier"), ["TestHostBundleIdentifier": "--udid=x"])
+  }
+
+  @Test("Other versions and broken files are refused")
+  func brokenFiles() throws {
+    #expect(throws: XCTestRunFile.Refusal.unsupportedFormatVersion(3)) {
+      try read(["__xctestrun_metadata__": ["FormatVersion": 3]])
+    }
+    let manifest = try ArtifactFixture().manifest()
+    let deep =
+      "<plist version=\"1.0\">" + String(repeating: "<array>", count: 50_000)
+      + String(repeating: "</array>", count: 50_000) + "</plist>"
+    for data in [Data(), Data("no".utf8), Data("<plist><dict/></plist>".utf8), Data(deep.utf8)] {
+      #expect(throws: XCTestRunFile.Refusal.malformed) { try XCTestRunFile(data, in: manifest) }
+    }
+  }
+}

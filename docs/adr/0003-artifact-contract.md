@@ -43,12 +43,14 @@ The runner checks everything again, because it does not rely on the coordinator 
 
 - The format version is unknown, or a size, a digest, or a total limit does not match.
 - A path is empty, absolute, or not valid UTF-8, or contains a backslash or a control character.
-- A path component is empty, `.`, or `..`, or is longer than 255 bytes. File names such as `Info.plist` are fine.
+- A path component is empty, `.`, or `..`, or is longer than 255 bytes, or the whole path is longer than 1024 bytes. File names such as `Info.plist` are fine.
 - After Unicode normalization and case folding, two paths are equal, or one file's path is a parent of another.
 - The `.xctestrun` file is not among the files.
-- A bundle to install is not a directory whose name ends in `.app`, or its `Info.plist` has a different bundle identifier than the manifest.
+- A bundle to install is listed twice, or is not a directory whose name ends in `.app`, or its `Info.plist` has a different bundle identifier than the manifest.
 - The `.xctestrun` file has more than one test target.
 - The `.xctestrun` file names a test host or target app that is not one of these bundles, or it needs a setting that go-ios ignores, see [ADR-0005](0005-go-ios-adapter.md).
+
+The `Info.plist` and `.xctestrun` files are property lists from an untrusted source. Core reads them with limits on size, depth, and expansion, because Foundation's readers do not have them. With Swift 6.4.4 on Linux, a deeply nested list crashed `PropertyListDecoder`, and a binary list of 265 bytes with shared elements took 0.3 seconds in `PropertyListSerialization`. Eight more levels took longer than 8 seconds.
 
 The runner writes into a new directory that only its own user can read. It creates each file exclusively and fails if the file exists. It uses the original bytes of the path, not the normalized form, because the code signature covers file names.
 
