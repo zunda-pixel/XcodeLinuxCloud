@@ -10,6 +10,7 @@ An ADR records one decision, its reasons, and its cost. Write one before you add
 | [0004](0004-trust-boundaries.md) | Who trusts whom, and what each host may hold |
 | [0005](0005-go-ios-adapter.md) | go-ios as a child process, and how to read its results |
 | [0006](0006-dependencies.md) | Swift packages and how they are chosen |
+| [0007](0007-authentication-and-isolation.md) | How callers prove who they are, and what keeps others away from the iPhone |
 
 ## Rules
 

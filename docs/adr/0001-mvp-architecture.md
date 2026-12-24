@@ -53,7 +53,7 @@ flowchart LR
   G -- USB --> P[iPhone]
 ```
 
-The coordinator and the runner are separate processes under different OS users, even on one PC. The coordinator listens on the network but must not be able to reach the iPhone or its pairing records. The runner can reach them but opens no port on the network, because it connects to the coordinator. Separate processes alone do not enforce this on Linux, so [ADR-0004](0004-trust-boundaries.md) requires more. A second Linux PC can later join in the same way.
+The coordinator and the runner are separate processes under different OS users, even on one PC. The coordinator listens on the network but must not be able to reach the iPhone or its pairing records. The runner can reach them but opens no port on the network, because it connects to the coordinator. Separate processes alone do not enforce this on Linux, so [ADR-0004](0004-trust-boundaries.md) requires more. A runner on a second Linux PC is possible later, but it needs another decision about its connection, see [ADR-0007](0007-authentication-and-isolation.md).
 
 ### Module boundaries
 

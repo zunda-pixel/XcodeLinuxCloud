@@ -1,0 +1,83 @@
+# Threat model
+
+This page lists what XcodeLinuxCloud must protect, who could attack it, and which control answers each threat. [ADR-0004](adr/0004-trust-boundaries.md) sets the boundaries, and [ADR-0007](adr/0007-authentication-and-isolation.md) chooses the mechanisms.
+
+**Nothing on this page is implemented yet**, except the checks of manifests and property lists in Core. The issue in the last column implements a control. Do not run the coordinator or the runner for real work before the controls of its column exist.
+
+## What we protect
+
+| Asset | Where it is | Why it matters |
+| --- | --- | --- |
+| Signing keys | Mac | Someone could sign software in the owner's name |
+| Pairing record and tunnel identity | Linux PC | Gives developer access to the iPhone |
+| The iPhone | USB port of the Linux PC | Runs the submitted code |
+| Source code | Mac | Private |
+| Signed apps, test settings, and test output | Mac, coordinator, runner | Contain team data, device identifiers of the profile, and possibly tokens |
+| Credentials of clients and runners | Mac, Linux PC | Allow submitting or taking jobs |
+| The home network | Around all of them | Holds unrelated private devices |
+
+## Who could attack
+
+| Actor | Can do from the start |
+| --- | --- |
+| Author of a public pull request | Send code to the public repository |
+| Device on the home network | Connect to the coordinator, and read and change traffic |
+| Client with a stolen or misused credential | Submit any job that the coordinator accepts |
+| App or test under test | Run code on the iPhone, print anything, and reach what the iPhone can reach |
+| Another user or program on the Linux PC | Open local sockets and loopback ports |
+| Web page open in a browser on the Linux PC | Send requests to loopback ports |
+| Hostile USB device | Talk to `usbmuxd` and go-ios |
+| Compromised dependency | Run code in the coordinator, the runner, or the CLI |
+
+A person with root access to the Linux PC or with access to the owner's Mac account is out of scope. They control everything this system uses.
+
+## Threats and controls
+
+| Threat | Control | Issue |
+| --- | --- | --- |
+| A public pull request runs on the PC or the iPhone | No self-hosted GitHub runner. CI uses only GitHub's machines. Pull requests never become jobs | [#4](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/4) |
+| Somebody on the network submits a job, or reads or changes traffic | TLS 1.3 with a pinned certificate, and a token for each client | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
+| The coordinator is reachable from the internet | It refuses wildcard and globally routable addresses. The owner forwards no port to it | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
+| Somebody guesses a token or a pairing code | 256 random bits, short validity of pairing codes, and a limit on failed attempts | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
+| A stolen token is used | The owner can list and revoke credentials. A client token cannot take jobs, change settings, or pair others | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
+| A job runs a command on the PC | A job has only typed fields. The runner starts fixed programs with argument arrays | [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6), [#10](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/10) |
+| Uploaded source code runs on the PC | Not supported. The SwiftPM backend works only for a local caller | [#10](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/10) |
+| An artifact writes outside its directory | No archives. Strict paths, new directory, exclusive creation, no links | [#17](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/17), [#14](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/14) |
+| A small file crashes a service or uses all its memory | Strict readers with limits on size, depth, and expansion | [#17](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/17) |
+| A client fills the disk | Limits during the upload, limits on logs and results, and a retention period | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18), [#14](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/14) |
+| A file names one app to us and another to go-ios | The runner writes the file for go-ios itself, and compares the installed apps before the test starts | [#17](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/17), [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6) |
+| A job overwrites or deletes the owner's app | It is refused if the app is already installed. Cleanup removes only what the job installed | [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6) |
+| The app under test reads private data on the iPhone | A dedicated iPhone without private data or accounts | Owner |
+| The app under test attacks the home network | Not prevented. Keep the iPhone off Wi-Fi, or put it in a guest network | Owner |
+| A compromised coordinator, a local user, or a web page reaches the iPhone | Separate OS users, a private `usbmuxd` directory, and a private network namespace | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18), [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6) |
+| A compromised runner attacks the home network | The runner has no network except loopback | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
+| A hostile USB device attacks `usbmuxd` or go-ios | Connect only the dedicated iPhone. Both run without root and without network | Owner, [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
+| Logs reveal secrets | Known identifiers and credentials are removed. Test output is as private as the artifact | [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6), [#14](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/14) |
+| Test output controls the developer's terminal | The CLI removes control characters | [#13](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/13) |
+| A dependency or go-ios is replaced | Pinned versions, a waiting period, and a check of the go-ios digest at startup | [#4](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/4), [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6) |
+
+## What remains
+
+- A client with a valid token can run any app that the owner's certificate and iPhone accept. A token is as valuable as access to that iPhone.
+- A compromised coordinator can read artifacts, forge results, and choose which valid artifact runs.
+- The app under test can use the network connection of the iPhone.
+- A flaw in `usbmuxd`, go-ios, or the kernel can defeat the isolation.
+
+## What needs the owner's approval
+
+An agent or contributor must ask the owner before each of these steps. An approval covers one step and does not extend to the next one.
+
+| Step | Reason |
+| --- | --- |
+| Create, pair, or revoke a credential, or widen what a role may do | Decides who can use the iPhone |
+| Install or change a system service, an OS user, or the settings of `usbmuxd` | Changes the PC for every program |
+| Listen on a network address, or change a firewall or router | Exposes the PC |
+| Install go-ios or change its version | Runs new code next to the iPhone |
+| Pair an iPhone, mount a disk image, or turn on Developer Mode | Changes what the PC may do with the iPhone |
+| Use a signing certificate or profile outside the Mac | Exposes the owner's identity |
+| Add a secret or a permission to GitHub Actions | Reaches beyond this repository |
+| Run code from an outside pull request | See [AGENTS.md](../AGENTS.md#security) |
+
+## Decisions of the owner
+
+- **2026-12-24:** Jobs run on a dedicated iPhone 15 Pro that is erased first and holds no private data or accounts.
