@@ -9,7 +9,7 @@ A self-hosted system that offloads builds and tests for Apple platform apps to y
 
 1. A Mac runs `xcodebuild build-for-testing` and signs the products. Signing keys stay on the Mac.
 2. The Mac sends the signed products to an Ubuntu runner over an authenticated connection on a private network.
-3. The runner uses [go-ios](https://github.com/danielpaulus/go-ios) to install the products on a physical iPhone and run the tests.
+3. The runner uses [go-ios](https://github.com/danielpaulus/go-ios) to install the products on a physical iPhone with iOS 18 or later and run the tests.
 4. The results and logs return to the Mac.
 
 None of these steps has been implemented or verified. [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) checks the go-ios step on real hardware before we build on it.
@@ -32,7 +32,7 @@ Out of scope for the MVP:
 | go-ios backend | Run tests on a physical device | Not started |
 | xtool backend | Experimental builds on Linux | Not started |
 
-[Issue #2](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/2) settles the architecture and dependencies. The [issues](https://github.com/zunda-pixel/XcodeLinuxCloud/issues) track progress.
+The [architecture decision records](docs/adr/README.md) explain how the components fit together. The [issues](https://github.com/zunda-pixel/XcodeLinuxCloud/issues) track progress.
 
 ## Build and test the package
 
@@ -51,7 +51,7 @@ swift format lint --strict --recursive --parallel Package.swift Sources Tests
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). The [documentation index](docs/README.md) lists everything else. Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

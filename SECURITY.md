@@ -10,10 +10,10 @@ Include the affected commit, the impact, and steps to reproduce. Remove credenti
 
 ## Intended security boundaries
 
-These are design requirements. The code that enforces them does not exist yet, so do not rely on them. [Issue #3](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/3) defines the threat model.
+These are design requirements. The code that enforces them does not exist yet, so do not rely on them. [ADR-0004](docs/adr/0004-trust-boundaries.md) explains them, and [issue #3](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/3) defines the threat model.
 
-- Runners accept only authenticated jobs and are reachable only from a private network.
+- The coordinator accepts only authenticated requests and is reachable only from a private network. Runners accept no connections.
 - Public CI and untrusted PRs never reach a home PC or a physical device.
 - Signing keys stay on the Mac.
-- Runners treat every transferred archive as untrusted input.
-- Logs and results leave out credentials, device identifiers, and pairing records.
+- Runners treat every transferred file as untrusted input.
+- Logs leave out the credentials, device identifiers, and pairing records that the runner knows. Test output can contain anything that a test prints, so it is as sensitive as the app itself.
