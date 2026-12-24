@@ -18,7 +18,7 @@ The MVP has one owner, one Mac or a few, and one Linux PC.
 ### Client to coordinator
 
 - **TLS 1.3 with a pinned certificate.** At installation, the coordinator creates a self-signed certificate for the fixed name `xlc-coordinator.internal`. A client trusts exactly this certificate and no certificate authority. It verifies the fixed name and connects to the configured address, so the address of the PC may change. Verification is never reduced or turned off.
-- **Certificate and key.** Only the user `xlc-coordinator` can read the key. The certificate names `serverAuth` as its use and is valid for 825 days, the most that [Apple's systems accept](https://support.apple.com/en-us/103769). The coordinator warns 60 days before it expires. After a suspected theft of the key, the owner replaces the certificate and revokes every token. A new certificate means pairing every client again.
+- **Certificate and key.** Only the user `xlc-coordinator` can read the key. The certificate names `serverAuth` as its use and is valid for 825 days, the most that [Apple's systems accept](https://support.apple.com/en-us/103769). The coordinator warns 60 days before it expires. After a suspected theft of the key, the owner replaces the certificate and revokes every token. A new certificate means pairing every client again. The command that replaces it also gives the runner a new token.
 - **One token for each client.** A token is 256 random bits, sent as a bearer token. The coordinator stores only its SHA-256 digest and compares in constant time. The token has no user-chosen part, so a slow password hash would add nothing.
 - **Roles.** A `client` token can upload artifacts and can submit, read, and cancel its own jobs. A `runner` token can take jobs and report on them. Neither can do the other's work.
 - **Storage.** The Mac keeps the token in the Keychain. On Linux it is in a file that only its user can read. A token never appears in an argument, a URL, or a log.
@@ -26,10 +26,10 @@ The MVP has one owner, one Mac or a few, and one Linux PC.
 
 ### Pairing
 
-1. The owner runs `xlc-coordinator pair` on the PC. This command and those that list or revoke credentials work only locally, for root or the user `xlc-coordinator`.
+1. The owner runs `xlc-coordinator pair` on the PC. This command and those that list or revoke credentials reach the coordinator through a second Unix socket. Only root and the user `xlc-coordinator` can enter its directory, and the runner does not see it.
 2. It prints a block of text with the address, the certificate, and a secret of 256 random bits. The secret is valid for 10 minutes and works once. The coordinator stores only its digest.
 3. The owner carries the text to the Mac. `xlc pair` reads it from standard input, never from an argument.
-4. Both commands show the same short code, and `xlc-coordinator pair` also shows the address of the other machine. The owner confirms only if the codes match. The coordinator issues the token after that. A name alone proves nothing, because the other machine chooses it.
+4. Both commands show the same short code, which is derived from the secret and a random value of the client, and `xlc-coordinator pair` also shows the address of the other machine. The owner confirms only if the codes match. The coordinator issues the token after that. A name alone proves nothing, because the other machine chooses it.
 
 If somebody else used the secret first, the codes differ, `xlc pair` reports that the secret was already used, and the owner declines. Nothing is trusted on first use.
 
@@ -40,7 +40,7 @@ The installation creates the token of the runner on the same PC and writes it to
 The runner connects through a Unix socket on the same PC. It serves only the API for runners.
 
 - Its directory exists before either service starts. The directory belongs to `xlc-coordinator`. The runner can enter it but cannot create or replace files in it.
-- The runner checks that the user `xlc-coordinator` owns the other end of the connection. The coordinator checks the token of the runner.
+- The runner checks that `xlc-coordinator` owns the directory and the socket file. Nobody else can create files there. The coordinator checks the token of the runner.
 
 A runner on another PC is not supported yet. It would need a network connection and therefore another ADR.
 
@@ -53,21 +53,22 @@ A runner on another PC is not supported yet. It would need a network connection 
 | `usbmuxd` | Starts as root, then `usbmux` | No IP. It receives udev events | USB |
 
 - **`usbmuxd` in private directories.** A drop-in file changes Ubuntu's own `usbmuxd.service`, so that the original service cannot start next to it. It makes `usbmuxd` see private directories as `/run` and `/var/lib/lockdown`. `usbmuxd` opens its socket and the directory of the records to everyone, so the *parent* directories are closed. Only `xlc-runner` can enter the one with the socket, and nobody but `usbmuxd` the one with the records. The service creates files with `UMask=0077`. go-ios finds the socket through `USBMUXD_SOCKET_ADDRESS`.
-- **No private network for `usbmuxd`.** It would no longer notice when an iPhone is plugged in. `RestrictAddressFamilies=AF_UNIX AF_NETLINK` denies it IP instead. The udev rule that stops `usbmuxd` after the last device is gone no longer finds it, so it keeps running.
+- **No private network for `usbmuxd`.** It would no longer notice when an iPhone is plugged in. `RestrictAddressFamilies=AF_UNIX AF_NETLINK` denies it IP instead. For the same reason, it must see the host's `/dev`. The udev rule that stops `usbmuxd` after the last device is gone no longer finds it, so it keeps running.
 - **USB device.** A udev rule gives the iPhone's device node to `usbmux` only and takes it away from the desktop user and the group `plugdev`.
 - **Private network namespace.** The runner and all go-ios processes share one. Other users and browsers cannot reach its loopback ports, and a compromised runner has no direct IP connection.
 - **Private `/run` and `/tmp` for both services.** The runner sees only the directories of the coordinator and of `usbmuxd` in `/run`, and the coordinator only its own. Limits on the network do not cover sockets in the file system. Through those of system services, both could still send data out, for example as DNS queries.
-- **Coordinator.** It cannot see USB devices or the files of the runner. `IPAddressDeny=any` with a list of the owner's clients limits where it can connect. A client therefore needs a fixed address in the home network. Changing the list is a separate step as root, and an unlisted client gets an explanation from `xlc-coordinator pair`.
+- **Coordinator.** It cannot see USB devices or the files of the runner. `IPAddressDeny=any` with a list of the owner's clients limits where it can connect. A client therefore needs a fixed address in the home network. Changing the list is a separate step as root. The coordinator never sees an unlisted client. `xlc-coordinator pair` therefore prints the allowed addresses before it waits, and `xlc pair` names this as a likely cause when it gets no answer.
 - **Permanent directories.** `tmpfiles.d` creates the shared directories at boot with fixed owners and modes. `RuntimeDirectory=` would delete them when a service stops, and the other service would keep the deleted one and never reconnect.
 - **Hardening.** The coordinator and the runner run without root and without new privileges, and see the file system as read-only except for their own directories.
-- **Fail closed.** A check outside the sandbox runs before the runner starts, before each job, and when an iPhone is plugged in. It confirms that the drop-in is active, that the host has no `/run/usbmuxd`, and that `/var/lib/lockdown` on the host is empty or missing. Otherwise the runner takes no jobs. The runner cannot do this itself, because its private view hides the mistake. It does refuse to start if it has a network interface other than loopback.
+- **Fail closed.** A check outside the sandbox runs before the runner starts, when an iPhone is plugged in, and every minute. It confirms that the drop-in is active, that the host has no `/run/usbmuxd`, and that `/var/lib/lockdown` on the host is empty or missing. Otherwise it stops the runner and writes the reason to the journal. A job that was running ends like the job of a lost runner, see [ADR-0002](0002-job-lifecycle.md). The runner cannot do this check itself, because its private view hides the mistake. It does refuse to start if it has a network interface other than loopback.
+- **Old processes.** systemd ends every process of the runner's unit when it stops, so none survives a restart.
 
 ### Setup of the iPhone
 
 Mounting the developer disk image may need a connection to Apple's server, which the runner does not have. Setup is a separate command that the owner starts.
 
-- It runs as `xlc-runner` in a temporary systemd unit with network access. The unit conflicts with the runner's and is ordered after it, so systemd stops the runner completely first. The command refuses to start while a job is running.
-- It runs only `pair`, `image mount`, and commands that read the state of the device. It never starts the tunnel agent, whose ports would be open to every local user here, and never runs `image auto`.
+- It runs as `xlc-runner` in a temporary systemd unit with network access. The unit conflicts with the runner's and is ordered after it, so systemd stops the runner completely first. The command refuses to start while a job is running. The check described above runs first. When setup ends, also after an error, the runner starts again if it was running before.
+- It runs only `pair`, `image mount`, and commands that read the state of the device. The owner turns on Developer Mode on the iPhone itself. It never starts the tunnel agent, whose ports would be open to every local user here, and never runs `image auto`.
 
 ## Alternatives
 
@@ -84,11 +85,11 @@ Mounting the developer disk image may need a connection to Apple's server, which
 - Other tools on the PC no longer find the iPhone, and the desktop no longer shows its photos. The owner must know this before installation.
 - Installation needs root once. [Issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) must provide a way to undo every change, and must move or delete pairing records that already exist.
 - The isolation protects only partly against programs of the owner's own account, because that account can become root.
-- go-ios must work inside the namespace with `--userspace`. [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) must confirm it.
+- go-ios must work inside the namespace with `--userspace`. [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) must confirm it. This replaces the fallback in ADR-0005 that gives the tunnel agent `CAP_NET_ADMIN`. If `--userspace` fails, we need a new decision.
 
 ### Verified
 
-On 2026-12-25, on Ubuntu 26.04.1 (x86_64) with Swift 6.4.4, without root and without an iPhone. The author ran the first six tests, and the security reviewer the last three.
+On 2026-12-25, on Ubuntu 26.04.1 (x86_64) with Swift 6.4.4, without root and without an iPhone. The author ran the first six tests, and the security reviewer the last three. The tests of TLS and of the Unix socket ran both sides in one process. The [pull request](https://github.com/zunda-pixel/XcodeLinuxCloud/pull/23) lists the commands.
 
 | Test | Result |
 | --- | --- |
@@ -102,4 +103,4 @@ On 2026-12-25, on Ubuntu 26.04.1 (x86_64) with Swift 6.4.4, without root and wit
 | DNS query through the socket of systemd-resolved, inside `bwrap --unshare-net` | Worked, which is why both services need a private `/run` |
 | Bind mount in `bwrap` whose source directory is deleted and created again | It stayed empty, which is why the directories must be permanent |
 
-**Not verified:** the systemd units and the udev rule, separate OS users, everything with a real iPhone (unplugging, restarting, and the permissions of its USB device), go-ios inside the namespace, pairing with `ios pair` in this setup, and everything on macOS, including TLS, the limit of 825 days, and the Keychain. The tests used a certificate valid for ten years without `serverAuth`.
+**Not verified:** the systemd units and the udev rule, separate OS users, everything with a real iPhone (plugging it in, unplugging, restarting, and the permissions of its USB device), the check of the socket's owner, go-ios inside the namespace, pairing with `ios pair` in this setup, and everything on macOS, including TLS, the limit of 825 days, and the Keychain. The tests used a certificate valid for ten years without `serverAuth`.

@@ -95,7 +95,7 @@ Until issue #5 shows that go-ios reports them, tests written with Swift Testing 
 ### Tunnel agent
 
 - Run one agent per device, with an explicit loopback address, port, and private directory for its identity. The ports of two agents must not collide. Every go-ios command for that device uses the port of its agent.
-- Use `--userspace` if issue #5 confirms that it works for a whole run. Otherwise only the agent gets `CAP_NET_ADMIN`, never the runner, and never full root.
+- Use `--userspace` if issue #5 confirms that it works for a whole run. Otherwise the isolation of [ADR-0007](0007-authentication-and-isolation.md) needs a new decision.
 - Restrict access to the agent and its proxy as [ADR-0004](0004-trust-boundaries.md) requires.
 
 ### Developer disk image

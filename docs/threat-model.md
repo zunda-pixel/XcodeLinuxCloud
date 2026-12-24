@@ -2,7 +2,7 @@
 
 This page lists what XcodeLinuxCloud must protect, who could attack it, and which control answers each threat. [ADR-0004](adr/0004-trust-boundaries.md) sets the boundaries, and [ADR-0007](adr/0007-authentication-and-isolation.md) chooses the mechanisms.
 
-**Nothing on this page is implemented yet**, except the checks of manifests and property lists in Core. The issue in the last column implements a control. Do not run the coordinator or the runner for real work before the controls of its column exist.
+The controls are requirements. A control exists only when the issue in the last column is closed. Do not run the coordinator or the runner for real work before the controls that concern them exist.
 
 ## What we protect
 
@@ -49,7 +49,7 @@ A person with root access to the Linux PC or with access to the owner's Mac acco
 | An artifact writes outside its directory | No archives. Strict paths, new directory, exclusive creation, no links | [#17](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/17), [#14](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/14) |
 | A small file crashes a service or uses all its memory | Strict readers with limits on size, depth, and expansion | [#17](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/17) |
 | A client fills the disk | Limits during the upload, limits on logs and results, and a retention period | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18), [#14](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/14) |
-| A file names one app to us and another to go-ios | The runner writes the file for go-ios itself, and compares the installed apps before the test starts | [#17](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/17), [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6) |
+| A file names one app to us and another to go-ios | Strict readers, and a comparison of the installed apps before the test starts | [#17](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/17), [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6) |
 | A job overwrites or deletes the owner's app | It is refused if the app is already installed. Cleanup removes only what the job installed | [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6) |
 | The app under test reads private data on the iPhone | A dedicated iPhone without private data or accounts | Owner |
 | The app under test attacks the home network | Not prevented. Keep the iPhone in a guest network, or off Wi-Fi if it works without a connection. [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) checks this | Owner |
