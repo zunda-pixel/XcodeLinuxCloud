@@ -8,7 +8,8 @@ public struct StoreLimits: Hashable, Sendable {
     public var bytes: Int64
     public var files: Int
     public var manifests: Int
-    /// Jobs of any state. A new job replaces the oldest finished one if there are too many.
+    /// Jobs of any state. A new job replaces the oldest finished one if there are too many, unless
+    /// that one may still use the iPhone.
     public var jobs: Int
     /// Uploads at the same time.
     public var uploads: Int
@@ -30,7 +31,8 @@ public struct StoreLimits: Hashable, Sendable {
   public var uploads: Int
   /// The size of a job request as JSON.
   public var jobRequestBytes: Int
-  /// Uploads stop when less than this is free on the disk, so that jobs can still change.
+  /// Uploads stop when less than this is free on the disk, so that jobs can still change. The part
+  /// of a running upload that is already written counts twice until the upload ends.
   public var freeBytes: Int64
   public var attemptsPerJob: Int
 
@@ -45,5 +47,12 @@ public struct StoreLimits: Hashable, Sendable {
     self.jobRequestBytes = jobRequestBytes
     self.freeBytes = freeBytes
     self.attemptsPerJob = attemptsPerJob
+  }
+
+  /// One client must not be able to use up what all share. The highest limit keeps sums of sizes
+  /// from overflowing.
+  var areConsistent: Bool {
+    client.bytes < totalBytes && totalBytes <= 1 << 60 && manifest.fileBytes <= totalBytes
+      && client.uploads < uploads
   }
 }

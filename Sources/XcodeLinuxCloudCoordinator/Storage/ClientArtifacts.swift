@@ -30,8 +30,10 @@ struct ClientArtifacts {
   private(set) var files: [ContentDigest: File] = [:]
   private(set) var manifests: [ContentDigest: Manifest] = [:]
   /// Manifests that were damaged or incomplete at the start, and are gone now.
-  private(set) var droppedManifests: [ContentDigest] = []
+  private(set) var droppedManifests: [ContentDigest: DroppedArtifact.Reason] = [:]
   private(set) var runningUploads = 0
+  /// How often each file is being uploaded now.
+  private var pendingFiles: [ContentDigest: Int] = [:]
   /// The space on the disk, including announced uploads.
   private(set) var usedBytes: Int64 = 0
 
@@ -47,16 +49,35 @@ struct ClientArtifacts {
     for name in try manifestDirectory.names() {
       let (digest, size, date) = try Self.properties(of: name, in: manifestDirectory)
       // The limits for uploads may have changed since, so they do not apply here.
-      let content = try? ArtifactManifest(
-        untrusted: manifestDirectory.read(name), id: digest, limits: .none)
-      if let content, content.files.allSatisfy({ files[$0.sha256]?.size == $0.size }) {
-        manifests[digest] = Manifest(content, size: size, lastUse: date)
-        usedBytes += Self.cost(size)
-      } else {
-        // The client can send it again. Refusing to start would stop everybody.
-        try manifestDirectory.remove(name)
-        droppedManifests.append(digest)
+      let problem: DroppedArtifact.Reason
+      do {
+        let content = try ArtifactManifest(
+          untrusted: Self.read(name, in: manifestDirectory), id: digest, limits: .none)
+        let missing = missingFiles(of: content)
+        if missing.isEmpty {
+          manifests[digest] = Manifest(content, size: size, lastUse: date)
+          usedBytes += Self.cost(size)
+          continue
+        }
+        problem = .missingFiles(missing)
+      } catch ArtifactManifest.Rejection.unknownFormatVersion(let version) {
+        // A newer coordinator wrote it, so it is not damaged.
+        throw StoreError.unknownFormatVersion(manifestDirectory.path(name), version)
+      } catch let error as ArtifactManifest.Rejection {
+        problem = .damaged(error)
       }
+      // The client can send it again. Refusing to start would stop everybody.
+      try manifestDirectory.remove(name)
+      droppedManifests[digest] = problem
+    }
+  }
+
+  /// A failure to read says nothing about the content, so it must not look like damage.
+  private static func read(_ name: String, in directory: StorageDirectory) throws -> Data {
+    do {
+      return try directory.read(name)
+    } catch {
+      throw StoreError.unreadableFile(directory.path(name), reason: String(describing: error))
     }
   }
 
@@ -67,7 +88,12 @@ struct ClientArtifacts {
     guard let digest = ContentDigest(hexadecimal: name) else {
       throw StoreError.unreadableFile(path, reason: "The name is not a digest")
     }
-    let status = try FileDescriptor.openForReading(path).status()
+    let status: stat
+    do {
+      status = try FileDescriptor.openForReading(path).status()
+    } catch {
+      throw StoreError.unreadableFile(path, reason: String(describing: error))
+    }
     #if canImport(Darwin)
       let time = status.st_mtimespec
     #else
@@ -100,6 +126,22 @@ struct ClientArtifacts {
 
   mutating func endUpload() {
     runningUploads -= 1
+  }
+
+  mutating func beginFile(_ digest: ContentDigest) {
+    pendingFiles[digest, default: 0] += 1
+  }
+
+  mutating func endFile(_ digest: ContentDigest) {
+    let count = pendingFiles[digest, default: 0]
+    pendingFiles[digest] = count > 1 ? count - 1 : nil
+  }
+
+  /// The number of files after all running uploads, if this one is added.
+  func fileCount(adding digest: ContentDigest) -> Int {
+    var new = pendingFiles.keys.filter { files[$0] == nil }.count
+    if files[digest] == nil, pendingFiles[digest] == nil { new += 1 }
+    return files.count + new
   }
 
   // MARK: Files
@@ -145,26 +187,42 @@ struct ClientArtifacts {
 
   // MARK: Manifests
 
+  func missingFiles(of content: ArtifactManifest) -> Set<ContentDigest> {
+    Set(content.files.filter { files[$0.sha256]?.size != $0.size }.map(\.sha256))
+  }
+
+  /// Whether the manifest is known and all of its files are here.
+  func isComplete(_ id: ContentDigest) -> Bool {
+    manifests[id]?.digests.allSatisfy { files[$0] != nil } == true
+  }
+
+  /// Keeps files from expiring. Returns their paths, whose dates the caller must set on the disk.
+  mutating func keepFiles(_ digests: Set<ContentDigest>, at date: Date) -> [String] {
+    digests.map {
+      files[$0]?.lastUse = date
+      return path(of: $0)
+    }
+  }
+
   /// Keeps a manifest whose files are all here. Its reservation becomes its space.
   mutating func accept(
     _ content: ArtifactManifest, data: Data, id: ContentDigest, at date: Date
   ) throws {
-    let missing = Set(content.files.filter { files[$0.sha256]?.size != $0.size }.map(\.sha256))
-    guard missing.isEmpty else {
-      // The client will send the missing files next. The others must not expire until then.
-      for digest in Set(content.files.map(\.sha256)).subtracting(missing) {
-        try touchFile(digest, at: date)
-      }
-      throw StoreError.missingFiles(missing)
-    }
     try manifestDirectory.write(data, to: id.hexadecimal, at: date)
     manifests[id] = Manifest(content, size: Int64(data.count), lastUse: date)
   }
 
   mutating func touchManifest(_ id: ContentDigest, at date: Date) throws {
-    guard manifests[id] != nil else { return }
+    guard let manifest = manifests[id] else { throw StoreError.unknownArtifact }
     let path = manifestDirectory.path(id.hexadecimal)
-    try FileDescriptor.openForReading(path).setModificationDate(date)
+    do {
+      try FileDescriptor.openForReading(path).setModificationDate(date)
+    } catch let error as SystemError where error.code == ENOENT {
+      // Forget it, so that the client can send it again.
+      manifests[id] = nil
+      usedBytes -= Self.cost(manifest.size)
+      throw StoreError.unknownArtifact
+    }
     manifests[id]?.lastUse = date
   }
 
@@ -202,6 +260,17 @@ struct ClientArtifacts {
     }
     return firstError
   }
+}
+
+/// An artifact that was damaged when the coordinator started, and is gone now.
+public struct DroppedArtifact: Hashable, Sendable {
+  public enum Reason: Hashable, Sendable {
+    case damaged(ArtifactManifest.Rejection)
+    case missingFiles(Set<ContentDigest>)
+  }
+
+  public let artifact: ArtifactKey
+  public let reason: Reason
 }
 
 /// A stored file that stays readable even if it expires in the meantime.

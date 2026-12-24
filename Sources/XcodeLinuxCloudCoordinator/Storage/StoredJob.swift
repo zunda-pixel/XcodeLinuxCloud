@@ -25,6 +25,10 @@ public struct StoredJob: Hashable, Sendable, Codable {
     if case .finished = job.state { true } else { false }
   }
 
+  var mayStillBeRunning: Bool {
+    if case .finished(let outcome) = job.state { outcome.mayStillBeRunning } else { false }
+  }
+
   var artifact: ArtifactKey {
     switch job.request.work {
     case .iOSDeviceTests(let artifact, _): ArtifactKey(client: client, id: artifact)
@@ -36,6 +40,7 @@ public struct StoredJob: Hashable, Sendable, Codable {
     guard job.state != old else { return }
     switch (old, job.state) {
     case (.queued, .assigned): (assignedAt, startedAt) = (date, nil)
+    case (.queued, .running): (assignedAt, startedAt) = (date, date)
     case (.assigned, .running): startedAt = date
     case (_, .queued): (assignedAt, startedAt) = (nil, nil)
     case (.finished, .finished): break

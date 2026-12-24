@@ -2,6 +2,12 @@ import Crypto
 import Foundation
 import XcodeLinuxCloudCore
 
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
+
 /// Everything that the coordinator keeps on disk (ADR-0008).
 ///
 /// Jobs and artifacts share one actor, so that an artifact cannot expire while a job that needs it
@@ -13,9 +19,9 @@ public actor Store {
     case alreadyStored
   }
 
-  /// Artifacts that were damaged or incomplete at the start and are gone. Their clients can upload
-  /// them again. An unfinished job that needs one fails at the runner.
-  public nonisolated let droppedArtifacts: [ArtifactKey]
+  /// Their clients can upload them again. Until then, an unfinished job that needs one fails at the
+  /// runner.
+  public nonisolated let droppedArtifacts: [DroppedArtifact]
 
   private let limits: StoreLimits
   private let clientsURL: URL
@@ -49,6 +55,7 @@ public actor Store {
     directory: URL, limits: StoreLimits, now: @escaping @Sendable () -> Date,
     freeBytes: (@Sendable () throws -> Int64)?
   ) throws {
+    guard limits.areConsistent else { throw StoreError.inconsistentLimits }
     self.limits = limits
     self.now = now
     let path = directory.path(percentEncoded: false)
@@ -64,7 +71,7 @@ public actor Store {
     lock = try Lock(root.path("lock"))
     jobDirectory = try JobDirectory(directory.appending(path: "jobs"))
     clientsURL = directory.appending(path: "clients")
-    var dropped: [ArtifactKey] = []
+    var dropped: [DroppedArtifact] = []
     for name in try StorageDirectory(clientsURL).names() {
       let url = clientsURL.appending(path: name)
       guard let uuid = UUID(uuidString: name), ClientID(uuid).description == name else {
@@ -72,7 +79,9 @@ public actor Store {
           url.path(percentEncoded: false), reason: "The name is not a client")
       }
       let artifacts = try ClientArtifacts(url)
-      dropped += artifacts.droppedManifests.map { ArtifactKey(client: ClientID(uuid), id: $0) }
+      dropped += artifacts.droppedManifests.map {
+        DroppedArtifact(artifact: ArtifactKey(client: ClientID(uuid), id: $0), reason: $1)
+      }
       clients[ClientID(uuid)] = artifacts
     }
     droppedArtifacts = dropped
@@ -93,14 +102,15 @@ public actor Store {
     try beginUpload(from: client)
     defer { endUpload(from: client) }
 
-    try await verifyStoredFile(digest, of: client)
+    try await verifyStoredFiles([digest], of: client)
     if try keepStoredFile(digest, size: size, of: client) { return .alreadyStored }
 
     // Other uploads of this client may add files too before this one ends.
-    guard
-      artifacts(of: client).files.count + artifacts(of: client).runningUploads
-        <= limits.client.files
-    else { throw StoreError.limitReached(.files) }
+    guard artifacts(of: client).fileCount(adding: digest) <= limits.client.files else {
+      throw StoreError.limitReached(.files)
+    }
+    clients[client]?.beginFile(digest)
+    defer { clients[client]?.endFile(digest) }
     let cost = ClientArtifacts.cost(size)
     try reserve(cost, for: client)
     reservedBytes += cost
@@ -126,25 +136,65 @@ public actor Store {
     }
   }
 
-  /// Checks a file from an earlier run of the coordinator when a client mentions it again.
+  /// Forgets stored files that have disappeared or were damaged between two runs.
   ///
-  /// The file could be damaged. Without this check, its client would hear forever that the file is
-  /// stored, and could never repair it.
-  private func verifyStoredFile(_ digest: ContentDigest, of client: ClientID) async throws {
-    guard let file = artifacts(of: client).files[digest], !file.isVerified else { return }
-    let path = artifacts(of: client).path(of: digest)
-    let actual: ContentDigest?
-    do {
-      actual = try await Self.digest(ofFileAt: path)
-    } catch let error as SystemError where error.code == ENOENT {
-      actual = nil
+  /// Without this check, a client would hear forever that such a file is stored, and could never
+  /// repair it. The content of a file is read only once in each run.
+  private func verifyStoredFiles(
+    _ digests: Set<ContentDigest>, of client: ClientID
+  ) async throws {
+    let artifacts = artifacts(of: client)
+    let stored = digests.compactMap { digest in
+      artifacts.files[digest].map {
+        StoredFile(digest: digest, path: artifacts.path(of: digest), isVerified: $0.isVerified)
+      }
     }
-    // Another upload may have replaced the file in the meantime.
-    guard artifacts(of: client).files[digest]?.isVerified == false else { return }
-    if actual == digest {
-      clients[client]?.markVerified(digest)
-    } else {
-      try clients[client]?.removeFile(digest)
+    for (file, isIntact) in try await Self.check(stored) {
+      // Another upload may have replaced the file in the meantime.
+      guard let current = clients[client]?.files[file.digest],
+        current.isVerified == file.isVerified
+      else { continue }
+      if isIntact {
+        clients[client]?.markVerified(file.digest)
+      } else if try !file.isVerified || !FileDescriptor.exists(file.path) {
+        try clients[client]?.removeFile(file.digest)
+      }
+    }
+  }
+
+  private struct StoredFile {
+    let digest: ContentDigest
+    let path: String
+    let isVerified: Bool
+  }
+
+  /// Returns the files that are not intact, and those whose content was read for the first time.
+  @concurrent
+  private static func check(_ files: [StoredFile]) async throws -> [(StoredFile, Bool)] {
+    var results: [(StoredFile, Bool)] = []
+    for file in files {
+      try Task.checkCancellation()
+      if file.isVerified {
+        if try !FileDescriptor.exists(file.path) { results.append((file, false)) }
+      } else {
+        results.append((file, try digest(ofFileAt: file.path) == file.digest))
+      }
+    }
+    return results
+  }
+
+  /// Returns `nil` for a file that is missing or that the disk can no longer read.
+  private static func digest(ofFileAt path: String) throws -> ContentDigest? {
+    do {
+      let file = try FileDescriptor.openForReading(path)
+      var hash = SHA256()
+      while true {
+        let part = try file.read(upTo: 1 << 20)
+        if part.isEmpty { return ContentDigest(hash.finalize()) }
+        hash.update(data: part)
+      }
+    } catch let error as SystemError where [ENOENT, EIO].contains(error.code) {
+      return nil
     }
   }
 
@@ -184,20 +234,9 @@ public actor Store {
     try file.synchronize()
   }
 
-  @concurrent
-  private static func digest(ofFileAt path: String) async throws -> ContentDigest {
-    let file = try FileDescriptor.openForReading(path)
-    var hash = SHA256()
-    while true {
-      let part = try file.read(upTo: 1 << 20)
-      if part.isEmpty { return ContentDigest(hash.finalize()) }
-      hash.update(data: part)
-    }
-  }
-
   // MARK: Artifacts
 
-  /// Accepts a manifest after all of its files.
+  /// Accepts a manifest after all of its files, also if it is known already.
   public func acceptManifest(
     _ data: Data, id: ContentDigest, from client: ClientID
   ) async throws {
@@ -205,25 +244,43 @@ public actor Store {
       throw StoreError.manifestRejected(.manifestTooLarge)
     }
     try createArtifacts(of: client)
-    if artifacts(of: client).manifests[id] != nil {
-      return try clients[client]?.touchManifest(id, at: now()) ?? ()
-    }
-    // Reading a large manifest takes a while, so it counts as an upload and does not block others.
+    // Checking a large manifest takes a while, so it counts as an upload and does not block others.
     try beginUpload(from: client)
     defer { endUpload(from: client) }
     let content = try await Self.read(data, id: id, limits: limits.manifest)
+    let digests = Set(content.files.map(\.sha256))
+    try await verifyStoredFiles(digests, of: client)
 
-    if artifacts(of: client).manifests[id] != nil { return }
-    guard artifacts(of: client).manifests.count < limits.client.manifests else {
+    let missing = artifacts(of: client).missingFiles(of: content)
+    guard missing.isEmpty else {
+      // The client will send the missing files next. The others must not expire until then.
+      let paths = clients[client]?.keepFiles(digests.subtracting(missing), at: now()) ?? []
+      try await Self.setModificationDate(now(), of: paths)
+      throw StoreError.missingFiles(missing)
+    }
+    // A known manifest is written again, which renews its date and repairs its file.
+    let isKnown = artifacts(of: client).manifests[id] != nil
+    guard isKnown || artifacts(of: client).manifests.count < limits.client.manifests else {
       throw StoreError.limitReached(.manifests)
     }
-    let cost = ClientArtifacts.cost(Int64(data.count))
+    let cost = isKnown ? 0 : ClientArtifacts.cost(Int64(data.count))
     try reserve(cost, for: client)
     do {
       try clients[client]?.accept(content, data: data, id: id, at: now())
     } catch {
       clients[client]?.release(cost)
       throw error
+    }
+  }
+
+  @concurrent
+  private static func setModificationDate(_ date: Date, of paths: [String]) async throws {
+    for path in paths {
+      do {
+        try FileDescriptor.openForReading(path).setModificationDate(date)
+      } catch let error as SystemError where error.code == ENOENT {
+        continue
+      }
     }
   }
 
@@ -304,18 +361,23 @@ public actor Store {
     let stored = StoredJob(
       job: Job(request: request, maximumAttempts: limits.attemptsPerJob), client: client,
       submittedAt: now)
-    guard clients[client]?.manifests[stored.artifact.id] != nil else {
+    guard clients[client]?.isComplete(stored.artifact.id) == true else {
       throw StoreError.unknownArtifact
     }
-    let others = jobs(of: client)
-    if others.count >= limits.client.jobs {
-      guard let oldest = others.first(where: \.isFinished) else {
-        throw StoreError.limitReached(.jobs)
-      }
-      try jobDirectory.remove(oldest.job.id)
-    }
+    let others = jobDirectory.jobs.values.filter { $0.client == client }
+    let excess = max(0, others.count + 1 - limits.client.jobs)
+    // Nobody but the runner may remove the record that a job may still use the iPhone.
+    let replaced =
+      others.filter { $0.isFinished && !$0.mayStillBeRunning }
+      .sorted { ($0.finishedAt ?? .distantPast) < ($1.finishedAt ?? .distantPast) }
+      .prefix(excess)
+    guard replaced.count == excess else { throw StoreError.limitReached(.jobs) }
     try clients[client]?.touchManifest(stored.artifact.id, at: now)
     try jobDirectory.save(stored, at: now)
+    for old in replaced {
+      // The new job is stored already. If this fails, the next submission tries again.
+      try? jobDirectory.remove(old.job.id)
+    }
     return stored
   }
 
@@ -327,11 +389,18 @@ public actor Store {
 
   /// The jobs of this client in the order of their submission.
   public func jobs(of client: ClientID) -> [StoredJob] {
-    allJobs().filter { $0.client == client }
+    Self.sorted(jobDirectory.jobs.values.filter { $0.client == client })
+  }
+
+  private static func sorted(_ jobs: some Sequence<StoredJob>) -> [StoredJob] {
+    jobs.sorted {
+      ($0.submittedAt, $0.job.id.description) < ($1.submittedAt, $1.job.id.description)
+    }
   }
 
   public func cancel(_ id: JobID, of client: ClientID) throws -> Job.CancellationDecision {
-    _ = try job(id, of: client)
+    // The job may end while the request is on its way.
+    if try job(id, of: client).isFinished { return .tooLate }
     return try update(id) { try $0.requestCancellation() }
   }
 
@@ -339,9 +408,7 @@ public actor Store {
 
   /// The jobs of all clients in the order of their submission. Never pass them on to a client.
   public func allJobs() -> [StoredJob] {
-    jobDirectory.jobs.values.sorted {
-      ($0.submittedAt, $0.job.id.description) < ($1.submittedAt, $1.job.id.description)
-    }
+    Self.sorted(jobDirectory.jobs.values)
   }
 
   /// Changes a job and stores the result before it returns.

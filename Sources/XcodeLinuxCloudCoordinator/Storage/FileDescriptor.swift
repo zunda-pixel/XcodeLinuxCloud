@@ -42,6 +42,13 @@ struct FileDescriptor: ~Copyable {
     return file
   }
 
+  static func exists(_ path: String) throws -> Bool {
+    var status = stat()
+    if lstat(path, &status) == 0 { return true }
+    guard errno == ENOENT else { throw SystemError("Looking for a file") }
+    return false
+  }
+
   static func openDirectory(_ path: String) throws -> FileDescriptor {
     try open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
   }

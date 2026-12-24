@@ -2,9 +2,11 @@ import XcodeLinuxCloudCore
 
 /// Why the store refused something.
 ///
-/// A client may see every case except the first four, which concern the start and name paths. All
+/// A client may see every case except the first five, which concern the start and name paths. All
 /// other errors, such as a failed write, are internal too.
 public enum StoreError: Error, Hashable, Sendable {
+  /// See ``StoreLimits/areConsistent``.
+  case inconsistentLimits
   /// Another coordinator uses the same directory.
   case alreadyInUse
   /// Another user could change the files in this directory, or it belongs to somebody else.

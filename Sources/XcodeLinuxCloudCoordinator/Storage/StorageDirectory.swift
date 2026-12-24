@@ -26,13 +26,15 @@ struct StorageDirectory: Sendable {
   init(_ url: URL) throws {
     self.url = url
     let path = url.path(percentEncoded: false)
-    if mkdir(path, 0o700) == 0 {
-      let parent = url.deletingLastPathComponent().path(percentEncoded: false)
-      try FileDescriptor.openDirectory(parent).synchronize()
-    } else if errno != EEXIST {
+    guard mkdir(path, 0o700) == 0 || errno == EEXIST else {
       throw SystemError("Creating a directory")
     }
     descriptor = try OpenDirectory(path)
+    // Also for a directory that exists. The last run may have ended just before it did this, and
+    // from here on others learn what the directory contains.
+    try descriptor.descriptor.synchronize()
+    let parent = url.deletingLastPathComponent().path(percentEncoded: false)
+    try FileDescriptor.openDirectory(parent).synchronize()
     // Anybody else who can write here could replace a file after it was checked.
     let status = try descriptor.descriptor.status()
     guard status.st_uid == geteuid(), status.st_mode & 0o077 == 0 else {
