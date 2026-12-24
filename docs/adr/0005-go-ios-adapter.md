@@ -1,0 +1,128 @@
+# ADR-0005: go-ios adapter
+
+Status: Accepted, 2026-12-24
+
+## Context
+
+The runner needs to install apps and run XCTest on an iPhone from Linux. go-ios (MIT) does both.
+
+The facts below come from reading the source of [go-ios v1.3.2](https://github.com/danielpaulus/go-ios/tree/v1.3.2), the latest release on 2026-12-24. **Nobody has run it against a device for this project yet.** [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) does that.
+
+**Running tests** ([`cmd_device_testing.go`](https://github.com/danielpaulus/go-ios/blob/v1.3.2/cmd_device_testing.go), [`xctestrunutils.go`](https://github.com/danielpaulus/go-ios/blob/v1.3.2/ios/testmanagerd/xctestrunutils.go))
+
+- `runxctest` reads an `.xctestrun` file of format version 1 or 2. It does not install anything.
+- `runxctest` and `runtest` **exit with 0 even if tests fail or the connection is lost**. A failed run is logged as `Failed running Xctest` at level INFO, not ERROR.
+- The results are one JSON value on standard output, printed when the run ends. With `--log-output=-`, the output of the test goes to the same place.
+- Neither command handles signals. Stopping go-ios prints no results and skips the step that kills the test process on the device.
+- go-ios reads only ten settings per test target and drops the rest. For unit tests, it also drops the environment variables. From a version 1 file, it runs only one target.
+- It finds the app under a UI test by comparing `CFBundleName` with the file name, among all apps installed by the user.
+- A test case gets the status `stalled` when the main thread of the app hangs. go-ios then ignores a later `passed`, so the real result is unknown.
+- The results name test suites and classes, but not the test target.
+- Attachments go to the system's temporary directory.
+
+**Checking processes** ([`main.go`](https://github.com/danielpaulus/go-ios/blob/v1.3.2/main.go), [`cmd_device_apps.go`](https://github.com/danielpaulus/go-ios/blob/v1.3.2/cmd_device_apps.go))
+
+- `ps` and `kill` ignore an error from the process list. A broken connection looks the same as "the process is gone".
+
+**Tunnel for iOS 17 and later** ([`cmd_tunnel.go`](https://github.com/danielpaulus/go-ios/blob/v1.3.2/cmd_tunnel.go), [`tunnel_api.go`](https://github.com/danielpaulus/go-ios/blob/v1.3.2/ios/tunnel/tunnel_api.go), [`userspace_tunnel.go`](https://github.com/danielpaulus/go-ios/blob/v1.3.2/ios/tunnel/userspace_tunnel.go))
+
+- A tunnel agent must run. It needs `CAP_NET_ADMIN`, unless it uses `--userspace`, which works only on iOS versions later than 17.4.0.
+- The agent has an HTTP interface without authentication, which lists devices and can stop the agent. With `--userspace` it also opens a TCP proxy to the device, on a loopback port that increases with each attempt to start a tunnel. That proxy has no authentication either. Without `--userspace`, it creates a network interface that local processes can use.
+- The help text gives 28100 as the default port. The code uses 60105.
+- Without `--pair-record-path`, the agent writes its private identity to the working directory. The file is readable by every local user.
+
+**Developer disk image** ([`imagedownloader.go`](https://github.com/danielpaulus/go-ios/blob/v1.3.2/ios/imagemounter/imagedownloader.go))
+
+- `image auto` downloads Apple's image from third parties: `deviceboxhq.com` for iOS 17 and later, and a personal GitHub repository for older versions. The code compares no checksum.
+- It exits with 0 if the download fails.
+
+## Decision
+
+### Supported devices
+
+The MVP supports iOS 18 and later. Older versions use other code paths in go-ios, with different error reports.
+
+### Starting go-ios
+
+- Run it as a child process with an argument array. Write options as `--name=value` and check bundle identifiers first, so that no value can turn into an option.
+- Name the device in every command through the variable `GO_IOS_UDID`, because other users can read arguments. Never start go-ios without it, or it picks the first device that it finds.
+- The owner installs it. The runner checks its version and SHA-256 digest at startup, and its OS user cannot change the file. It advertises the device test capability only for versions verified on a real device.
+- Start it with an environment that contains only what it needs, because some variables change its listeners.
+- Give each job a private temporary directory with a size limit, and delete it with the job.
+- Never use `--log-output=-`, `--verbose`, or `--trace` for a job. The output of the test goes to a file of its own in that directory. A run that exceeds the size limit is stopped and ends as `infrastructureError`.
+
+### Reading the result
+
+Never use the exit code as the test result.
+
+A run is complete only if all of these are true:
+
+- go-ios ended by itself with exit code 0.
+- Standard output holds exactly one JSON value.
+- The log has no `Failed running Xctest` record and no record at level ERROR.
+- At least one test case was reported.
+- Every test case has a known status.
+
+| Result | Outcome |
+| --- | --- |
+| Complete, and every case is `passed` or `expected failure` | `passed` |
+| Complete, and at least one case is `failed` | `testsFailed` |
+| Anything else, including a `stalled` case without a failed one | `infrastructureError` |
+
+A job has exactly one test target until issue #5 shows how to match results to targets. Otherwise a target that reported nothing would go unnoticed.
+
+### Settings in the `.xctestrun` file
+
+go-ios ignores most settings, and Xcode writes many of them into every file. The Xcode backend sorts them into three groups, and the runner checks the same rules again:
+
+| Group | Examples | Action |
+| --- | --- | --- |
+| Used | Test selection, arguments, and the environment of UI tests | Accept |
+| Known to be harmless if ignored | Module names, attachment lifetime, Xcode's own environment variables such as `OS_ACTIVITY_DT_MODE` | Accept |
+| Changes what the test does | Environment variables that the user set for unit tests, arguments for the app under a UI test, another language or region | Refuse, and name the setting |
+
+A setting in none of the groups is refused, so a new Xcode version cannot change a run silently. Issue #5 confirms the groups with real Xcode output.
+
+Until issue #5 shows that go-ios reports them, tests written with Swift Testing are not supported. Without that check, a run could count as `passed` although some of its tests never appeared.
+
+### Before and after a run
+
+- List the installed apps first. If one has the same bundle identifier or bundle name as a bundle in the manifest, refuse the job and name the app. It may be the owner's own copy with real data. Never overwrite or remove an app that a job did not install.
+- Install the bundles listed in the manifest, then start the test.
+- After every run, stop the test runner and the app under test, uninstall every bundle that the job installed, and check both. This removes the data in their containers. Keychain items and changes outside the app may remain.
+- Accept that a process is gone only if the process list is not empty and contains a process that always runs. Otherwise the device becomes unavailable.
+
+### Tunnel agent
+
+- Run one agent per device, with an explicit loopback address, port, and private directory for its identity. The ports of two agents must not collide. Every go-ios command for that device uses the port of its agent.
+- Use `--userspace` if issue #5 confirms that it works for a whole run. Otherwise only the agent gets `CAP_NET_ADMIN`, never the runner, and never full root.
+- Restrict access to the agent and its proxy as [ADR-0004](0004-trust-boundaries.md) requires.
+
+### Developer disk image
+
+Do not use `image auto`. Mount an image only from a source that the owner approved in [issue #7](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/7), during setup and not during a job. The health check of a device covers it.
+
+## Alternatives
+
+- **Link go-ios as a Go library.** It has richer types and accepts a cancellation context, but it adds a Go toolchain and a C bridge to a Swift project. A small Go helper is the fallback if the command line proves too limited.
+- **The go-ios REST API.** Its README calls it experimental, and it would be another network service to protect.
+- **[pymobiledevice3](https://github.com/doronz88/pymobiledevice3).** Capable and active, but licensed under GPL-3.0 and dependent on a Python environment. It remains an option for comparison in issue #5.
+- **Keep the apps installed between jobs.** Faster, but data and leftover apps of one job could affect the next.
+
+## Consequences
+
+- The adapter depends on the text that go-ios logs, so each go-ios update needs a run on a real device.
+- Users get JSON results and logs, not an `.xcresult` bundle.
+- Every job pays for an installation and a removal.
+- A developer who has the app under test on the same iPhone must remove it before running a job.
+
+Issue #5 must answer these questions, because the source does not settle them:
+
+1. Which status does a skipped test get?
+2. Do tests written with Swift Testing appear in the results, and how can the Xcode backend detect them?
+3. What do the output and the device look like after go-ios is stopped, and after the cable is pulled?
+4. Does `--userspace` work for a whole run, without root?
+5. Does a UI test find its app if the app's display name differs from the file name?
+6. Does a healthy run log any record at level ERROR? If so, the rule for a complete run is too strict.
+7. How can results be matched to test targets?
+8. Must the developer disk image be mounted again after the iPhone restarts? Does an image that the Mac mounted stay usable after the iPhone moves to the Linux PC?
