@@ -9,7 +9,7 @@
 | Workflows | Ubuntu | `actionlint`, `zizmor`, and the list of allowed runners |
 | Required checks | Ubuntu | Succeeds only if all the others did |
 
-CI does not cover macOS. See [below](#macos). It checks the Swift package. It does not use an iPhone, go-ios, `usbmuxd`, or a signing certificate. A device test needs the owner's PC and is recorded by hand in the pull request.
+CI checks the Swift package on Linux. It does not cover [macOS](#macos), and it does not use an iPhone, go-ios, `usbmuxd`, or a signing certificate. A device test needs the owner's PC and is recorded by hand in the pull request.
 
 ## Security
 
@@ -29,7 +29,7 @@ CI does not cover macOS. See [below](#macos). It checks the Swift package. It do
 
 ## macOS
 
-CI had a macOS job on GitHub's free runner with Xcode 27, but GitHub rarely assigned a machine to it. It ran in two of its first ten attempts. The owner decided on 2026-12-25 to remove the job, because it blocked every merge. [Issue #28](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/28) brings it back when a free runner works.
+CI had a macOS job on GitHub's free runner with Xcode 27, but GitHub often assigned no machine to it. Of its eleven attempts, three ran, five got no machine within 15 minutes, and a newer push cancelled three while they waited. The job was required, so it blocked merges. The owner decided on 2026-12-25 to remove it. [Issue #28](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/28) brings it back when a free runner works.
 
 Until then, a change is not verified on macOS unless somebody ran the tests on a Mac. Say so in the pull request.
 
