@@ -37,10 +37,9 @@ public struct CoordinatorIdentity: Sendable {
   }
 
   static func create(in directory: URL, now: Date) throws -> CoordinatorIdentity {
-    let directory = try StorageDirectory(directory)
     // Two commands at once could otherwise both find nothing, and the second would replace the
     // identity of the first.
-    let lock = try DirectoryLock(in: directory)
+    let (lock, directory) = try open(directory)
     defer { withExtendedLifetime(lock) {} }
     guard try !directory.names().contains(fileName) else { throw Failure.alreadyExists }
     let key = P256.Signing.PrivateKey()
@@ -71,7 +70,8 @@ public struct CoordinatorIdentity: Sendable {
   }
 
   public static func load(from directory: URL) throws -> CoordinatorIdentity {
-    let directory = try StorageDirectory(directory)
+    let (lock, directory) = try open(directory)
+    defer { withExtendedLifetime(lock) {} }
     guard try directory.names().contains(fileName) else { throw Failure.missing }
     let data = try directory.read(fileName)
     // The errors of the decoder could quote the content, which includes the key.
@@ -79,6 +79,13 @@ public struct CoordinatorIdentity: Sendable {
       content.formatVersion == formatVersion
     else { throw Failure.damaged("The file has an unknown format") }
     return try CoordinatorIdentity(content)
+  }
+
+  /// Opening a directory deletes the temporary files in it. They could belong to another command, so
+  /// the lock comes first. It is in the parent directory, which has no temporary files.
+  private static func open(_ url: URL) throws -> (DirectoryLock, StorageDirectory) {
+    let lock = try DirectoryLock(in: StorageDirectory(url))
+    return (lock, try StorageDirectory(url.appending(path: "identity")))
   }
 
   private init(_ content: Content) throws {
