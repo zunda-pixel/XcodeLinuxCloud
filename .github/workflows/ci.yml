@@ -9,9 +9,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # Keep every run on main, so that each merged commit has its own result.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A push to main gets a group of its own, so that each merged commit has a result.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 # Use only machines that GitHub hosts. A pull request from anybody runs here, so a home PC or a
 # device must never be registered as a runner (docs/threat-model.md).
@@ -86,12 +86,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: zizmor --pedantic .
       - name: Allow only runners that GitHub hosts
-        run: |
-          if grep --recursive --line-number --extended-regexp '^ *runs-on:' .github/workflows \
-            | grep --invert-match --extended-regexp 'runs-on: (ubuntu-latest|xcode-27)$'; then
-            echo "::error::Add a runner to this list only if GitHub hosts it."
-            exit 1
-          fi
+        run: python3 -I .github/check-runners.py .github/workflows
 
   required:
     name: Required checks

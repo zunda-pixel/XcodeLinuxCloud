@@ -100,7 +100,9 @@ Refer to the issue from the PR without a closing keyword. Close it only after th
 3. After fixes, comment exactly `@codex review`. Confirm that the new review covers the latest commit. Repeat while it raises new findings.
 4. Squash merge only when required CI passes, the independent review is done, Codex has reviewed the latest commit, and no Codex finding is open. A finding is open until its thread has a reply with the fix commit or the reason for declining. Use the PR title and description as the commit message, so keep them current.
 
-The owner's approval is needed only for the steps listed in the [threat model](docs/threat-model.md#what-needs-the-owners-approval), and for decisions marked `needs:owner`.
+The pull request itself defines what CI does. Read every change under `.github/`, and do not rely on a green check if there is one.
+
+The owner approves every merge of a pull request that neither the owner nor an agent directed by the owner opened. That includes Dependabot. Merged code runs on the PC and the Mac without another question. The owner's approval is also needed for the steps in the [threat model](docs/threat-model.md#what-needs-the-owners-approval), for those named under [Security](#security), and for decisions marked `needs:owner`.
 
 If a review cannot run because of a usage limit, a missing integration, or an error, record the reason in the PR and leave it open. A missing review is not a clean review, and a local review does not replace it.
 

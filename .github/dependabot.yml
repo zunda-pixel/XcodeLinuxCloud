@@ -4,7 +4,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # The same waiting period as in ADR-0006. Security updates do not wait.
+    # The same waiting period as in ADR-0006. It does not apply to security updates.
     cooldown:
       default-days: 7
   - package-ecosystem: swift
