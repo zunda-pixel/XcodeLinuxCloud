@@ -15,6 +15,7 @@ The components need argument parsing, child processes, HTTP on both sides, and S
 | [Hummingbird](https://github.com/hummingbird-project/hummingbird) with HummingbirdTLS | 2.29.0 | Coordinator | HTTP server with streaming request bodies, built on SwiftNIO |
 | [AsyncHTTPClient](https://github.com/swift-server/async-http-client) | 1.37.1 | CLI, runner | Streaming uploads on macOS and Linux |
 | [swift-crypto](https://github.com/apple/swift-crypto) | 5.4.0 | Core | SHA-256 with one API on both platforms |
+| [swift-certificates](https://github.com/apple/swift-certificates) | Not tried | Coordinator | Creates the self-signed certificate of [ADR-0007](0007-authentication-and-isolation.md). Hummingbird already pulls it in |
 
 The license file of each of these packages, and of every package they pull in, is the Apache License 2.0. Some bundle code under other licenses. SwiftNIO names MIT and BSD code in its notices, and SwiftNIO SSL contains BoringSSL. A binary release must include those notices, see [issue #15](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/15).
 
@@ -29,9 +30,9 @@ SwiftNIO comes with Hummingbird. We do not write our own network handlers on top
 
 ### Verified
 
-On 2026-12-24, a throwaway program used these versions with Swift 6.4.4 on Ubuntu 26.04.1 (x86_64). It has not been tried on macOS.
+On 2026-12-24, a throwaway program used these versions, except swift-certificates, with Swift 6.4.4 on Ubuntu 26.04.1 (x86_64). It has not been tried on macOS.
 
-- A streamed upload of 256 MiB to a local Hummingbird server passed its SHA-256 check. The server rejected the same upload under a wrong digest. The connection had no TLS.
+- A streamed upload of 256 MiB to a local Hummingbird server passed its SHA-256 check. The server rejected the same upload under a wrong digest. The connection had no TLS. [ADR-0007](0007-authentication-and-isolation.md) lists a later test with TLS.
 - Cancelling a child process left its own child running, unless the signal went to the whole process group (`toProcessGroup`).
 - After a cancellation, `run` with discarded output returned a normal result with the signal as its status, and threw no error.
 

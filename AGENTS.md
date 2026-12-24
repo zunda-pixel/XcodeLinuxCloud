@@ -65,6 +65,7 @@ These check the Swift package. They say nothing about building or testing an iOS
 - Never run code from an untrusted PR on the home PC or a physical device. That includes building it. Any PR not opened by the owner, or by an agent the owner is directing, is untrusted until the owner has reviewed that exact commit and approved running it. That includes Dependabot PRs. A new push makes it untrusted again.
 - Never register the home PC or a physical device as a runner for public PR jobs.
 - Treat transferred files and archives as untrusted input. Reject absolute paths, `..`, and links that leave the destination.
+- The [threat model](docs/threat-model.md) lists the steps that need the owner's approval.
 - Ask the owner before anything that costs money, widens permissions or token scopes, obtains credentials, or changes important OS or network settings.
 
 ## GitHub Actions
