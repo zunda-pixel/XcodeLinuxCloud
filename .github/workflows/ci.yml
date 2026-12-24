@@ -13,7 +13,7 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
-# Use only machines that GitHub hosts. A pull request from anybody runs here, so a home PC or a
+# Use only machines that GitHub hosts. A pull request from outside can run here, so a home PC or a
 # device must never be registered as a runner (docs/threat-model.md).
 jobs:
   format:

@@ -1,6 +1,6 @@
 # CI
 
-[`ci.yml`](../.github/workflows/ci.yml) runs for every pull request and for every push to `main`. For a pull request from a new contributor, GitHub waits until the owner allows the run.
+[`ci.yml`](../.github/workflows/ci.yml) runs for every pull request and for every push to `main`. For a pull request from outside, GitHub waits until the owner allows the run.
 
 | Job | Runner | Checks |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ CI checks the Swift package. It does not use an iPhone, go-ios, `usbmuxd`, or a 
 
 ## Updates
 
-- **Dependabot** proposes new versions of actions and Swift packages once a week, seven days after their release at the earliest. Its pull requests are untrusted like any other. The owner approves them before they are merged or run on the PC. Alerts and pull requests for security updates are separate settings of the repository, which only the owner can change. `gh api repos/zunda-pixel/XcodeLinuxCloud/automated-security-fixes` shows the state of the second one.
+- **Dependabot** proposes new versions of actions and Swift packages once a week, seven days after their release at the earliest. Its pull requests are untrusted like any other. The owner approves them before they are merged or run on the PC. Fixes for known vulnerabilities do not wait seven days.
 - **Swift:** change [`.swift-version`](../.swift-version), and the tag and digest of the image in both jobs of `ci.yml`. Docker uses the digest and ignores the tag. The Linux job fails if the version differs. Dependabot does not update the image. This command prints the digest of a tag:
 
   ```sh
@@ -38,16 +38,26 @@ GitHub can enforce only part of the rules in [Review and merge](../AGENTS.md#rev
 
 | Gate | Who checks it |
 | --- | --- |
-| CI | GitHub, if a ruleset for `main` requires "Required checks". Otherwise the person who merges |
+| CI | GitHub. The ruleset "Protect main" requires "Required checks" |
 | Changes to CI itself | The person who merges. A pull request can turn every job into one that does nothing, so a green check proves little if it changes `.github/` |
-| No direct pushes to `main` | GitHub, if such a ruleset is active. Otherwise everybody follows the rule |
+| No direct pushes to `main` | GitHub, through the same ruleset. It applies to the owner too |
 | Independent review and security review | The person who merges. The pull request records the results |
 | Codex review of the latest commit | The person who merges, from the summary comment of Codex |
 
-This command shows whether a ruleset is active:
+The owner approved these settings on 2026-12-25:
+
+- The ruleset "Protect main" blocks direct pushes, force pushes, and deletion. It requires a pull request, a squash merge, and "Required checks".
+- CI for a pull request from outside waits until the owner allows it.
+- Only actions made by GitHub can run, and only when they are pinned to a commit.
+- Dependabot reports vulnerable packages and opens pull requests that fix them.
+
+These commands show the current state:
 
 ```sh
-gh api repos/zunda-pixel/XcodeLinuxCloud/rulesets
+gh api repos/zunda-pixel/XcodeLinuxCloud/rules/branches/main
+gh api repos/zunda-pixel/XcodeLinuxCloud/actions/permissions
+gh api repos/zunda-pixel/XcodeLinuxCloud/actions/permissions/fork-pr-contributor-approval
+gh api repos/zunda-pixel/XcodeLinuxCloud/automated-security-fixes
 ```
 
 [`CODEOWNERS`](../.github/CODEOWNERS) requests a review from the owner. GitHub does not let anybody approve their own pull request, so a ruleset must not require an approval while the owner is the only maintainer.
