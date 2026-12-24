@@ -264,6 +264,32 @@ struct XCTestRunFileTests {
         ]))
   }
 
+  @Test("Without a selection, go-ios is told to run every test")
+  func noSelection() throws {
+    var target = Self.unitTest
+    target["SkipTestIdentifiers"] = nil
+    let withoutKeys = target
+    target["SkipTestIdentifiers"] = [String]()
+    for target in [withoutKeys, target] {
+      let content = try read(version2([target])).contentForGoIOS(uiTargetAppName: nil)
+      let root = try #require(try PropertyListValue(untrusted: content).dictionary)
+      let configuration = try #require(root["TestConfigurations"]?.array?.first?.dictionary)
+      let written = try #require(configuration["TestTargets"]?.array?.first?.dictionary)
+      #expect(written["OnlyTestIdentifiers"] == nil)
+      #expect(written["SkipTestIdentifiers"] == nil)
+    }
+    expectRefusal(.invalidValue("OnlyTestIdentifiers"), ["OnlyTestIdentifiers": [String]()])
+  }
+
+  @Test("Control characters in an argument reach go-ios unchanged")
+  func controlCharacters() throws {
+    let target = Self.uiTest.merging(["CommandLineArguments": ["a\rb\u{1}"]]) { $1 }
+    let file = try read(version2([target]), format: .binary)
+    let copy = try PropertyListValue(untrusted: file.contentForGoIOS(uiTargetAppName: "App"))
+    #expect(file.arguments == ["a\rb\u{1}"])
+    #expect("\(copy)".contains(#"a\rb\u{01}"#))
+  }
+
   @Test("An app name that go-ios cannot look up is refused", arguments: [nil, "", "a/b"])
   func unusableAppName(name: String?) throws {
     let file = try read(version2([Self.uiTest]))

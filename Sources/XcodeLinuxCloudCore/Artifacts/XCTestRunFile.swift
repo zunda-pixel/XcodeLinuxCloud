@@ -17,6 +17,7 @@ public struct XCTestRunFile: Hashable, Sendable {
   public let uiTargetAppPath: RelativePath?
   /// The name of the test bundle without its extension.
   public let testBundleName: String
+  /// Empty if the user selected no tests, which means all of them.
   public let onlyTests: [String]
   public let skippedTests: [String]
   public let arguments: [String]
@@ -112,11 +113,12 @@ public struct XCTestRunFile: Hashable, Sendable {
       "IsUITestBundle": isUITest,
       "TestHostBundleIdentifier": testHost.string,
       "TestBundlePath": "__TESTHOST__/PlugIns/\(testBundleName).xctest",
-      "OnlyTestIdentifiers": onlyTests,
-      "SkipTestIdentifiers": skippedTests,
       "CommandLineArguments": arguments,
       "EnvironmentVariables": environment,
     ]
+    // go-ios takes an empty list literally and selects nothing.
+    if !onlyTests.isEmpty { target["OnlyTestIdentifiers"] = onlyTests }
+    if !skippedTests.isEmpty { target["SkipTestIdentifiers"] = skippedTests }
     if uiTargetAppPath != nil {
       guard let name = uiTargetAppName, !name.isEmpty, !name.utf8.contains(UInt8(ascii: "/")) else {
         throw EncodingProblem.unusableAppName
@@ -127,8 +129,9 @@ public struct XCTestRunFile: Hashable, Sendable {
       Self.metadataKey: ["FormatVersion": 2],
       "TestConfigurations": [["Name": "Default", "TestTargets": [target]]],
     ]
+    // XML would change a carriage return in an argument, and cannot hold other control characters.
     return try PropertyListSerialization.data(
-      fromPropertyList: content, format: .xml, options: 0)
+      fromPropertyList: content, format: .binary, options: 0)
   }
 
   private static let metadataKey = "__xctestrun_metadata__"
@@ -186,6 +189,8 @@ public struct XCTestRunFile: Hashable, Sendable {
       {
         throw .unsupportedSetting(name)
       }
+      // This could mean every test or none, so nobody should have to guess.
+      if name == "OnlyTestIdentifiers", items.isEmpty { throw .invalidValue(name) }
     case "IsUITestBundle":
       guard case .boolean = value else { throw .invalidValue(name) }
 
