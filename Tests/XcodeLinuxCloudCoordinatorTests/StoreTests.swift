@@ -260,10 +260,11 @@ struct UploadTests {
     let store = try fixture.open(limits: limits, freeBytes: 2 * StoreFixture.block + 1000)
     let other = ClientID()
     // Repeated, because a reservation that is not released would stop the next round.
-    for _ in 0..<3 {
-      let first = await StoreFixture.startUpload(content, to: store, from: fixture.client)
+    for round in 0..<3 {
+      let first = await StoreFixture.startUpload(
+        Data("a\(round)".utf8), to: store, from: fixture.client)
       let second = await StoreFixture.startUpload(
-        Data("b".utf8), to: store, from: fixture.client)
+        Data("b\(round)".utf8), to: store, from: fixture.client)
       await #expect(throws: StoreError.limitReached(.freeSpace)) {
         try await StoreFixture.upload(content, to: store, from: other)
       }
@@ -423,6 +424,21 @@ struct UploadTests {
     try await store!.acceptManifest(data, id: id, from: fixture.client)
     _ = try await store!.submit(request, from: fixture.client)
     #expect(await store!.usedBytes(by: fixture.client) == 5 * StoreFixture.block)
+  }
+
+  @Test("A complete artifact can be used again when no space is left")
+  func reuseWithoutSpace() async throws {
+    let (data, id) = try StoreFixture.manifest()
+    do {
+      let store = try fixture.open()
+      _ = try await fixture.request(to: store)
+    }
+    let store = try fixture.open(
+      limits: StoreFixture.limits { ($0.client.bytes, $0.client.manifests) = (1, 1) },
+      freeBytes: 0)
+    let request = try await fixture.request(to: store)
+    try await store.acceptManifest(data, id: id, from: fixture.client)
+    _ = try await store.submit(request, from: fixture.client)
   }
 
   @Test("The number of manifests is limited")
@@ -599,12 +615,14 @@ struct StoredJobTests {
   }
 
   @Test(
-    "Limits that let one client use up everything are refused",
+    "Limits that let one client use up everything or that end the process are refused",
     arguments: [
       StoreFixture.limits { $0.client.bytes = $0.totalBytes },
       StoreFixture.limits { $0.client.uploads = $0.uploads },
       StoreFixture.limits { $0.totalBytes = .max },
       StoreFixture.limits { $0.manifest.fileBytes = .max },
+      StoreFixture.limits { $0.manifest.fileBytes = -1 },
+      StoreFixture.limits { $0.attemptsPerJob = 0 },
     ])
   func inconsistentLimits(limits: StoreLimits) {
     #expect(throws: StoreError.inconsistentLimits) { try fixture.open(limits: limits) }
@@ -971,6 +989,29 @@ struct ExpiryTests {
     await #expect(throws: (any Error).self) { try await store.expire(expiry) }
     #expect(try fixture.files(of: fixture.client) == ["files/\(url.lastPathComponent)"])
     #expect(await store.usedBytes(by: fixture.client) == StoreFixture.block)
+  }
+
+  @Test("The period of a file starts at the end of its upload, also after a restart")
+  func slowUpload() async throws {
+    let content = Data("content".utf8)
+    // The clock moves when this file appears. `Mutex` would need macOS 15.
+    let marker = fixture.url("later")
+    do {
+      let store = try Store(
+        directory: fixture.directory, limits: StoreFixture.limits,
+        now: { [start] in
+          FileManager.default.fileExists(atPath: marker.path()) ? start + 1000 : start
+        }, freeBytes: { .max })
+      let (task, continuation) = await StoreFixture.startUpload(
+        content, to: store, from: fixture.client)
+      try Data().write(to: marker)
+      continuation.yield(content)
+      continuation.finish()
+      #expect(try await task.value == .stored)
+    }
+    let store = try fixture.open(at: start + 1009)
+    try await store.expire(expiry)
+    #expect(try fixture.files(of: fixture.client).count == 1)
   }
 
   @Test("Expiry does not touch an upload that is still running")

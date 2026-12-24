@@ -23,7 +23,7 @@ Out of scope for the MVP:
 
 | Component | Planned responsibility | Status |
 | --- | --- | --- |
-| Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux. |
+| Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux |
 | CLI | Submit jobs and read their status, logs, and results | Not started |
 | Coordinator | Accept jobs and artifacts, queue jobs, and lease devices | Storage of jobs and artifacts. No service yet |
 | Runner | Run jobs on a host and report its capabilities | Not started |

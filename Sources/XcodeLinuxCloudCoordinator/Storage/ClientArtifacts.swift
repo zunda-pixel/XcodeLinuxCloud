@@ -212,8 +212,9 @@ struct ClientArtifacts {
     manifests[id] = Manifest(content, size: Int64(data.count), lastUse: date)
   }
 
-  mutating func touchManifest(_ id: ContentDigest, at date: Date) throws {
-    guard let manifest = manifests[id] else { throw StoreError.unknownArtifact }
+  /// Keeps a manifest from expiring. Returns `false` if there is none, or if it has disappeared.
+  mutating func renewManifest(_ id: ContentDigest, at date: Date) throws -> Bool {
+    guard let manifest = manifests[id] else { return false }
     let path = manifestDirectory.path(id.hexadecimal)
     do {
       try FileDescriptor.openForReading(path).setModificationDate(date)
@@ -221,9 +222,10 @@ struct ClientArtifacts {
       // Forget it, so that the client can send it again.
       manifests[id] = nil
       usedBytes -= Self.cost(manifest.size)
-      throw StoreError.unknownArtifact
+      return false
     }
     manifests[id]?.lastUse = date
+    return true
   }
 
   func manifestData(_ id: ContentDigest) throws -> Data {

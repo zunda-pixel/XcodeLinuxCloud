@@ -46,7 +46,7 @@ public actor Store {
 
   /// Reads everything in the directory, or creates it.
   ///
-  /// - Parameter directory: Only this user may have access. Its parent must exist.
+  /// - Parameter directory: Only this user may have access. Its parent must exist and be readable.
   public init(directory: URL, limits: StoreLimits) throws {
     try self.init(directory: directory, limits: limits, now: { Date() }, freeBytes: nil)
   }
@@ -118,8 +118,8 @@ public actor Store {
 
     let temporary = artifacts(of: client).temporaryFile()
     do {
-      try await Self.receive(
-        body, digest: digest, size: size, path: temporary.path, date: now())
+      let date = try await Self.receive(
+        body, digest: digest, size: size, path: temporary.path, now: now)
       // Another upload of the same file may have finished first.
       if try keepStoredFile(digest, size: size, of: client) {
         artifacts(of: client).discard(temporaryName: temporary.name)
@@ -127,7 +127,7 @@ public actor Store {
         return .alreadyStored
       }
       try clients[client]?.publish(
-        temporaryName: temporary.name, as: digest, size: size, at: now())
+        temporaryName: temporary.name, as: digest, size: size, at: date)
       return .stored
     } catch {
       artifacts(of: client).discard(temporaryName: temporary.name)
@@ -213,10 +213,11 @@ public actor Store {
     }
   }
 
+  /// Returns the time when the upload ended, which is also the date of the file.
   @concurrent
   private static func receive<Body: AsyncSequence & Sendable>(
-    _ body: Body, digest: ContentDigest, size: Int64, path: String, date: Date
-  ) async throws where Body.Element: DataProtocol & Sendable {
+    _ body: Body, digest: ContentDigest, size: Int64, path: String, now: @Sendable () -> Date
+  ) async throws -> Date where Body.Element: DataProtocol & Sendable {
     let file = try FileDescriptor.create(path)
     var hash = SHA256()
     var remaining = size
@@ -230,8 +231,10 @@ public actor Store {
     try Task.checkCancellation()
     guard remaining == 0 else { throw StoreError.sizeMismatch }
     guard ContentDigest(hash.finalize()) == digest else { throw StoreError.digestMismatch }
+    let date = now()
     try file.setModificationDate(date)
     try file.synchronize()
+    return date
   }
 
   // MARK: Artifacts
@@ -258,12 +261,12 @@ public actor Store {
       try await Self.setModificationDate(now(), of: paths)
       throw StoreError.missingFiles(missing)
     }
-    // A known manifest is written again, which renews its date and repairs its file.
-    let isKnown = artifacts(of: client).manifests[id] != nil
-    guard isKnown || artifacts(of: client).manifests.count < limits.client.manifests else {
+    // Needs no space, so it also works when a limit is reached.
+    if try clients[client]?.renewManifest(id, at: now()) == true { return }
+    guard artifacts(of: client).manifests.count < limits.client.manifests else {
       throw StoreError.limitReached(.manifests)
     }
-    let cost = isKnown ? 0 : ClientArtifacts.cost(Int64(data.count))
+    let cost = ClientArtifacts.cost(Int64(data.count))
     try reserve(cost, for: client)
     do {
       try clients[client]?.accept(content, data: data, id: id, at: now())
@@ -372,7 +375,9 @@ public actor Store {
       .sorted { ($0.finishedAt ?? .distantPast) < ($1.finishedAt ?? .distantPast) }
       .prefix(excess)
     guard replaced.count == excess else { throw StoreError.limitReached(.jobs) }
-    try clients[client]?.touchManifest(stored.artifact.id, at: now)
+    guard try clients[client]?.renewManifest(stored.artifact.id, at: now) == true else {
+      throw StoreError.unknownArtifact
+    }
     try jobDirectory.save(stored, at: now)
     for old in replaced {
       // The new job is stored already. If this fails, the next submission tries again.
@@ -427,7 +432,7 @@ public actor Store {
     if stored.isFinished, !before.isFinished {
       // The user may want to submit the job again, so its artifact is not old yet. A failure only
       // shortens that time, and must not keep the job from ending.
-      try? clients[stored.client]?.touchManifest(stored.artifact.id, at: now)
+      _ = try? clients[stored.client]?.renewManifest(stored.artifact.id, at: now)
     }
     try jobDirectory.save(stored, at: now)
     return result

@@ -50,9 +50,9 @@ public struct StoreLimits: Hashable, Sendable {
   }
 
   /// One client must not be able to use up what all share. The highest limit keeps sums of sizes
-  /// from overflowing.
+  /// from overflowing. A negative size or a job without attempts would end the process.
   var areConsistent: Bool {
     client.bytes < totalBytes && totalBytes <= 1 << 60 && manifest.fileBytes <= totalBytes
-      && client.uploads < uploads
+      && client.uploads < uploads && manifest.fileBytes >= 0 && attemptsPerJob >= 1
   }
 }
