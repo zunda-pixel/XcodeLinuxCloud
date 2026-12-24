@@ -99,6 +99,10 @@ struct StorageDirectory: Sendable {
     }
   }
 
+  func synchronize() throws {
+    try descriptor.descriptor.synchronize()
+  }
+
   func remove(_ name: String) throws {
     guard unlink(path(name)) == 0 || errno == ENOENT else {
       throw SystemError("Deleting a file")

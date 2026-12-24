@@ -21,6 +21,7 @@ The MVP has one owner, one Mac or a few, and one Linux PC.
 - **Certificate and key.** Only the user `xlc-coordinator` can read the key. The certificate names `serverAuth` as its use and is valid for 825 days, the most that [Apple's systems accept](https://support.apple.com/en-us/103769). The coordinator warns 60 days before it expires. After a suspected theft of the key, the owner replaces the certificate and revokes every token. A new certificate means pairing every client again. The command that replaces it also gives the runner a new token.
 - **One token for each client.** A token is 256 random bits, sent as a bearer token. The coordinator stores only its SHA-256 digest and compares in constant time. The token has no user-chosen part, so a slow password hash would add nothing.
 - **Roles.** A `client` token can upload artifacts and can submit, read, and cancel its own jobs. A `runner` token can take jobs and report on them. Neither can do the other's work.
+- **Revocation.** The coordinator refuses a revoked token at once. The command succeeds only when the token cannot come back after a restart or a crash.
 - **Storage.** The Mac keeps the token in the Keychain. On Linux it is in a file that only its user can read. A token never appears in an argument, a URL, or a log.
 - **Limits.** The coordinator limits failed attempts, open connections, and unfinished handshakes, in total and for each address. The limit on failed attempts never blocks a correct token. A device that can use an allowed address can still fill the connections for a while.
 
@@ -31,7 +32,9 @@ The MVP has one owner, one Mac or a few, and one Linux PC.
 3. The owner carries the text to the Mac. `xlc pair` reads it from standard input, never from an argument.
 4. Both commands show the same short code, which is derived from the secret and a random value of the client, and `xlc-coordinator pair` also shows the address of the other machine. The owner confirms only if the codes match. The coordinator issues the token after that. A name alone proves nothing, because the other machine chooses it.
 
-If somebody else used the secret first, the codes differ, `xlc pair` reports that the secret was already used, and the owner declines. Nothing is trusted on first use.
+If somebody else used the secret first, the codes differ, `xlc pair` reports that the secret was already used, and the owner declines. If the secret arrives a second time before the owner has decided, the coordinator ends the pairing for both machines, because it cannot tell which one is right. Nothing is trusted on first use.
+
+The code has eight digits. Each side computes it and never sends it. There is one pairing at a time, it ends when either side leaves, and a token is created only after the owner accepts. The name of the other machine appears in the owner's terminal, so it may not contain control characters or invisible ones.
 
 The installation creates the token of the runner on the same PC and writes it to the runner's file. It needs no pairing text.
 

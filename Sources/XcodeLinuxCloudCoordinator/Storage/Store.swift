@@ -27,22 +27,12 @@ public actor Store {
   private let clientsURL: URL
   private let now: @Sendable () -> Date
   private let freeBytes: @Sendable () throws -> Int64
-  private var jobDirectory: JobDirectory
+  private var jobDirectory: RecordDirectory<StoredJob>
   private var clients: [ClientID: ClientArtifacts] = [:]
   private var runningUploads = 0
   /// Announced space that running uploads have not used yet, or only in part.
   private var reservedBytes: Int64 = 0
-  private let lock: Lock
-
-  /// Keeps the lock file open for as long as the store exists.
-  private final class Lock: Sendable {
-    private let file: FileDescriptor
-
-    init(_ path: String) throws {
-      guard let file = try FileDescriptor.lock(path) else { throw StoreError.alreadyInUse }
-      self.file = file
-    }
-  }
+  private let lock: DirectoryLock
 
   /// Reads everything in the directory, or creates it.
   ///
@@ -68,8 +58,8 @@ public actor Store {
         return free.int64Value
       }
     let root = try StorageDirectory(directory)
-    lock = try Lock(root.path("lock"))
-    jobDirectory = try JobDirectory(directory.appending(path: "jobs"))
+    lock = try DirectoryLock(in: root)
+    jobDirectory = try RecordDirectory(directory.appending(path: "jobs"))
     clientsURL = directory.appending(path: "clients")
     var dropped: [DroppedArtifact] = []
     for name in try StorageDirectory(clientsURL).names() {
@@ -367,7 +357,7 @@ public actor Store {
     guard clients[client]?.isComplete(stored.artifact.id) == true else {
       throw StoreError.unknownArtifact
     }
-    let others = jobDirectory.jobs.values.filter { $0.client == client }
+    let others = jobDirectory.records.values.filter { $0.client == client }
     let excess = max(0, others.count + 1 - limits.client.jobs)
     // Nobody but the runner may remove the record that a job may still use the iPhone.
     let replaced =
@@ -388,13 +378,13 @@ public actor Store {
 
   /// A job of this client. For the job of another client, the answer is the same as for none.
   public func job(_ id: JobID, of client: ClientID) throws(StoreError) -> StoredJob {
-    guard let stored = jobDirectory.jobs[id], stored.client == client else { throw .unknownJob }
+    guard let stored = jobDirectory.records[id], stored.client == client else { throw .unknownJob }
     return stored
   }
 
   /// The jobs of this client in the order of their submission.
   public func jobs(of client: ClientID) -> [StoredJob] {
-    Self.sorted(jobDirectory.jobs.values.filter { $0.client == client })
+    Self.sorted(jobDirectory.records.values.filter { $0.client == client })
   }
 
   private static func sorted(_ jobs: some Sequence<StoredJob>) -> [StoredJob] {
@@ -413,7 +403,7 @@ public actor Store {
 
   /// The jobs of all clients in the order of their submission. Never pass them on to a client.
   public func allJobs() -> [StoredJob] {
-    Self.sorted(jobDirectory.jobs.values)
+    Self.sorted(jobDirectory.records.values)
   }
 
   /// Changes a job and stores the result before it returns.
@@ -423,7 +413,7 @@ public actor Store {
   public func update<Result: Sendable>(
     _ id: JobID, _ change: @Sendable (inout Job) throws -> Result
   ) throws -> Result {
-    guard let before = jobDirectory.jobs[id] else { throw StoreError.unknownJob }
+    guard let before = jobDirectory.records[id] else { throw StoreError.unknownJob }
     var stored = before
     let result = try change(&stored.job)
     guard stored != before else { return result }
@@ -461,13 +451,13 @@ public actor Store {
   public func expire(_ expiry: Expiry) throws {
     let now = now()
     var firstError: (any Error)?
-    for (id, stored) in jobDirectory.jobs {
+    for (id, stored) in jobDirectory.records {
       guard let finishedAt = stored.finishedAt,
         now.timeIntervalSince(finishedAt) > expiry.jobs
       else { continue }
       do { try jobDirectory.remove(id) } catch { firstError = firstError ?? error }
     }
-    let inUse = Set(jobDirectory.jobs.values.filter { !$0.isFinished }.map(\.artifact))
+    let inUse = Set(jobDirectory.records.values.filter { !$0.isFinished }.map(\.artifact))
     for client in clients.keys {
       let error = clients[client]?.expire(
         manifestsBefore: now.addingTimeInterval(-expiry.manifests),
