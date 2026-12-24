@@ -20,5 +20,16 @@ let package = Package(
       name: "XcodeLinuxCloudCoreTests",
       dependencies: ["XcodeLinuxCloudCore"]
     ),
+    .target(
+      name: "XcodeLinuxCloudCoordinator",
+      dependencies: [
+        "XcodeLinuxCloudCore",
+        .product(name: "Crypto", package: "swift-crypto"),
+      ]
+    ),
+    .testTarget(
+      name: "XcodeLinuxCloudCoordinatorTests",
+      dependencies: ["XcodeLinuxCloudCoordinator"]
+    ),
   ]
 )
