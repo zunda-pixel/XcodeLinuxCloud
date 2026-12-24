@@ -13,10 +13,13 @@ One owner submits a few jobs at a time. A list of all jobs fits in memory.
 - **Plain files.** Every job is one JSON file. Every uploaded file and every manifest is one file, named after its digest.
 - **One directory for each client.** Uploads of one client are never looked up in the directory of another one. The same file from two clients is stored twice.
 - **Write, then rename.** New content goes to a temporary file that only the coordinator's user can read. The coordinator flushes it to the disk, gives it its final name, and flushes the directory. After a crash there is either the old content or the new content. Temporary files left over from a crash are deleted at startup.
-- **Memory second.** A change to a job takes effect in memory only after it is on the disk. If writing fails, the caller gets an error and the job stays as it was.
-- **Refuse to guess.** If a job file cannot be read at startup, the coordinator does not start and names the file. Skipping it could run a job twice.
-- **Limits during the upload.** The coordinator knows the size of a file before the upload and reserves the space. It stops as soon as more data arrives than announced.
-- **Expiry.** Files that no manifest lists and manifests that no unfinished job uses are deleted after a period. [Issue #14](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/14) chooses the periods.
+- **Memory second.** A change to a job takes effect in memory only after it is on the disk. If writing fails, the caller gets an error and the job stays as it was. If the new file has its name but the directory cannot be flushed, nobody knows what a crash would leave behind. The coordinator then ends, and the next start reads what is there.
+- **Refuse to guess about jobs.** If a job file cannot be read at startup, the coordinator does not start and names the file. Skipping it could run a job twice. Each job file has a format version, so that a newer file is not mistaken for a damaged one.
+- **Drop damaged artifacts.** A manifest that is damaged, or that lists a file which is missing, is deleted at startup and reported. The client can send it again, and one bad file does not stop everybody. The content of a file from an earlier run is checked when its client uploads it again, so a client can repair it.
+- **Limits on everything that a client can add.** Space, files, manifests, jobs, the size of a job request, and uploads at the same time. Space is counted in blocks of 4 KB, because a tiny file takes a whole block. Space and uploads also have a limit for all clients together. A new job replaces the oldest finished job of its client when there are too many.
+- **Keep space for jobs.** Uploads are refused when the disk has less than a configured amount of free space. Otherwise a full disk would also stop changes to jobs. The coordinator counts the announced size of running uploads, but does not allocate it. Another program can still fill the disk.
+- **Only this user.** The coordinator refuses a directory that belongs to somebody else or that others can enter.
+- **Expiry.** A finished job is deleted after a period. So is a manifest that no unfinished job uses, and a file that no manifest lists. The period of a manifest starts again when the client sends it, and when a job that uses it is submitted or ends. [Issue #14](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/14) chooses the periods.
 
 ## Alternatives
 
@@ -28,9 +31,11 @@ One owner submits a few jobs at a time. A list of all jobs fits in memory.
 
 - Listing or searching jobs works in memory. This is fine for thousands of jobs, not for millions.
 - Only one coordinator process may use a directory at a time. A lock file enforces this.
+- The store waits for an upload without a time limit. The network service must end uploads that are too slow.
+- The network service may pass on only the errors that `StoreError` marks as safe for a client. Other errors can contain paths or details of the host.
 
 ### Verified
 
-On 2026-12-25, on Ubuntu 26.04.1 (x86_64) with Swift 6.4.4 and ext4, a throwaway program changed jobs and uploaded files while another one killed it 436 times at random moments. All 7,552 changes that it had confirmed were there afterwards, and every file matched its digest.
+On 2026-12-25, on Ubuntu 26.04.1 (x86_64) with Swift 6.4.4 and ext4, a throwaway program changed jobs and uploaded files while another one killed it 1,800 times at random moments. All 19,298 changes that it had confirmed were there afterwards, and every file matched its digest. On a file system of 8 MB, uploads stopped with 1 MB free, and a job could still be cancelled.
 
 **Not verified:** a power failure. Killing a process does not show that the data left the memory of the kernel.

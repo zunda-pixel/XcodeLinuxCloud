@@ -1,16 +1,43 @@
 import Foundation
 
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
+
 /// A directory in which new files appear completely or not at all (ADR-0008).
 struct StorageDirectory: Sendable {
   let url: URL
+  private let descriptor: OpenDirectory
 
   private static let temporaryPrefix = "tmp-"
+
+  /// Stays open, so that running out of descriptors cannot stop a change halfway.
+  private final class OpenDirectory: Sendable {
+    let descriptor: FileDescriptor
+
+    init(_ path: String) throws {
+      descriptor = try FileDescriptor.openDirectory(path)
+    }
+  }
 
   /// Creates the directory if it is missing and removes temporary files that a crash left behind.
   init(_ url: URL) throws {
     self.url = url
-    try FileManager.default.createDirectory(
-      at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let path = url.path(percentEncoded: false)
+    if mkdir(path, 0o700) == 0 {
+      let parent = url.deletingLastPathComponent().path(percentEncoded: false)
+      try FileDescriptor.openDirectory(parent).synchronize()
+    } else if errno != EEXIST {
+      throw SystemError("Creating a directory")
+    }
+    descriptor = try OpenDirectory(path)
+    // Anybody else who can write here could replace a file after it was checked.
+    let status = try descriptor.descriptor.status()
+    guard status.st_uid == geteuid(), status.st_mode & 0o077 == 0 else {
+      throw StoreError.unsafeDirectory(path)
+    }
     for name in try names(where: { $0.hasPrefix(Self.temporaryPrefix) }) { try remove(name) }
   }
 
@@ -37,14 +64,21 @@ struct StorageDirectory: Sendable {
     guard rename(path(temporaryName), path(name)) == 0 else {
       throw SystemError("Renaming a file")
     }
-    try FileDescriptor.synchronizeDirectory(url.path(percentEncoded: false))
+    do {
+      try descriptor.descriptor.synchronize()
+    } catch {
+      // The new file is visible, but may not survive. Memory and disk could disagree from here on,
+      // so an error is not enough. The next start reads what is really there.
+      fatalError("The state of \(url.path(percentEncoded: false)) is unknown: \(error)")
+    }
   }
 
-  func write(_ data: Data, to name: String) throws {
+  func write(_ data: Data, to name: String, at date: Date) throws {
     let temporaryName = temporaryName()
     do {
       let file = try FileDescriptor.create(path(temporaryName))
       try file.write(data)
+      try file.setModificationDate(date)
       try file.synchronize()
       try publish(temporaryName, as: name)
     } catch {
@@ -54,7 +88,13 @@ struct StorageDirectory: Sendable {
   }
 
   func read(_ name: String) throws -> Data {
-    try Data(contentsOf: URL(filePath: path(name)))
+    let file = try FileDescriptor.openForReading(path(name))
+    var data = Data()
+    while true {
+      let part = try file.read(upTo: 1 << 16)
+      if part.isEmpty { return data }
+      data.append(contentsOf: part)
+    }
   }
 
   func remove(_ name: String) throws {

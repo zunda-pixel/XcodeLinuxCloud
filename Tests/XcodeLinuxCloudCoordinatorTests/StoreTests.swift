@@ -9,9 +9,20 @@ final class StoreFixture: Sendable {
   let directory: URL
   let client = ClientID()
 
-  static let limits = Store.Limits(
+  /// Every small file takes one block.
+  static let block: Int64 = 4096
+
+  static let limits = StoreLimits(
     manifest: .init(manifestBytes: 100_000, fileCount: 100, fileBytes: 1000, totalBytes: 10_000),
-    bytesPerClient: 5000, attemptsPerJob: 3)
+    client: .init(bytes: 10 * block, files: 8, manifests: 2, jobs: 3, uploads: 20),
+    totalBytes: 100 * block, uploads: 25, jobRequestBytes: 2000, freeBytes: 1000,
+    attemptsPerJob: 3)
+
+  static func limits(_ change: (inout StoreLimits) -> Void) -> StoreLimits {
+    var limits = limits
+    change(&limits)
+    return limits
+  }
 
   init() {
     directory = FileManager.default.temporaryDirectory.appending(path: "store-\(UUID())")
@@ -21,8 +32,16 @@ final class StoreFixture: Sendable {
     try? FileManager.default.removeItem(at: directory)
   }
 
-  func open(at date: Date = Date(), limits: Store.Limits = StoreFixture.limits) throws -> Store {
-    try Store(directory: directory, limits: limits, now: { date })
+  func open(
+    at date: Date = Date(), limits: StoreLimits = StoreFixture.limits, freeBytes: Int64 = .max
+  ) throws -> Store {
+    try Store(directory: directory, limits: limits, now: { date }, freeBytes: { freeBytes })
+  }
+
+  func url(_ path: String) -> URL { directory.appending(path: path) }
+
+  func url(of content: Data) -> URL {
+    url("clients/\(client)/files/\(ContentDigest(of: content))")
   }
 
   /// Every file below the directory of the client.
@@ -91,7 +110,7 @@ struct UploadTests {
       try await StoreFixture.upload(content, to: store, from: fixture.client) == .stored)
     #expect(
       try await StoreFixture.upload(content, to: store, from: fixture.client) == .alreadyStored)
-    #expect(await store.usedBytes(by: fixture.client) == 7)
+    #expect(await store.usedBytes(by: fixture.client) == StoreFixture.block)
     // The result for another client must not reveal that the file exists.
     #expect(try await StoreFixture.upload(content, to: store, from: other) == .stored)
   }
@@ -113,8 +132,8 @@ struct UploadTests {
     (7, [Data("content".utf8), Data("s".utf8)], .sizeMismatch),
     (6, [Data("content".utf8)], .sizeMismatch),
     (7, [Data("CONTENT".utf8)], .digestMismatch),
-    (1001, [], .fileTooLarge),
-    (-1, [], .fileTooLarge),
+    (1001, [], .limitReached(.fileSize)),
+    (-1, [], .limitReached(.fileSize)),
   ]
 
   @Test("Data that differs from the announcement leaves nothing behind", arguments: 0..<6)
@@ -153,42 +172,124 @@ struct UploadTests {
     #expect(try fixture.files(of: fixture.client).isEmpty)
   }
 
-  @Test("Space is limited for each client, including uploads that are still running")
-  func quota() async throws {
-    let store = try fixture.open()
-    let (body, continuation) = AsyncStream<Data>.makeStream()
-    let large = Data(repeating: 1, count: 1000)
-    async let running = store.upload(
-      ContentDigest(of: large), size: 1000, from: fixture.client, body: body)
-    while await store.usedBytes(by: fixture.client) == 0 { await Task.yield() }
-    for value in 2...5 {
-      _ = try await StoreFixture.upload(
-        Data(repeating: UInt8(value), count: 1000), to: store, from: fixture.client)
+  /// Uploads files with different contents until the store refuses one.
+  func fill(_ store: Store, _ client: ClientID, start: UInt8 = 0) async -> (Int, StoreError?) {
+    for count in 0..<100 {
+      do {
+        _ = try await StoreFixture.upload(
+          Data([start, UInt8(count)]), to: store, from: client)
+      } catch {
+        return (count, error as? StoreError)
+      }
     }
-    await #expect(throws: StoreError.storageFull) {
-      try await StoreFixture.upload(Data([0]), to: store, from: fixture.client)
-    }
-    _ = try await StoreFixture.upload(Data([0]), to: store, from: ClientID())
-    continuation.yield(large)
-    continuation.finish()
-    #expect(try await running == .stored)
-    #expect(await store.usedBytes(by: fixture.client) == 5000)
+    return (100, nil)
   }
 
-  @Test("Two simultaneous uploads of one file count once")
-  func simultaneous() async throws {
+  @Test("Small files count as whole blocks, for one client and for all")
+  func space() async throws {
+    let limits = StoreFixture.limits {
+      $0.client.bytes = 5 * StoreFixture.block
+      $0.totalBytes = 7 * StoreFixture.block
+    }
+    let store = try fixture.open(limits: limits)
+    #expect(await fill(store, fixture.client) == (5, .limitReached(.space)))
+    #expect(await fill(store, ClientID()) == (2, .limitReached(.space)))
+  }
+
+  @Test("The number of files is limited, whatever their size")
+  func fileCount() async throws {
     let store = try fixture.open()
-    let results = try await withThrowingTaskGroup(of: Store.UploadResult.self) { group in
-      for _ in 0..<20 {
-        group.addTask { [fixture, content] in
-          try await StoreFixture.upload(content, to: store, from: fixture.client)
+    #expect(await fill(store, fixture.client) == (8, .limitReached(.files)))
+    #expect(await fill(store, ClientID()) == (8, .limitReached(.files)))
+  }
+
+  @Test("Uploads stop before the disk is full")
+  func freeSpace() async throws {
+    let enough = try fixture.open(freeBytes: StoreFixture.block + 1000)
+    #expect(try await StoreFixture.upload(content, to: enough, from: fixture.client) == .stored)
+    let other = StoreFixture()
+    let short = try other.open(freeBytes: StoreFixture.block + 999)
+    await #expect(throws: StoreError.limitReached(.freeSpace)) {
+      try await StoreFixture.upload(content, to: short, from: other.client)
+    }
+  }
+
+  @Test("Uploads that never end cannot take the place of other clients")
+  func openUploads() async throws {
+    let store = try fixture.open(limits: StoreFixture.limits { $0.client.uploads = 2 })
+    let (body, continuation) = AsyncStream<Data>.makeStream()
+    let empty = ContentDigest(of: Data())
+    try await withThrowingTaskGroup(of: Void.self) { group async throws in
+      for _ in 0..<2 {
+        group.addTask { [fixture] in
+          _ = try await store.upload(empty, size: 0, from: fixture.client, body: body)
         }
       }
-      return try await group.reduce(into: []) { $0.append($1) }
+      while await store.usedBytes(by: fixture.client) < 2 * StoreFixture.block {
+        await Task.yield()
+      }
+      await #expect(throws: StoreError.limitReached(.uploads)) {
+        try await StoreFixture.upload(content, to: store, from: fixture.client)
+      }
+      #expect(try await StoreFixture.upload(content, to: store, from: ClientID()) == .stored)
+      continuation.finish()
+      group.cancelAll()
+      while await group.nextResult() != nil {}
     }
-    #expect(results.count { $0 == .stored } == 1)
-    #expect(await store.usedBytes(by: fixture.client) == 7)
+    #expect(try await StoreFixture.upload(content, to: store, from: fixture.client) == .stored)
+  }
+
+  @Test("Two uploads of one file at the same time count once")
+  func overlapping() async throws {
+    let store = try fixture.open()
+    let digest = ContentDigest(of: content)
+    let streams = [AsyncStream<Data>.makeStream(), AsyncStream<Data>.makeStream()]
+    async let first = store.upload(
+      digest, size: 7, from: fixture.client, body: streams[0].stream)
+    async let second = store.upload(
+      digest, size: 7, from: fixture.client, body: streams[1].stream)
+    // Both are past the check for a stored file as soon as both have reserved space.
+    while await store.usedBytes(by: fixture.client) < 2 * StoreFixture.block {
+      await Task.yield()
+    }
+    for (_, continuation) in streams {
+      continuation.yield(content)
+      continuation.finish()
+    }
+    #expect(Set([try await first, try await second]) == [.stored, .alreadyStored])
+    #expect(await store.usedBytes(by: fixture.client) == StoreFixture.block)
     #expect(try fixture.files(of: fixture.client).count == 1)
+  }
+
+  @Test("A client can repair a file that was damaged between two runs", arguments: 0..<3)
+  func repair(kind: Int) async throws {
+    do {
+      let store = try fixture.open()
+      _ = try await fixture.request(to: store)
+    }
+    let damaged = StoreFixture.contents[0]
+    switch kind {
+    case 0: try Data("p".utf8).write(to: fixture.url(of: damaged))
+    case 1: try Data("PLIST".utf8).write(to: fixture.url(of: damaged))
+    default: try FileManager.default.removeItem(at: fixture.url(of: damaged))
+    }
+    let store = try fixture.open()
+    #expect(try await StoreFixture.upload(damaged, to: store, from: fixture.client) == .stored)
+    #expect(try Data(contentsOf: fixture.url(of: damaged)) == damaged)
+    let intact = StoreFixture.contents[1]
+    #expect(
+      try await StoreFixture.upload(intact, to: store, from: fixture.client) == .alreadyStored)
+    _ = try await store.submit(fixture.request(to: store), from: fixture.client)
+    #expect(await store.usedBytes(by: fixture.client) == 5 * StoreFixture.block)
+  }
+
+  @Test("A file that disappears while the store is open can be sent again")
+  func disappearedFile() async throws {
+    let store = try fixture.open()
+    _ = try await StoreFixture.upload(content, to: store, from: fixture.client)
+    try FileManager.default.removeItem(at: fixture.url(of: content))
+    #expect(try await StoreFixture.upload(content, to: store, from: fixture.client) == .stored)
+    #expect(await store.usedBytes(by: fixture.client) == StoreFixture.block)
   }
 
   @Test("A manifest is accepted only after all of its files from the same client")
@@ -208,6 +309,34 @@ struct UploadTests {
       try await store.manifestData(ArtifactKey(client: fixture.client, id: id)) == data)
   }
 
+  @Test("A manifest with a wrong file size is not accepted")
+  func wrongListedSize() async throws {
+    let store = try fixture.open()
+    _ = try await fixture.request(to: store)
+    let (data, _) = try StoreFixture.manifest()
+    let changed = Data(
+      String(decoding: data, as: UTF8.self).replacing("\"size\":6", with: "\"size\":7").utf8)
+    #expect(changed != data)
+    let digest = ContentDigest(of: Data("binary".utf8))
+    await #expect(throws: StoreError.missingFiles([digest])) {
+      try await store.acceptManifest(
+        changed, id: ContentDigest(of: changed), from: fixture.client)
+    }
+  }
+
+  @Test("The number of manifests is limited")
+  func manifestCount() async throws {
+    let store = try fixture.open(limits: StoreFixture.limits { $0.client.manifests = 1 })
+    _ = try await fixture.request(to: store)
+    let changed = Data(
+      String(decoding: try StoreFixture.manifest().data, as: UTF8.self)
+        .replacing("\"sdkVersion\":\"27.1\"", with: "\"sdkVersion\":\"27.2\"").utf8)
+    await #expect(throws: StoreError.limitReached(.manifests)) {
+      try await store.acceptManifest(
+        changed, id: ContentDigest(of: changed), from: fixture.client)
+    }
+  }
+
   @Test("A manifest that breaks the rules is rejected")
   func rejectedManifest() async throws {
     let store = try fixture.open()
@@ -219,20 +348,23 @@ struct UploadTests {
   }
 
   @Test("A file can be read only through an artifact that contains it")
-  func location() async throws {
+  func openFile() async throws {
     let store = try fixture.open()
     _ = try await fixture.request(to: store)
     _ = try await StoreFixture.upload(content, to: store, from: fixture.client)
     let key = ArtifactKey(client: fixture.client, id: try StoreFixture.manifest().id)
     let listed = StoreFixture.contents[0]
-    let url = try await store.location(of: ContentDigest(of: listed), in: key)
-    #expect(try Data(contentsOf: url) == listed)
+    let file = try await store.open(ContentDigest(of: listed), in: key)
+    #expect(file.size == Int64(listed.count))
+    // An open file stays readable even if it is deleted.
+    try FileManager.default.removeItem(at: fixture.url(of: listed))
+    #expect(try file.handle.readToEnd() == listed)
     await #expect(throws: StoreError.unknownArtifact) {
-      try await store.location(of: ContentDigest(of: content), in: key)
+      try await store.open(ContentDigest(of: content), in: key)
     }
     await #expect(throws: StoreError.unknownArtifact) {
-      try await store.location(
-        of: ContentDigest(of: listed), in: ArtifactKey(client: ClientID(), id: key.id))
+      try await store.open(
+        ContentDigest(of: listed), in: ArtifactKey(client: ClientID(), id: key.id))
     }
   }
 }
@@ -254,11 +386,11 @@ struct StoredJobTests {
         _ = try job.assign(to: runner, placement: .device(DeviceID()))
         _ = try job.requestCancellation()
       }
-      before = await store.jobs()
+      before = await store.allJobs()
       used = await store.usedBytes(by: fixture.client)
     }
     let store = try fixture.open()
-    #expect(await store.jobs() == before)
+    #expect(await store.allJobs() == before)
     #expect(await store.usedBytes(by: fixture.client) == used)
     #expect(
       try await store.update(id) { try $0.requestStart(attempt: 1, runner: runner) } == .refused)
@@ -274,7 +406,7 @@ struct StoredJobTests {
     await #expect(throws: StoreError.unknownArtifact) {
       try await store.submit(request, from: ClientID())
     }
-    #expect(await store.jobs().isEmpty)
+    #expect(await store.allJobs().isEmpty)
   }
 
   @Test("A change that is not allowed is not stored")
@@ -287,23 +419,99 @@ struct StoredJobTests {
         try job.expireInQueue()
       }
     }
-    #expect(try await store.job(stored.job.id) == stored)
-    await #expect(throws: StoreError.unknownJob) { try await store.job(JobID()) }
+    #expect(try await store.job(stored.job.id, of: fixture.client) == stored)
+    await #expect(throws: StoreError.unknownJob) {
+      try await store.job(JobID(), of: fixture.client)
+    }
+  }
+
+  @Test("A client sees and cancels only its own jobs")
+  func foreignJob() async throws {
+    let store = try fixture.open()
+    let id = try await store.submit(fixture.request(to: store), from: fixture.client).job.id
+    let other = ClientID()
+    await #expect(throws: StoreError.unknownJob) { try await store.job(id, of: other) }
+    await #expect(throws: StoreError.unknownJob) { try await store.cancel(id, of: other) }
+    #expect(await store.jobs(of: other).isEmpty)
+    #expect(await store.jobs(of: fixture.client).count == 1)
+    #expect(try await store.cancel(id, of: fixture.client) == .cancelled)
+  }
+
+  @Test("A new job replaces the oldest finished one, but never an unfinished one")
+  func jobCount() async throws {
+    let store = try fixture.open()
+    let request = try await fixture.request(to: store)
+    var ids: [JobID] = []
+    for _ in 0..<3 { ids.append(try await store.submit(request, from: fixture.client).job.id) }
+    await #expect(throws: StoreError.limitReached(.jobs)) {
+      try await store.submit(request, from: fixture.client)
+    }
+    _ = try await store.cancel(ids[1], of: fixture.client)
+    let new = try await store.submit(request, from: fixture.client).job.id
+    #expect(await Set(store.allJobs().map(\.job.id)) == [ids[0], ids[2], new])
+  }
+
+  @Test("A large job request is refused")
+  func largeRequest() async throws {
+    let store = try fixture.open()
+    var request = try await fixture.request(to: store)
+    request.hostRequirements[CapabilityKey("os")!] = .equals(
+      .text(String(repeating: "x", count: 2000)))
+    await #expect(throws: StoreError.limitReached(.jobRequestSize)) {
+      try await store.submit(request, from: fixture.client)
+    }
+  }
+
+  @Test("The times of the current attempt are recorded and survive a restart")
+  func times() async throws {
+    let start = Date(timeIntervalSince1970: 1_000_000_000)
+    let id: JobID
+    do {
+      let store = try fixture.open(at: start)
+      id = try await store.submit(fixture.request(to: store), from: fixture.client).job.id
+    }
+    do {
+      let store = try fixture.open(at: start + 1)
+      try await store.update(id) { [runner] job in
+        _ = try job.assign(to: runner, placement: .device(DeviceID()))
+      }
+    }
+    do {
+      let store = try fixture.open(at: start + 2)
+      _ = try await store.update(id) { [runner] in
+        try $0.requestStart(attempt: 1, runner: runner)
+      }
+    }
+    do {
+      let store = try fixture.open(at: start + 3)
+      try await store.update(id) { [runner] in try $0.loseRunner(attempt: 1, runner: runner) }
+    }
+    let store = try fixture.open(at: start + 4)
+    // A late report changes the job, but not the time when it ended.
+    _ = try await store.update(id) { [runner] in
+      try $0.acceptLateReport(ContentDigest(of: Data()), attempt: 1, runner: runner)
+    }
+    let stored = try await store.job(id, of: fixture.client)
+    #expect(stored.submittedAt == start)
+    #expect(stored.assignedAt == start + 1)
+    #expect(stored.startedAt == start + 2)
+    #expect(stored.finishedAt == start + 3)
   }
 
   @Test("If a change cannot be written, the job stays as it was")
   func unwritable() async throws {
     let store = try fixture.open()
     let stored = try await store.submit(fixture.request(to: store), from: fixture.client)
-    let path = fixture.directory.appending(path: "jobs").path()
-    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: path)
-    defer {
-      try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
-    }
+    // Replaces the directory, because permissions do not stop a test that runs as root.
+    try FileManager.default.moveItem(at: fixture.url("jobs"), to: fixture.url("moved"))
+    try Data().write(to: fixture.url("jobs"))
     await #expect(throws: (any Error).self) {
-      try await store.update(stored.job.id) { try $0.requestCancellation() }
+      try await store.cancel(stored.job.id, of: fixture.client)
     }
-    #expect(try await store.job(stored.job.id) == stored)
+    #expect(try await store.job(stored.job.id, of: fixture.client) == stored)
+    try FileManager.default.removeItem(at: fixture.url("jobs"))
+    try FileManager.default.moveItem(at: fixture.url("moved"), to: fixture.url("jobs"))
+    #expect(try await store.cancel(stored.job.id, of: fixture.client) == .cancelled)
   }
 
   @Test("The store does not open with a job that it cannot read")
@@ -314,15 +522,97 @@ struct StoredJobTests {
       let stored = try await store.submit(fixture.request(to: store), from: fixture.client)
       name = "\(stored.job.id).json"
     }
-    let url = fixture.directory.appending(path: "jobs/\(name)")
+    let url = fixture.url("jobs/\(name)")
     let data = try Data(contentsOf: url)
+    func expectUnreadable(_ url: URL) {
+      let error = #expect(throws: StoreError.self) { try fixture.open() }
+      guard case .unreadableFile(url.path(), _) = error else {
+        Issue.record("Unexpected error \(String(describing: error))")
+        return
+      }
+    }
     try data.dropLast(10).write(to: url)
-    #expect(throws: StoreError.unreadableFile(url.path())) { try fixture.open() }
+    expectUnreadable(url)
     // A copy under another name would be a second job.
     try data.write(to: url)
-    let copy = fixture.directory.appending(path: "jobs/\(JobID()).json")
+    let copy = fixture.url("jobs/\(JobID()).json")
     try data.write(to: copy)
-    #expect(throws: StoreError.unreadableFile(copy.path())) { try fixture.open() }
+    expectUnreadable(copy)
+    try FileManager.default.removeItem(at: copy)
+    // A link could lead to a file that somebody else controls.
+    try FileManager.default.moveItem(at: url, to: fixture.url("elsewhere"))
+    try FileManager.default.createSymbolicLink(
+      at: url, withDestinationURL: fixture.url("elsewhere"))
+    expectUnreadable(url)
+  }
+
+  @Test("A job file from a newer version is reported as such")
+  func newerFormat() async throws {
+    let url: URL
+    do {
+      let store = try fixture.open()
+      let stored = try await store.submit(fixture.request(to: store), from: fixture.client)
+      url = fixture.url("jobs/\(stored.job.id).json")
+    }
+    try Data(#"{"formatVersion":2,"new":true}"#.utf8).write(to: url)
+    #expect(throws: StoreError.unknownFormatVersion(url.path(), 2)) { try fixture.open() }
+  }
+
+  /// If this test fails, a change in Core altered the format on disk. Keep reading the old format,
+  /// or use a new format version.
+  @Test("Jobs from the first version can still be read and are written the same way")
+  func formatOnDisk() throws {
+    let sample = #"""
+      {"formatVersion":1,"job":{"assignedAt":1,"client":"00000000-0000-0000-0000-000000000001","job":{"attemptCount":1,"id":"00000000-0000-0000-0000-000000000002","maximumAttempts":3,"request":{"hostRequirements":{"os":{"equals":{"_0":{"text":{"_0":"linux"}}}}},"limits":{"run":60},"work":{"iOSDeviceTests":{"artifact":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","deviceRequirements":{"ios.version":{"atLeast":{"_0":"18"}}}}}},"state":{"running":{"_0":{"conclusion":{"outcome":"testsFailed","reason":"Why"},"hasStarted":true,"isCancellationRequested":true,"number":1,"placement":{"device":{"_0":"00000000-0000-0000-0000-000000000003"}},"runner":"00000000-0000-0000-0000-000000000004"}}}},"startedAt":2,"submittedAt":0}}
+      """#
+    let stored = try JobDirectory.decode(Data(sample.utf8), path: "sample")
+    #expect(stored.job.attemptCount == 1)
+    #expect(String(decoding: try JobDirectory.encode(stored), as: UTF8.self) == sample)
+  }
+
+  @Test("Lower limits do not make stored data unreadable")
+  func lowerLimits() async throws {
+    let request: JobRequest
+    do {
+      let store = try fixture.open()
+      request = try await fixture.request(to: store)
+    }
+    let limits = StoreFixture.limits {
+      $0.manifest = .init(manifestBytes: 1, fileCount: 1, fileBytes: 1, totalBytes: 1)
+      $0.client = .init(bytes: 1, files: 1, manifests: 1, jobs: 1, uploads: 1)
+    }
+    let store = try fixture.open(limits: limits)
+    #expect(store.droppedArtifacts.isEmpty)
+    #expect(try await store.submit(request, from: fixture.client).job.state == .queued)
+  }
+
+  @Test("A damaged or incomplete artifact is dropped without stopping the start", arguments: 0..<2)
+  func droppedArtifact(kind: Int) async throws {
+    let request: JobRequest
+    do {
+      let store = try fixture.open()
+      request = try await fixture.request(to: store)
+    }
+    let id = try StoreFixture.manifest().id
+    if kind == 0 {
+      try Data("{}".utf8).write(to: fixture.url("clients/\(fixture.client)/manifests/\(id)"))
+    } else {
+      try FileManager.default.removeItem(at: fixture.url(of: StoreFixture.contents[0]))
+    }
+    let store = try fixture.open()
+    #expect(store.droppedArtifacts == [ArtifactKey(client: fixture.client, id: id)])
+    await #expect(throws: StoreError.unknownArtifact) {
+      try await store.submit(request, from: fixture.client)
+    }
+    _ = try await store.submit(fixture.request(to: store), from: fixture.client)
+  }
+
+  @Test("A directory that others can enter is refused", arguments: ["", "jobs", "clients"])
+  func unsafeDirectory(path: String) throws {
+    do { _ = try fixture.open() }
+    let url = path.isEmpty ? fixture.directory : fixture.url(path)
+    try FileManager.default.setAttributes([.posixPermissions: 0o750], ofItemAtPath: url.path())
+    #expect(throws: StoreError.unsafeDirectory(url.path())) { try fixture.open() }
   }
 
   @Test("Temporary files of a crash are removed at the start")
@@ -352,13 +642,14 @@ struct StoredJobTests {
   }
 }
 
-@Suite("Expiry")
+@Suite("Expiry", .serialized)
 struct ExpiryTests {
   let fixture = StoreFixture()
-  let start = Date(timeIntervalSince1970: 1_800_000_000)
+  /// In the past, so that a real modification time would be too new.
+  let start = Date(timeIntervalSince1970: 1_000_000_000)
   let expiry = Store.Expiry(jobs: 100, manifests: 10, files: 10)
 
-  @Test("An artifact stays while an unfinished job needs it, and goes afterwards")
+  @Test("An artifact stays while a job needs it and for a while after the job")
   func artifactInUse() async throws {
     let id: JobID
     do {
@@ -369,29 +660,86 @@ struct ExpiryTests {
       let store = try fixture.open(at: start + 1000)
       try await store.expire(expiry)
       #expect(try fixture.files(of: fixture.client).count == 5)
-      try await store.update(id) { _ = try $0.requestCancellation() }
+      _ = try await store.cancel(id, of: fixture.client)
+    }
+    do {
+      let store = try fixture.open(at: start + 1009)
+      try await store.expire(expiry)
+      #expect(try fixture.files(of: fixture.client).count == 5)
+    }
+    do {
+      let store = try fixture.open(at: start + 1011)
       try await store.expire(expiry)
       #expect(try fixture.files(of: fixture.client).isEmpty)
       #expect(await store.usedBytes(by: fixture.client) == 0)
-      #expect(await store.jobs().count == 1)
+      #expect(await store.allJobs().count == 1)
     }
-    let store = try fixture.open(at: start + 1200)
+    let store = try fixture.open(at: start + 1101)
     try await store.expire(expiry)
-    #expect(await store.jobs().isEmpty)
+    #expect(await store.allJobs().isEmpty)
   }
 
-  @Test("Sending a file or manifest again keeps it")
-  func touch() async throws {
+  @Test("A file without a manifest stays until its period is over, also after a restart")
+  func unlistedFile() async throws {
+    let content = Data("content".utf8)
+    for (offset, result) in [(0, Store.UploadResult.stored), (9, .alreadyStored)] {
+      let store = try fixture.open(at: start + Double(offset))
+      #expect(try await StoreFixture.upload(content, to: store, from: fixture.client) == result)
+      try await store.expire(expiry)
+    }
+    for (offset, count) in [(18, 1), (20, 0)] {
+      let store = try fixture.open(at: start + Double(offset))
+      try await store.expire(expiry)
+      #expect(try fixture.files(of: fixture.client).count == count)
+    }
+  }
+
+  @Test("Sending a manifest again keeps the artifact")
+  func resentManifest() async throws {
+    let (data, id) = try StoreFixture.manifest()
     do {
       let store = try fixture.open(at: start)
       _ = try await fixture.request(to: store)
     }
     do {
       let store = try fixture.open(at: start + 1000)
-      _ = try await fixture.request(to: store)
+      try await store.acceptManifest(data, id: id, from: fixture.client)
     }
-    let store = try fixture.open(at: start + 1005)
+    let store = try fixture.open(at: start + 1009)
     try await store.expire(expiry)
     #expect(try fixture.files(of: fixture.client).count == 5)
+  }
+
+  @Test("Files stay while the client sends the missing ones")
+  func missingFilesKeepOthers() async throws {
+    let (data, id) = try StoreFixture.manifest()
+    do {
+      let store = try fixture.open(at: start)
+      for content in StoreFixture.contents.dropLast() {
+        _ = try await StoreFixture.upload(content, to: store, from: fixture.client)
+      }
+    }
+    let store = try fixture.open(at: start + 1000)
+    let last = StoreFixture.contents.last!
+    await #expect(throws: StoreError.missingFiles([ContentDigest(of: last)])) {
+      try await store.acceptManifest(data, id: id, from: fixture.client)
+    }
+    try await store.expire(expiry)
+    _ = try await StoreFixture.upload(last, to: store, from: fixture.client)
+    try await store.acceptManifest(data, id: id, from: fixture.client)
+  }
+
+  @Test("Expiry does not touch an upload that is still running")
+  func runningUpload() async throws {
+    let store = try fixture.open(at: start)
+    let content = Data("content".utf8)
+    let (body, continuation) = AsyncStream<Data>.makeStream()
+    async let result = store.upload(
+      ContentDigest(of: content), size: 7, from: fixture.client, body: body)
+    while await store.usedBytes(by: fixture.client) == 0 { await Task.yield() }
+    try await store.expire(Store.Expiry(jobs: -1, manifests: -1, files: -1))
+    continuation.yield(content)
+    continuation.finish()
+    #expect(try await result == .stored)
   }
 }
