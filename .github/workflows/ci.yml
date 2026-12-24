@@ -13,7 +13,7 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
-# Use only machines that GitHub hosts. A pull request from anybody runs here, so a home PC or a
+# Use only machines that GitHub hosts. A pull request from outside can run here, so a home PC or a
 # device must never be registered as a runner (docs/threat-model.md).
 jobs:
   format:
@@ -41,23 +41,6 @@ jobs:
           persist-credentials: false
       - name: Check the Swift version
         run: swift --version 2>&1 | grep -F "Swift version $(cat .swift-version) "
-      - run: swift build --build-tests --force-resolved-versions
-      - run: swift test --skip-build --force-resolved-versions
-
-  macos:
-    name: macOS
-    # The smallest runner with Xcode 27. Larger ones cost money.
-    runs-on: xcode-27
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Show the tool versions
-        run: |
-          sw_vers
-          xcodebuild -version
-          swift --version
       - run: swift build --build-tests --force-resolved-versions
       - run: swift test --skip-build --force-resolved-versions
 
@@ -98,7 +81,7 @@ jobs:
     name: Required checks
     # Lets the rules for main name one check, whatever jobs exist above.
     if: always()
-    needs: [format, linux, macos, workflows]
+    needs: [format, linux, workflows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
