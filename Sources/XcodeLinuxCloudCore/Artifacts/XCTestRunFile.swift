@@ -274,7 +274,8 @@ public struct XCTestRunFile: Hashable, Sendable {
 
   /// Shortens a name that the client chose, so that it is safe in a message.
   private static func excerpt(_ name: String) -> String {
-    String(name.prefix(100)).escapingInvisibleCharacters
+    // One `Character` can hold any number of combining marks.
+    String(String.UnicodeScalarView(name.unicodeScalars.prefix(100))).escapingInvisibleCharacters
   }
 
   /// Resolves a path such as `__TESTROOT__/Debug-iphoneos/App.app`.
@@ -292,5 +293,14 @@ public struct XCTestRunFile: Hashable, Sendable {
     } catch {
       throw .invalidValue(name)
     }
+  }
+}
+
+/// Leaves out the arguments and variables, so that printing a value does not reveal a secret.
+extension XCTestRunFile: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+  public var description: String { "\(testBundleName) in \(testHost)" }
+  public var debugDescription: String { description }
+  public var customMirror: Mirror {
+    Mirror(self, children: ["testBundleName": testBundleName, "testHost": testHost])
   }
 }

@@ -12,7 +12,7 @@ struct BinaryPropertyListReader {
   static let header = Data("bplist00".utf8)
   static let trailerSize = 32
   /// Limits the objects and the bytes of strings in the result.
-  static let maximumResultSize = 8 << 20
+  static let maximumResultSize = 1 << 20
 
   private let bytes: [UInt8]
   private let offsets: [Int]

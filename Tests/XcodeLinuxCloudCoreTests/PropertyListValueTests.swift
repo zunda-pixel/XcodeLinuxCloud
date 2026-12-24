@@ -114,6 +114,10 @@ struct PropertyListValueTests {
       "<plist version=\"1.0\"><dict><key>a</key></dict></plist>",
       "<plist version=\"1.0\"><dict><string>a</string><true/></dict></plist>",
       "<plist version=\"1.0\"><integer>0x10</integer></plist>",
+      ["Apple", "Apple Computer"].map { owner in
+        "<!DOCTYPE plist PUBLIC \"-//\(owner)//DTD PLIST 1.0//EN\" "
+          + "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"
+      }.joined() + "<plist version=\"1.0\"><true/></plist>",
       "<!DOCTYPE plist [<!ENTITY a \"b\">]><plist version=\"1.0\"><true/></plist>",
       // go-ios would read the second list, and Foundation the first.
       "<!DOCTYPE plist \"><plist version='1.0'><true/></plist><!-- \"><plist><false/></plist> -->",

@@ -131,7 +131,8 @@ struct ArtifactManifestTests {
     "Two paths for the same file are rejected",
     arguments: [
       ("a.txt", "a.txt"), ("a.txt", "A.TXT"), ("caf\u{E9}", "cafe\u{301}"), ("É/x", "e\u{301}/x"),
-      ("straße", "STRASSE"), ("a", "a/b"), ("A/b", "a"), ("x/caf\u{E9}", "x/CAFE\u{301}/y/z"),
+      ("straße", "STRASSE"), ("a", "a/b"), ("b", "b/c/d/e"), ("A/b", "a"),
+      ("x/caf\u{E9}", "x/CAFE\u{301}/y/z"),
     ])
   func conflicts(first: String, second: String) throws {
     for pair in [[first, second], [second, first]] {
@@ -145,10 +146,20 @@ struct ArtifactManifestTests {
     }
   }
 
+  @Test("A conflict is found among names that sort between the two paths")
+  func hiddenConflict() {
+    var fixture = ArtifactFixture()
+    fixture.files += ["a", "a!", "a!/b", "a-", "a.b", "a/b"]
+    #expect(throws: ArtifactManifest.Rejection.self) { try fixture.manifest() }
+    fixture.files = ArtifactFixture().files + ["x", "x!", "x-/b", "x.b", "x/b"]
+    #expect(throws: ArtifactManifest.Rejection.self) { try fixture.manifest() }
+  }
+
   @Test("Names that only look alike do not conflict")
   func similarNames() throws {
     var fixture = ArtifactFixture()
-    fixture.files += ["a", "a.b/c", "ab/c", "a-b"]
+    // "!" and "-" sort before "/", so they come between "a" and "z/b" in byte order.
+    fixture.files += ["a", "a.b/c", "ab/c", "a-b", "a!", "z/b", "z-"]
     #expect(throws: Never.self) { try fixture.manifest() }
   }
 

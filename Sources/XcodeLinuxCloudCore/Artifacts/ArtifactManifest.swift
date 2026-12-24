@@ -161,23 +161,18 @@ public struct ArtifactManifest: Hashable, Sendable {
   }
 
   private func checkPathConflicts() throws(Rejection) {
-    let keys = files.map(\.path.collisionKey)
-    var pathsByKey: [[UInt8]: RelativePath] = [:]
-    for (key, file) in zip(keys, files) {
-      if let other = pathsByKey.updateValue(file.path, forKey: key) {
-        throw .conflictingPaths(other, file.path)
+    // Sorted with "/" before every other byte, a file comes directly before the files that would
+    // lie below it. Comparing neighbors is then enough. No path contains a zero byte.
+    let sorted =
+      files
+      .map { file in
+        (key: file.path.collisionKey.map { $0 == UInt8(ascii: "/") ? 0 : $0 }, path: file.path)
       }
-    }
-    var checkedDirectories: Set<[UInt8]> = []
-    for (key, file) in zip(keys, files) {
-      var directory = key[...]
-      while let slash = directory.lastIndex(of: UInt8(ascii: "/")) {
-        directory = directory[..<slash]
-        // The directories above a known one were checked together with it.
-        guard checkedDirectories.insert(Array(directory)).inserted else { break }
-        if let other = pathsByKey[Array(directory)] {
-          throw .conflictingPaths(other, file.path)
-        }
+      .sorted { $0.key.lexicographicallyPrecedes($1.key) }
+    for (first, second) in zip(sorted, sorted.dropFirst())
+    where second.key.starts(with: first.key) {
+      if second.key.count == first.key.count || second.key[first.key.count] == 0 {
+        throw .conflictingPaths(first.path, second.path)
       }
     }
   }

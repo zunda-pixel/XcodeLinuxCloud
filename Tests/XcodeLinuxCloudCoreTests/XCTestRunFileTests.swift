@@ -306,6 +306,25 @@ struct XCTestRunFileTests {
     expectRefusal(
       .unknownSetting(#"\u{202E}"# + String(repeating: "x", count: 99)),
       ["\u{202E}" + String(repeating: "x", count: 5_000): true])
+    expectRefusal(
+      .unknownSetting("a" + String(repeating: "\u{301}", count: 99)),
+      ["a" + String(repeating: "\u{301}", count: 5_000): true])
+  }
+
+  @Test("Printing a file does not reveal its variables or arguments")
+  func secrets() throws {
+    let target = Self.uiTest.merging(
+      [
+        "CommandLineArguments": ["secret"], "EnvironmentVariables": ["TOKEN": "secret"],
+      ] as [String: any Sendable]
+    ) { $1 }
+    let file = try read(version2([target]))
+    #expect(file.environment == ["TOKEN": "secret"])
+    var dumped = ""
+    dump(file, to: &dumped)
+    for text in ["\(file)", String(reflecting: file), String(reflecting: [file]), dumped] {
+      #expect(!text.contains("secret"))
+    }
   }
 
   @Test("Settings with an unexpected type are refused")

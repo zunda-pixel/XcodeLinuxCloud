@@ -24,7 +24,10 @@ struct XMLPropertyListReader {
 
   mutating func root() throws(PropertyListValue.ReadingError) -> PropertyListValue {
     if skip(Self.declaration) { skipWhitespace() }
-    for documentType in Self.documentTypes where skip(documentType) { skipWhitespace() }
+    for documentType in Self.documentTypes where skip(documentType) {
+      skipWhitespace()
+      break
+    }
     guard skip(Self.start) else { throw .malformed }
     skipWhitespace()
     guard let tag = try openingTag() else { throw .malformed }
