@@ -17,7 +17,7 @@ A test run can fail because a test failed, or because a cable came loose. A deve
 | `running` | The runner may change the device | `finished` |
 | `finished` | Terminal. Has exactly one outcome, which never changes | None |
 
-A runner changes the device only after the coordinator has recorded `running` and confirmed it. Installing an app counts as changing the device. If no answer arrives, the runner asks again, and the coordinator gives the same answer for the same attempt. If the coordinator refuses, for example because a cancellation is stored, the runner drops the job.
+A runner changes the device only after the coordinator has recorded `running` and confirmed it. Installing an app counts as changing the device. If no answer arrives, the runner asks again, and the coordinator gives the same answer for the same attempt, unless a cancellation has been stored since. If the coordinator refuses, the runner drops the job.
 
 ### Outcomes
 
@@ -62,13 +62,13 @@ A runner advertises facts as typed keys and values, such as the OS, architecture
 
 ### Leases and attempts
 
-- The runner leases a device to one job. It writes the lease and the bundle identifiers of the job to disk before it installs anything. It releases the lease only after it has confirmed that no process or app of the job is left on the device.
+- The runner leases a device to one job. It first checks that none of the job's apps is already installed, see [ADR-0005](0005-go-ios-adapter.md). Only then does it write their bundle identifiers to disk, and only after that does it install anything. A job refused by the check removes nothing and ends as `infrastructureError` with the reason. The runner deletes the record when it releases the lease, which it does only after it has confirmed that no process or app of the job is left on the device.
 - If it cannot confirm that, it marks the device unavailable and gives the reason. The device returns only after a health check passes.
 - Each assignment has an increasing attempt number. The coordinator accepts a report only for the current attempt, and only from the runner that holds it. No other runner may download the artifact of that attempt.
 
 ### Time limits
 
-Waiting in the queue, preparing, running, and cleaning up have separate limits. The owner sets the maximum, and a job can only ask for less. The coordinator enforces the limit for the queue, and the runner enforces the others. When a job is submitted and no connected runner matches it, the CLI says so at once.
+Waiting in the queue, preparing, running, and cleaning up have separate limits. The owner sets the maximum, and a job can only ask for less. The coordinator enforces the limit for the queue, and the runner enforces the others. If a runner exceeds them by a margin and no outcome is stored, the coordinator ends the job as `infrastructureError`. When a job is submitted and no connected runner matches it, the CLI says so at once.
 
 ### Cancellation
 
@@ -76,7 +76,7 @@ The coordinator stores a cancellation before it answers the user. A `queued` job
 
 ### Lost runners
 
-A runner that misses its heartbeats is lost. Unless an outcome is already stored, its job continues like this:
+A runner that misses its heartbeats is lost. If an outcome is already stored, the job finishes with it. Otherwise this table applies:
 
 | State of its job | No cancellation stored | Cancellation stored |
 | --- | --- | --- |
@@ -87,12 +87,12 @@ A runner that misses its heartbeats is lost. Unless an outcome is already stored
 - The limit on requeuing stops an artifact that crashes runners from taking down one after another.
 - A runner that cannot reach the coordinator continues the job it is running. It enforces the time limits itself, so the run always ends. When it reconnects, it first asks for the state of the job. If the job is `finished` or cancelled, or if the coordinator rejects its credential or the attempt, it stops at once and cleans up.
 - A job that is `finished` because its runner was lost may still be running on the device. The CLI says so.
-- The coordinator accepts one late report for a `finished` job. It marks the report as late, never replaces earlier data, and refuses it after the data of the job has expired. The report does not change the outcome.
+- The coordinator accepts one late report for a `finished` job, and treats an identical one sent again as the same report. It marks the report as late, never replaces earlier data, and refuses it after the data of the job has expired. The report does not change the outcome.
 
 ### Restarts
 
-- **Coordinator.** Jobs, attempts, and cancellations are on disk before the coordinator confirms them to anyone. After a restart, runners get a grace period to reconnect before they count as lost.
-- **Runner.** It starts with every device unavailable. It stops only processes that it started itself, removes only the apps in its stored lease, and makes the device available after a health check. It reports a new session, and the coordinator treats every job of the earlier session like the job of a lost runner. A crash right after a restart therefore counts toward the limit on requeuing.
+- **Coordinator.** Jobs, attempts, cancellations, and outcomes are on disk before the coordinator confirms them to anyone. After a restart, runners get a grace period to reconnect before they count as lost.
+- **Runner.** It starts with every device unavailable. It stops only processes that it started itself, and [issue #6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6) decides how it recognizes them, because a process ID can be reused. It removes only the apps in its stored lease, and makes the device available after a health check. It reports a new session, and the coordinator treats every job of the earlier session like the job of a lost runner. A crash right after a restart therefore counts toward the limit on requeuing.
 
 ## Alternatives
 

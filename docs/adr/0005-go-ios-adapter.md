@@ -87,7 +87,7 @@ Until issue #5 shows that go-ios reports them, tests written with Swift Testing 
 
 ### Before and after a run
 
-- List the installed apps first. If one has the same bundle identifier or bundle name as a bundle in the manifest, refuse the job and name the app. It may be the owner's own copy with real data. Never overwrite or remove an app that a job did not install.
+- List the installed apps first. Refuse the job and name the app if one has the bundle identifier of a bundle in the manifest, or a bundle name that equals the bundle name or file name of one. go-ios could otherwise test the wrong app. The installed app may also be the owner's own copy with real data. Never overwrite or remove an app that a job did not install.
 - Install the bundles listed in the manifest, then start the test.
 - After every run, stop the test runner and the app under test, uninstall every bundle that the job installed, and check both. This removes the data in their containers. Keychain items and changes outside the app may remain.
 - Accept that a process is gone only if the process list is not empty and contains a process that always runs. Otherwise the device becomes unavailable.
