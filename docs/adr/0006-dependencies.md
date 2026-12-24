@@ -15,7 +15,8 @@ The components need argument parsing, child processes, HTTP on both sides, and S
 | [Hummingbird](https://github.com/hummingbird-project/hummingbird) with HummingbirdTLS | 2.29.0 | Coordinator | HTTP server with streaming request bodies, built on SwiftNIO |
 | [AsyncHTTPClient](https://github.com/swift-server/async-http-client) | 1.37.1 | CLI, runner | Streaming uploads on macOS and Linux |
 | [swift-crypto](https://github.com/apple/swift-crypto) | 5.4.0 | Core | SHA-256 with one API on both platforms |
-| [swift-certificates](https://github.com/apple/swift-certificates) | Not tried | Coordinator | Creates the self-signed certificate of [ADR-0007](0007-authentication-and-isolation.md). Hummingbird already pulls it in |
+| [swift-certificates](https://github.com/apple/swift-certificates) | 1.23.1 | Coordinator | Creates the self-signed certificate of [ADR-0007](0007-authentication-and-isolation.md). Hummingbird already pulls it in |
+| [SwiftNIO](https://github.com/apple/swift-nio) and [SwiftNIO SSL](https://github.com/apple/swift-nio-ssl) | 2.106.1 and 2.39.1 | Coordinator, CLI, runner | Byte buffers and the TLS configuration of Hummingbird and AsyncHTTPClient. No network handlers of our own |
 
 The license file of each of these packages, and of every package they pull in, is the Apache License 2.0. Some bundle code under other licenses. SwiftNIO names MIT and BSD code in its notices, and SwiftNIO SSL contains BoringSSL. A binary release must include those notices, see [issue #15](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/15).
 
@@ -25,7 +26,7 @@ SwiftNIO comes with Hummingbird. We do not write our own network handlers on top
 
 - Add a package in the PR that first uses it, not before.
 - Commit `Package.resolved`. CI builds with `--force-resolved-versions`, so that it uses exactly those versions.
-- Wait seven days after a release before adopting it, except for a fix with a published security advisory. This gives others time to notice a bad release.
+- Wait seven days after a release before adopting it, except for a fix with a published security advisory. This gives others time to notice a bad release. SwiftPM resolves to the newest version, so check the dates of all packages in `Package.resolved`, also of those that others pull in, and choose an older version with `swift package resolve <package> --version <version>` where needed.
 - A package that this ADR does not list needs an update to the ADR. Check its license and what it pulls in.
 
 ### Verified

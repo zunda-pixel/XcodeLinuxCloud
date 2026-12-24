@@ -18,11 +18,13 @@ The MVP has one owner, one Mac or a few, and one Linux PC.
 ### Client to coordinator
 
 - **TLS 1.3 with a pinned certificate.** At installation, the coordinator creates a self-signed certificate for the fixed name `xlc-coordinator.internal`. A client trusts exactly this certificate and no certificate authority. It verifies the fixed name and connects to the configured address, so the address of the PC may change. Verification is never reduced or turned off.
-- **Certificate and key.** Only the user `xlc-coordinator` can read the key. The certificate names `serverAuth` as its use and is valid for 825 days, the most that [Apple's systems accept](https://support.apple.com/en-us/103769). The coordinator warns 60 days before it expires. After a suspected theft of the key, the owner replaces the certificate and revokes every token. A new certificate means pairing every client again. The command that replaces it also gives the runner a new token.
+- **Certificate and key.** Only the user `xlc-coordinator` can read the key. The certificate names `serverAuth` as its use, is no certificate authority, and is valid for 825 days, the most that [Apple's systems accept](https://support.apple.com/en-us/103769). The coordinator warns 60 days before it expires. After a suspected theft of the key, the owner replaces the certificate and revokes every token. A new certificate means pairing every client again. The command that replaces it also gives the runner a new token.
 - **One token for each client.** A token is 256 random bits, sent as a bearer token. The coordinator stores only its SHA-256 digest and compares in constant time. The token has no user-chosen part, so a slow password hash would add nothing.
 - **Roles.** A `client` token can upload artifacts and can submit, read, and cancel its own jobs. A `runner` token can take jobs and report on them. Neither can do the other's work.
 - **Revocation.** The coordinator refuses a revoked token at once. The command succeeds only when the token cannot come back after a restart or a crash.
 - **Storage.** The Mac keeps the token in the Keychain. On Linux it is in a file that only its user can read. A token never appears in an argument, a URL, or a log.
+- **Answers.** Every request without a valid token gets the same answer, also for an unknown path. An answer to an error closes the connection, so that nobody can keep sending. Unexpected errors go to the journal, and the caller learns only that something failed.
+- **Slow uploads.** The size of an upload decides how long it may take. This sets a deadline and a minimum speed at once.
 - **Limits.** The coordinator limits failed attempts, open connections, and unfinished handshakes, in total and for each address. The limit on failed attempts never blocks a correct token. A device that can use an allowed address can still fill the connections for a while.
 
 ### Pairing
