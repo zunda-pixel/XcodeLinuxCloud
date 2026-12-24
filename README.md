@@ -17,7 +17,7 @@ None of these steps has been implemented or verified. [Issue #5](https://github.
 Out of scope for the MVP:
 
 - Running Apple's Simulator on Linux.
-- Compiling Apple platform apps on Linux. [Issue #8](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/8) investigates xtool separately, and only after the license review in [Issue #7](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/7).
+- Compiling Apple platform apps on Linux. [Issue #8](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/8) investigates xtool separately. Apple's agreements prohibit using its SDKs on other computers, so read [Licensing](docs/licensing.md) first.
 
 ## Components
 
