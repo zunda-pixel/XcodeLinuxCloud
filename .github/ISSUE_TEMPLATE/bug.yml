@@ -1,0 +1,40 @@
+name: Bug report
+description: Report behavior that differs from what the documentation or tests promise
+labels: ["bug"]
+body:
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Report a vulnerability through SECURITY.md instead.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include relevant logs with credentials and device identifiers removed.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Commit, host OS, and Swift version. Add Xcode, go-ios, and iOS versions and the iPhone model if a device is involved.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched existing issues and PRs for duplicates.
+          required: true
+        - label: This issue contains no credentials, signing identities, device identifiers, or pairing records.
+          required: true

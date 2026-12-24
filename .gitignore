@@ -1,0 +1,31 @@
+# Build output
+.build/
+.swiftpm/
+DerivedData/
+*.xcresult
+*.xctestproducts
+*.ipa
+*.xcarchive
+xcuserdata/
+.DS_Store
+
+# Credentials, signing material, and device pairing records
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.pfx
+*.cer
+*.crt
+*.der
+*.csr
+*.certSigningRequest
+*.keychain
+*.keychain-db
+*.key
+*.pem
+*.mobileprovision
+*.provisionprofile
+selfIdentity.plist
+/lockdown/
