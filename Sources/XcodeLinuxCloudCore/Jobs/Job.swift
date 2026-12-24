@@ -50,7 +50,7 @@ public struct Job: Hashable, Sendable, Codable {
     case refused
   }
 
-  public enum CancellationDecision: Hashable, Sendable {
+  public enum CancellationDecision: String, Hashable, Sendable, Codable {
     /// The job ended at once.
     case cancelled
     /// The runner must stop the work first.
