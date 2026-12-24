@@ -34,7 +34,6 @@ GitHub can enforce only part of the rules in [Review and merge](../AGENTS.md#rev
 | No direct pushes to `main` | GitHub, if such a ruleset is active. Otherwise everybody follows the rule |
 | Independent review and security review | The person who merges. The pull request records the results |
 | Codex review of the latest commit | The person who merges, from the summary comment of Codex |
-| The owner's approval | The owner |
 
 This command shows whether a ruleset is active:
 
