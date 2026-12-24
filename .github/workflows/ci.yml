@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Keep every run on main, so that each merged commit has its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Use only machines that GitHub hosts. A pull request from anybody runs here, so a home PC or a
+# device must never be registered as a runner (docs/threat-model.md).
+jobs:
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: &swift
+      # Keep the version equal to .swift-version. The step "Check the Swift version" compares them.
+      image: swift:6.4.4-resolute@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift format lint --strict --recursive --parallel Package.swift Sources Tests
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: *swift
+    steps:
+      - *checkout
+      - name: Check the Swift version
+        run: swift --version 2>&1 | grep -F "Swift version $(cat .swift-version) "
+      - run: swift build --build-tests --force-resolved-versions
+      - run: swift test --skip-build --force-resolved-versions
+
+  macos:
+    name: macOS
+    # The smallest runner with Xcode 27. Larger ones cost money.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - name: Show the tool versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - run: swift build --build-tests --force-resolved-versions
+      - run: swift test --skip-build --force-resolved-versions
+
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - name: Install actionlint and zizmor
+        env:
+          ACTIONLINT: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          ZIZMOR: https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz
+          ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+        run: |
+          mkdir "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          curl --fail --silent --show-error --location --output actionlint.tar.gz "$ACTIONLINT"
+          curl --fail --silent --show-error --location --output zizmor.tar.gz "$ZIZMOR"
+          echo "$ACTIONLINT_SHA256  actionlint.tar.gz" | sha256sum --check --strict
+          echo "$ZIZMOR_SHA256  zizmor.tar.gz" | sha256sum --check --strict
+          tar --extract --gzip --file actionlint.tar.gz actionlint
+          tar --extract --gzip --file zizmor.tar.gz
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - run: actionlint -color
+      - name: zizmor
+        env:
+          # Lets zizmor compare each pinned commit with its version comment.
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --pedantic .
+      - name: Allow only runners that GitHub hosts
+        run: |
+          if grep --recursive --line-number --extended-regexp '^ *runs-on:' .github/workflows \
+            | grep --invert-match --extended-regexp 'runs-on: (ubuntu-latest|xcode-27)$'; then
+            echo "::error::Add a runner to this list only if GitHub hosts it."
+            exit 1
+          fi
+
+  required:
+    name: Required checks
+    # Lets the rules for main name one check, whatever jobs exist above.
+    if: always()
+    needs: [format, linux, macos, workflows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail unless every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
