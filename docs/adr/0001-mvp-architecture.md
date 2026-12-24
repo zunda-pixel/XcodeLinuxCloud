@@ -4,7 +4,7 @@ Status: Accepted, 2026-12-24
 
 ## Context
 
-A developer has a Mac with Xcode, a Linux PC, and an iPhone. Tests on the physical iPhone occupy the Mac today. The Linux PC could run them instead, but Xcode does not run on Linux, and [issue #7](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/7) has not settled whether Apple's SDK may be used there.
+A developer has a Mac with Xcode, a Linux PC, and an iPhone. Tests on the physical iPhone occupy the Mac today. The Linux PC could run them instead, but Xcode does not run on Linux, and Apple's agreements prohibit using its SDKs there, see [Licensing](../licensing.md).
 
 ## Decision
 
@@ -74,5 +74,5 @@ All components live in this package, one target each.
 
 - The Mac still builds. The MVP frees it from running tests, not from compiling them.
 - The MVP depends on go-ios supporting the iPhone's iOS version. [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) must confirm that before the backend is built.
-- It also depends on Apple's developer disk image, which must be mounted on the iPhone. Issue #7 must settle how that is allowed before issue #5 starts.
+- It also depends on Apple's developer disk image, which must be mounted on the iPhone. [Licensing](../licensing.md) records which sources the owner allows.
 - Two Linux services need setup and updates instead of one. [Issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) covers the coordinator, and [issue #19](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/19) the Xcode backend.

@@ -9,7 +9,7 @@ In these documents, the owner and the maintainer are the same person, @zunda-pix
 XcodeLinuxCloud offloads builds and tests for Apple platform apps to a self-hosted Linux PC and a physical iPhone. The MVP runs tests that a Mac built and signed. A Linux runner installs them on the iPhone through go-ios. See the [README](README.md) for the current state.
 
 - Building Apple platform apps on Linux with xtool is an experiment. The MVP must not depend on it.
-- Never bundle or redistribute an Apple SDK. Do not use one on Linux until issue #7 records both the license terms that permit it and the owner's authorization. Technical feasibility is not permission.
+- Never bundle or redistribute Apple software, such as an SDK or a developer disk image. The owner authorized using a developer disk image on their own Linux PC, and an Apple SDK there only for the xtool experiment. Apple's agreements prohibit the use of the SDK and probably reach the disk image. [Licensing](docs/licensing.md) records this decision and its limits. Do not describe such use as permitted by Apple, and ask the owner before going beyond it.
 
 ## Workflow
 

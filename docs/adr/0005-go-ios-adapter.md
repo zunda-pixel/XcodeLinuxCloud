@@ -100,7 +100,13 @@ Until issue #5 shows that go-ios reports them, tests written with Swift Testing 
 
 ### Developer disk image
 
-Do not use `image auto`. Mount an image only from a source that the owner approved in [issue #7](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/7), during setup and not during a job. The health check of a device covers it.
+The owner allows a copy from their own Xcode and a download from a third party, see [Licensing](../licensing.md). Prefer them in this order:
+
+1. Xcode on the Mac mounts the image, if issue #5 shows that it stays usable after the iPhone moves.
+2. go-ios mounts a copy from the owner's Xcode with `image mount`.
+3. The owner downloads an image from a third party, compares its SHA-256 digest with a copy from Xcode if possible, records it, and mounts the image with `image mount`. A recorded digest alone shows only that the file did not change later, not that it is genuine.
+
+The runner never calls `image auto`, because it checks no digest and hides a failed download. Mounting is part of setting up a device, not of a job. The health check of a device covers it.
 
 ## Alternatives
 
