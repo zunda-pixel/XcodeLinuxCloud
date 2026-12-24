@@ -27,7 +27,7 @@ These checks cover the Swift package only. A change to device support also needs
 
 ## Review and merge
 
-The maintainer arranges an independent review and a Codex review, and squash merges the PR when Codex has reviewed the latest commit, no finding is open, and required CI passes. There is no CI yet, so the maintainer approves each merge based on local checks. See [Review and merge](AGENTS.md#review-and-merge).
+The maintainer arranges an independent review and a Codex review, and squash merges the PR when Codex has reviewed the latest commit, no finding is open, and required CI passes. See [Review and merge](AGENTS.md#review-and-merge).
 
 Code from an outside PR does not run on the maintainer's PC or iPhone until the maintainer has reviewed that commit and approved running it. A new push needs a new approval.
 

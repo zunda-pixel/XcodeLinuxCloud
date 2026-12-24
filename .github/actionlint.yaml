@@ -1,0 +1,5 @@
+self-hosted-runner:
+  # GitHub hosts this runner, but actionlint 1.7.12 does not know its name. Remove this file when a
+  # release does: https://github.com/zunda-pixel/XcodeLinuxCloud/issues/25
+  labels:
+    - xcode-27
