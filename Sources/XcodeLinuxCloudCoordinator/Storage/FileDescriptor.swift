@@ -1,0 +1,137 @@
+import Foundation
+
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
+
+struct SystemError: Error, CustomStringConvertible {
+  let operation: String
+  let code: Int32
+
+  init(_ operation: String, code: Int32 = errno) {
+    self.operation = operation
+    self.code = code
+  }
+
+  var description: String { "\(operation) failed: \(String(cString: strerror(code)))" }
+}
+
+/// An open file or directory that is closed when the value ends.
+///
+/// `FileHandle` can neither create a file exclusively nor refuse to follow a link.
+struct FileDescriptor: ~Copyable {
+  fileprivate let number: Int32
+
+  deinit {
+    close(number)
+  }
+
+  /// Creates a file that only this user can read. Fails if anything has that name already.
+  static func create(_ path: String) throws -> FileDescriptor {
+    try open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)
+  }
+
+  /// Opens a regular file and nothing else. A pipe would block, and a link could lead anywhere.
+  static func openForReading(_ path: String) throws -> FileDescriptor {
+    let file = try open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    guard try file.status().st_mode & S_IFMT == S_IFREG else {
+      throw SystemError("Opening a regular file", code: EINVAL)
+    }
+    return file
+  }
+
+  static func exists(_ path: String) throws -> Bool {
+    var status = stat()
+    if lstat(path, &status) == 0 { return true }
+    guard errno == ENOENT else { throw SystemError("Looking for a file") }
+    return false
+  }
+
+  static func openDirectory(_ path: String) throws -> FileDescriptor {
+    try open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+  }
+
+  /// Opens or creates the file and locks it until the value ends. Returns `nil` if another process
+  /// holds the lock.
+  static func lock(_ path: String) throws -> FileDescriptor? {
+    let file = try open(path, O_RDWR | O_CREAT | O_NOFOLLOW)
+    if flock(file.number, LOCK_EX | LOCK_NB) == 0 { return file }
+    guard errno == EWOULDBLOCK else { throw SystemError("Locking a file") }
+    return nil
+  }
+
+  private static func open(_ path: String, _ flags: Int32) throws -> FileDescriptor {
+    #if canImport(Darwin)
+      let number = Darwin.open(path, flags | O_CLOEXEC, 0o600)
+    #else
+      let number = Glibc.open(path, flags | O_CLOEXEC, 0o600)
+    #endif
+    guard number >= 0 else { throw SystemError("Opening a file") }
+    return FileDescriptor(number: number)
+  }
+
+  borrowing func status() throws -> stat {
+    var status = stat()
+    guard fstat(number, &status) == 0 else { throw SystemError("Reading the status of a file") }
+    return status
+  }
+
+  borrowing func write(_ data: some DataProtocol) throws {
+    for region in data.regions {
+      try region.withUnsafeBytes { buffer in
+        var rest = buffer[...]
+        while !rest.isEmpty {
+          let part = UnsafeRawBufferPointer(rebasing: rest)
+          #if canImport(Darwin)
+            let count = Darwin.write(number, part.baseAddress, part.count)
+          #else
+            let count = Glibc.write(number, part.baseAddress, part.count)
+          #endif
+          if count < 0 {
+            if errno == EINTR { continue }
+            throw SystemError("Writing a file")
+          }
+          rest = rest.dropFirst(count)
+        }
+      }
+    }
+  }
+
+  /// Reads the next part of the file. Returns an empty value at the end.
+  borrowing func read(upTo size: Int) throws -> [UInt8] {
+    try [UInt8](unsafeUninitializedCapacity: size) { buffer, initializedCount in
+      while true {
+        #if canImport(Darwin)
+          let count = Darwin.read(number, buffer.baseAddress, size)
+        #else
+          let count = Glibc.read(number, buffer.baseAddress, size)
+        #endif
+        if count < 0, errno == EINTR { continue }
+        guard count >= 0 else { throw SystemError("Reading a file") }
+        initializedCount = count
+        return
+      }
+    }
+  }
+
+  borrowing func setModificationDate(_ date: Date) throws {
+    let seconds = date.timeIntervalSince1970.rounded(.down)
+    let nanoseconds = (date.timeIntervalSince1970 - seconds) * 1_000_000_000
+    let time = timespec(tv_sec: Int(seconds), tv_nsec: Int(nanoseconds))
+    guard futimens(number, [time, time]) == 0 else { throw SystemError("Dating a file") }
+  }
+
+  /// Writes everything to the disk. For a directory, that means the names in it.
+  borrowing func synchronize() throws {
+    guard fsync(number) == 0 else { throw SystemError("Flushing a file") }
+  }
+
+  /// Gives up the descriptor to a `FileHandle`, which closes it.
+  consuming func takeHandle() -> FileHandle {
+    let number = number
+    discard self
+    return FileHandle(fileDescriptor: number, closeOnDealloc: true)
+  }
+}

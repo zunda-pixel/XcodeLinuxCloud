@@ -1,0 +1,62 @@
+import Foundation
+import XcodeLinuxCloudCore
+
+/// A job together with what only the coordinator needs to know about it.
+///
+/// A new property must be optional, or need a new ``JobDirectory/formatVersion``.
+public struct StoredJob: Hashable, Sendable, Codable {
+  public internal(set) var job: Job
+  /// The client that submitted the job. No other client may learn that it exists.
+  public let client: ClientID
+  public let submittedAt: Date
+  /// When the current attempt was assigned, to find runners that exceed their time limits.
+  public internal(set) var assignedAt: Date?
+  /// When the runner was allowed to start.
+  public internal(set) var startedAt: Date?
+  public internal(set) var finishedAt: Date?
+
+  init(job: Job, client: ClientID, submittedAt: Date) {
+    self.job = job
+    self.client = client
+    self.submittedAt = submittedAt
+  }
+
+  var isFinished: Bool {
+    if case .finished = job.state { true } else { false }
+  }
+
+  var mayStillBeRunning: Bool {
+    if case .finished(let outcome) = job.state { outcome.mayStillBeRunning } else { false }
+  }
+
+  var artifact: ArtifactKey {
+    switch job.request.work {
+    case .iOSDeviceTests(let artifact, _): ArtifactKey(client: client, id: artifact)
+    }
+  }
+
+  /// Notes the time of a change that was just made.
+  mutating func recordChange(from old: Job.State, at date: Date) {
+    guard job.state != old else { return }
+    switch (old, job.state) {
+    case (.queued, .assigned): (assignedAt, startedAt) = (date, nil)
+    case (.queued, .running): (assignedAt, startedAt) = (date, date)
+    case (.assigned, .running): startedAt = date
+    case (_, .queued): (assignedAt, startedAt) = (nil, nil)
+    case (.finished, .finished): break
+    case (_, .finished): finishedAt = date
+    default: break
+    }
+  }
+}
+
+/// Names an artifact. The digest alone is not enough, because clients do not share artifacts.
+public struct ArtifactKey: Hashable, Sendable {
+  public let client: ClientID
+  public let id: ContentDigest
+
+  public init(client: ClientID, id: ContentDigest) {
+    self.client = client
+    self.id = id
+  }
+}
