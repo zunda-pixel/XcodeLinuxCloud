@@ -59,6 +59,7 @@ public struct CoordinatorServer: Sendable {
       server: try .tls(
         .http1(
           configuration: .init(
+            additionalChannelHandlers: [UnreadRequestHandler()],
             idleTimeout: TimeAmount(configuration.idleTime),
             httpDecoderConfiguration: .init(
               maxHeaderFieldSize: 8 * 1024, maxHeaderListSize: 16 * 1024,

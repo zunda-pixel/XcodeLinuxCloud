@@ -16,11 +16,11 @@ The components need argument parsing, child processes, HTTP on both sides, and S
 | [AsyncHTTPClient](https://github.com/swift-server/async-http-client) | 1.37.1 | CLI, runner | Streaming uploads on macOS and Linux |
 | [swift-crypto](https://github.com/apple/swift-crypto) | 5.4.0 | Core | SHA-256 with one API on both platforms |
 | [swift-certificates](https://github.com/apple/swift-certificates) | 1.23.1 | Coordinator | Creates the self-signed certificate of [ADR-0007](0007-authentication-and-isolation.md). Hummingbird already pulls it in |
-| [SwiftNIO](https://github.com/apple/swift-nio) and [SwiftNIO SSL](https://github.com/apple/swift-nio-ssl) | 2.106.1 and 2.39.1 | Coordinator, CLI, runner | Byte buffers and the TLS configuration of Hummingbird and AsyncHTTPClient. No network handlers of our own |
+| [SwiftNIO](https://github.com/apple/swift-nio), [SwiftNIO Extras](https://github.com/apple/swift-nio-extras), and [SwiftNIO SSL](https://github.com/apple/swift-nio-ssl) | 2.106.1, 1.35.5, and 2.39.1 | Coordinator, CLI, runner | Byte buffers, HTTP types, and the TLS configuration of Hummingbird and AsyncHTTPClient |
 
 The license file of each of these packages, and of every package they pull in, is the Apache License 2.0. Some bundle code under other licenses. SwiftNIO names MIT and BSD code in its notices, and SwiftNIO SSL contains BoringSSL. A binary release must include those notices, see [issue #15](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/15).
 
-SwiftNIO comes with Hummingbird. We do not write our own network handlers on top of it.
+SwiftNIO comes with Hummingbird. We do not write our own network handlers on top of it, except where Hummingbird leaves a gap that a stranger could use. The only one so far closes a connection whose request goes on after the answer.
 
 ### Rules
 

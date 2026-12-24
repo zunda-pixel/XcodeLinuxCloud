@@ -4,6 +4,7 @@ import HTTPTypes
 import Logging
 import NIOCore
 import NIOFoundationCompat
+import NIOPosix
 import NIOSSL
 import Testing
 import XcodeLinuxCloudCore
@@ -389,21 +390,35 @@ struct CoordinatorServerTests {
     }
   }
 
-  @Test("The server does not keep reading a body after it has refused the request")
-  func endlessBody() async throws {
+  @Test(
+    "The server closes a connection when it has answered, although the request goes on",
+    arguments: [false, true])
+  func endlessBody(isAuthorized: Bool) async throws {
     try await withServer { server async throws in
-      // The answer arrives, or the connection ends. What matters is that sending cannot go on.
+      // A complete HTTP client would stop by itself after the answer.
+      let context = try NIOSSLContext(configuration: server.tls())
+      let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+        .channelInitializer { channel in
+          channel.eventLoop.makeCompletedFuture {
+            try channel.pipeline.syncOperations.addHandler(
+              NIOSSLClientHandler(
+                context: context, serverHostname: CoordinatorIdentity.hostName))
+          }
+        }
+        .connect(host: "127.0.0.1", port: server.port).get()
+      let token = isAuthorized ? "Authorization: Bearer \(server.token.text)\r\n" : ""
+      try await channel.writeAndFlush(
+        ByteBuffer(
+          string: "GET /v1/jobs HTTP/1.1\r\nHost: a\r\n\(token)"
+            + "Transfer-Encoding: chunked\r\n\r\n"))
       let start = ContinuousClock.now
-      let sending = Task {
-        try await server.send(
-          "PUT", "v1/files/\(ContentDigest(of: Data()))",
-          body: .stream(EndlessBody(pause: .milliseconds(1)), length: .unknown),
-          authorization: [])
+      // The end of a TLS connection may wait up to 5 seconds for the other side.
+      while channel.isActive, ContinuousClock.now - start < .seconds(15) {
+        try? await channel.writeAndFlush(ByteBuffer(string: "1\r\nx\r\n"))
+        try await Task.sleep(for: .milliseconds(5))
       }
-      let result = await sending.result
-      if case .success(let answer) = result { #expect(answer.status == 401) }
-      #expect(ContinuousClock.now - start < .seconds(10))
-      #expect(try await server.send("GET", "v1/jobs").status == 200)
+      #expect(!channel.isActive)
+      try? await channel.close()
     }
   }
 

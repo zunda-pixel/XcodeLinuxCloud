@@ -23,7 +23,7 @@ The MVP has one owner, one Mac or a few, and one Linux PC.
 - **Roles.** A `client` token can upload artifacts and can submit, read, and cancel its own jobs. A `runner` token can take jobs and report on them. Neither can do the other's work.
 - **Revocation.** The coordinator refuses a revoked token at once. The command succeeds only when the token cannot come back after a restart or a crash.
 - **Storage.** The Mac keeps the token in the Keychain. On Linux it is in a file that only its user can read. A token never appears in an argument, a URL, or a log.
-- **Answers.** Every request without a valid token gets the same answer, also for an unknown path. An answer to an error closes the connection, so that nobody can keep sending. Unexpected errors go to the journal, and the caller learns only that something failed.
+- **Answers.** Every request without a valid token gets the same answer, also for an unknown path. If an answer is complete before its request is, the coordinator closes the connection, so that nobody can keep sending. Unexpected errors go to the journal, and the caller learns only that something failed.
 - **Slow uploads.** The size of an upload decides how long it may take. This sets a deadline and a minimum speed at once.
 - **Limits.** The coordinator limits failed attempts, open connections, and unfinished handshakes, in total and for each address. The limit on failed attempts never blocks a correct token. A device that can use an allowed address can still fill the connections for a while.
 

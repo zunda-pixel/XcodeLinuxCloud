@@ -74,8 +74,6 @@ extension APIError {
 
   var response: Response {
     var response = Response.json(self, status: status)
-    // Otherwise the server would read the rest of the request, however long it is.
-    response.headers[.connection] = "close"
     if code == .unauthorized { response.headers[.wwwAuthenticate] = "Bearer" }
     return response
   }
@@ -91,7 +89,7 @@ extension Response {
         status: status, headers: [.contentType: "application/json", .cacheControl: "no-store"],
         body: .init(byteBuffer: ByteBuffer(bytes: data)))
     } catch {
-      return Response(status: .internalServerError, headers: [.connection: "close"])
+      return Response(status: .internalServerError)
     }
   }
 }

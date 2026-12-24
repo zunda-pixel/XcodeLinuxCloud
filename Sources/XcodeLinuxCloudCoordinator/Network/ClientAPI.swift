@@ -39,9 +39,7 @@ struct ClientAPI: Sendable {
     }
     switch result {
     case .stored: return Response(status: .created)
-    case .alreadyStored:
-      // The client may still be sending the content. Nobody needs it.
-      return Response(status: .ok, headers: [.connection: "close"])
+    case .alreadyStored: return Response(status: .ok)
     case nil: throw APIError(.tooSlow)
     }
   }
