@@ -31,7 +31,7 @@ SwiftNIO comes with Hummingbird. We do not write our own network handlers on top
 
 On 2026-12-24, a throwaway program used these versions with Swift 6.4.4 on Ubuntu 26.04.1 (x86_64). It has not been tried on macOS.
 
-- A streamed upload of 256 MiB to a local Hummingbird server passed its SHA-256 check. The server rejected the same upload under a wrong digest. The connection had no TLS.
+- A streamed upload of 256 MiB to a local Hummingbird server passed its SHA-256 check. The server rejected the same upload under a wrong digest. The connection had no TLS. [ADR-0007](0007-authentication-and-isolation.md) lists a later test with TLS.
 - Cancelling a child process left its own child running, unless the signal went to the whole process group (`toProcessGroup`).
 - After a cancellation, `run` with discarded output returned a normal result with the signal as its status, and threw no error.
 

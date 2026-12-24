@@ -6,7 +6,7 @@ Status: Accepted, 2026-12-24
 
 The system runs programs on a home PC and on an iPhone, inside a home network. This ADR sets the boundaries that every component must respect. The [threat model](../threat-model.md) lists the attackers and controls, and [ADR-0007](0007-authentication-and-isolation.md) chooses the mechanisms, such as how callers authenticate and how the services are isolated.
 
-On Linux, `usbmuxd` manages the USB connection to the iPhone and stores its pairing record. The source of [usbmuxd 1.1.1](https://github.com/libimobiledevice/usbmuxd/blob/1.1.1/src/main.c#L113), the version that Ubuntu 26.04 packages, makes its socket writable for every local user. It returns the pairing record to any caller. A process that can reach the socket can therefore reach the iPhone, whoever owns the process. Nobody has tested this with a device yet.
+On Linux, `usbmuxd` manages the USB connection to the iPhone and stores its pairing record. The source of [usbmuxd 1.1.1](https://github.com/libimobiledevice/usbmuxd/blob/1.1.1/src/main.c#L113), the version that Ubuntu 26.04 packages, makes its socket writable for every local user. It returns the pairing record to any caller, and stores the record where every local user can read it. A process that can reach the socket can therefore reach the iPhone, whoever owns the process. Nobody has tested this with a device yet.
 
 ## Decision
 
