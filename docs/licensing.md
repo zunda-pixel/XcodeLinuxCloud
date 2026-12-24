@@ -47,19 +47,22 @@ Points against keeping a bundle on Linux:
 Points for it:
 
 - Xcode itself puts these files into the bundle, and section 2.2.B expects such bundles to be installed on test devices.
-- Linux would not execute the files. Whether storing and sending them counts as use is unclear.
+- Linux would not execute the files. This is an inference. Whether storing and sending them counts as use is unclear.
 
 No text says which computer must install an app on a test device. The iOS license allows third-party software to use Apple's private interfaces only as far as Apple authorized it (2(a)). It also gives no right to use those interfaces for developing third-party software. go-ios talks to such interfaces. Whether the clause covers this use is unclear.
 
 ### Apps of other people
 
-The Xcode agreement lets you install your own apps, for use by you and the developers you authorized (2.2.B). The DPLA's grants for test devices also cover your own apps (2.1). It prohibits signing a third party's app with your certificate (5.1(d)). A narrow exception lets a service provider sign a developer's app with its own development certificate, test it internally for that developer, and delete it soon afterwards (5.1(f)).
+The Xcode agreement lets you install your own apps, for use by you and the developers you authorized (2.2.B). The DPLA's grants for test devices also cover your own apps (2.1). It prohibits signing a third party's app with your certificate (5.1(d)). A narrow exception lets a service provider sign a developer's app with its own development certificate, test it internally for that developer, and delete it within a reasonable time (5.1(f)).
 
-So it matters who signs. Testing an app that its author signed may fall outside these grants, but no clause names the case. Signing it yourself is prohibited.
+So it matters who signs:
+
+- **Your own certificate.** This is prohibited unless the exception applies.
+- **The author's certificate.** The author's agreement limits who may test the app. Under the Xcode agreement, only the author's authorized developers may use it, and no third parties (2.2.B, 2.4). The DPLA limits testing to authorized test units and registered devices (2.1). Whether your iPhone qualifies depends on your relationship with the author.
 
 ### Developer disk image
 
-XCTest needs the DDI on the iPhone. No text that we read mentions it. It comes with Xcode, so the rules for Apple Software probably apply. This is an inference. If they do, the Xcode agreement prohibits installing or using the DDI on Linux (2.7), copying it for that purpose (2.5), and any download from another source.
+XCTest needs the DDI on the iPhone. No text that we read mentions it. It comes with Xcode, so the rules for Apple Software probably apply. This is an inference. If they do, the Xcode agreement prohibits installing or using the DDI on Linux (2.7) and copying it for that purpose (2.5). Its opening notice also authorizes no download or use other than for running on an Apple-branded product with macOS.
 
 For iOS 17 and later, the computer that mounts the DDI requests a ticket for that iPhone from Apple's server. With go-ios on Linux, the Linux PC would do that. The agreements allow access to Apple's services only through means that Apple provides and only for use on Apple-branded products (Xcode 2.9, DPLA 2.8), and not from another computer (Xcode 2.7). Whether this server counts as such a service is unclear.
 
@@ -99,7 +102,13 @@ We start these tools as separate programs that the owner installs, and we distri
 
 ## Decisions of the owner
 
-The owner, @zunda-pixel, answered these questions on 2026-12-24. The questions said that the agreements may prohibit the first two uses and expressly prohibit the third. They did not mention every clause on this page. The answers apply to the owner's own machines. They do not change what the texts say, and they are no permission from Apple. Anyone else who runs this software must decide for themselves.
+The owner, @zunda-pixel, answered these questions on 2026-12-24. The questions did not mention every clause on this page:
+
+- On signed bundles, the question said that the rules on servers and on provisioning profiles may prohibit the use.
+- On the DDI, it said that copying it from Xcode to Linux may fall under the ban on other computers, and that no permission from Apple for third-party copies could be confirmed.
+- On the SDK, it said that both agreements expressly prohibit the use.
+
+The answers apply to the owner's own machines. They do not change what the texts say, and they are no permission from Apple. Anyone else who runs this software must decide for themselves.
 
 1. **Signed test bundles may be stored on the Linux PC and installed from there.** The owner included apps that other people wrote. The question did not mention that the DPLA prohibits signing such an app with the owner's certificate, so this decision does not cover that. The security rules still apply: only authenticated clients can submit a job, public pull requests never become jobs, and running jobs for other people stays out of scope.
 2. **A DDI may be used on Linux.** It may be a copy from the owner's Xcode or a download from a third party.
