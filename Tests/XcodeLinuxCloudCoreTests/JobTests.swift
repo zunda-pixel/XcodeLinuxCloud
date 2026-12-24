@@ -52,6 +52,7 @@ struct JobTests {
     "A run ends with the reported outcome and reason after cleanup", arguments: deviceTestOutcomes)
   func completeRun(outcome: JobOutcome) throws {
     var job = try running()
+    if outcome == .cancelled { try job.requestCancellation() }
     let conclusion = JobConclusion(outcome, reason: "Because")
     try job.reportConclusion(conclusion, attempt: 1, runner: runner)
     #expect(throws: TestError.self) { try ending(job) }
@@ -67,6 +68,14 @@ struct JobTests {
     var job = try running()
     #expect(throws: Job.TransitionError.notAllowed) {
       try job.reportConclusion(JobConclusion(.buildFailed), attempt: 1, runner: runner)
+    }
+  }
+
+  @Test("A runner cannot cancel a job by itself")
+  func cancelledByRunner() throws {
+    var job = try running()
+    #expect(throws: Job.TransitionError.notAllowed) {
+      try job.reportConclusion(JobConclusion(.cancelled), attempt: 1, runner: runner)
     }
   }
 
@@ -125,6 +134,7 @@ struct JobTests {
   @Test("Results of a job that never started are rejected", arguments: deviceTestOutcomes)
   func outcomeBeforeStart(outcome: JobOutcome) throws {
     var job = try assigned()
+    if outcome == .cancelled { try job.requestCancellation() }
     if [.passed, .testsFailed].contains(outcome) {
       #expect(throws: Job.TransitionError.notAllowed) {
         try job.reportConclusion(JobConclusion(outcome), attempt: 1, runner: runner)

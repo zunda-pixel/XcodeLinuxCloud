@@ -125,6 +125,8 @@ public struct Job: Hashable, Sendable, Codable {
     }
     if case .assigned = state, conclusion.outcome.requiresStart { throw .notAllowed }
     guard request.work.canEnd(as: conclusion.outcome) else { throw .notAllowed }
+    // Only the user cancels a job, and the coordinator stores that before the runner learns of it.
+    if conclusion.outcome == .cancelled, !attempt.isCancellationRequested { throw .notAllowed }
     attempt.conclusion = conclusion
     replaceAttempt(with: attempt)
   }

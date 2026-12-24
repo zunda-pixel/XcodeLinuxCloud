@@ -87,7 +87,7 @@ A runner that misses its heartbeats is lost. If an outcome is already stored, th
 - The limit on requeuing stops an artifact that crashes runners from taking down one after another.
 - A runner that cannot reach the coordinator continues the job it is running. It enforces the time limits itself, so the run always ends. When it reconnects, it first asks for the state of the job. If the job is `finished` or cancelled, or if the coordinator rejects its credential or the attempt, it stops at once and cleans up.
 - A job that is `finished` because its runner was lost may still be running on the device. The CLI says so.
-- The coordinator accepts one late report for a `finished` job, and treats an identical one sent again as the same report. It marks the report as late, never replaces earlier data, and refuses it after the data of the job has expired. The report does not change the outcome.
+- The runner sends a late report only after it has cleaned up. The coordinator accepts one for a `finished` job, and treats an identical one sent again as the same report. It marks the report as late, never replaces earlier data, and refuses it after the data of the job has expired. The report does not change the outcome.
 
 ### Restarts
 

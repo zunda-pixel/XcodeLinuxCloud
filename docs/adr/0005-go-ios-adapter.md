@@ -77,9 +77,9 @@ go-ios ignores most settings, and Xcode writes many of them into every file. The
 
 | Group | Examples | Action |
 | --- | --- | --- |
-| Used | Test selection, arguments, and the environment of the runner of a UI test | Accept, unless go-ios needs the variable itself or the value contains one of Xcode's placeholders |
+| Used | Test selection, arguments, and the environment of the runner of a UI test | Accept, unless go-ios needs the variable itself, or an argument or variable contains one of Xcode's placeholders |
 | Known to be harmless if ignored | Attachment lifetime, Xcode's own environment variables such as `OS_ACTIVITY_DT_MODE` | Accept |
-| Changes what the test does | Environment variables that the user set for unit tests, arguments or environment variables for the app under a UI test, a module name that differs from the file name of the test bundle, another language or region | Refuse, and name the setting |
+| Changes what the test does | Environment variables that the user set for unit tests, arguments or environment variables for the app under a UI test, a module name of a UI test that differs from the file name of its bundle, another language or region | Refuse, and name the setting |
 
 A setting in none of the groups is refused, so a new Xcode version cannot change a run silently. Issue #5 confirms the groups with real Xcode output.
 
@@ -128,7 +128,7 @@ Issue #5 must answer these questions, because the source does not settle them:
 2. Do tests written with Swift Testing appear in the results, and how can the Xcode backend detect them?
 3. What do the output and the device look like after go-ios is stopped, and after the cable is pulled?
 4. Does `--userspace` work for a whole run, without root?
-5. Does a UI test find its app if the app's display name differs from the file name?
+5. Does a UI test run if its module name differs from the file name of its bundle? Does it find its app if the app's display name differs from the file name?
 6. Does a healthy run log any record at level ERROR? If so, the rule for a complete run is too strict.
 7. How can results be matched to test targets?
 8. Must the developer disk image be mounted again after the iPhone restarts? Does an image that the Mac mounted stay usable after the iPhone moves to the Linux PC?

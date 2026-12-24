@@ -46,8 +46,9 @@ public struct XCTestRunFile: Hashable, Sendable {
     }
 
     let bundleName = try Self.testBundleName(target["TestBundlePath"])
-    // go-ios derives the module from the file name instead of reading it.
-    if let module = target["ProductModuleName"]?.string, module != bundleName {
+    // For a UI test, go-ios derives the module from the file name instead of reading it. The names
+    // differ if the target has a hyphen or a space, and nobody has checked what happens then.
+    if isUITest, let module = target["ProductModuleName"]?.string, module != bundleName {
       throw .unsupportedSetting("ProductModuleName")
     }
 
@@ -118,6 +119,10 @@ public struct XCTestRunFile: Hashable, Sendable {
       guard let items = value.array, items.allSatisfy({ $0.string != nil }) else {
         throw .invalidValue(name)
       }
+      if name == "CommandLineArguments", items.compactMap(\.string).contains(where: hasPlaceholder)
+      {
+        throw .unsupportedSetting(name)
+      }
     case "IsUITestBundle":
       guard case .boolean = value else { throw .invalidValue(name) }
 
@@ -160,8 +165,12 @@ public struct XCTestRunFile: Hashable, Sendable {
   private static func canPassOn(_ name: String, _ value: String) -> Bool {
     // go-ios lets these replace its own values, without which the runner cannot start.
     guard !["DYLD_", "XCTest", "XCInject"].contains(where: name.hasPrefix) else { return false }
-    // Xcode would replace a placeholder such as __TESTROOT__. go-ios passes it on as it is.
-    return !["__TESTROOT__", "__TESTHOST__", "__TESTBUNDLE__", "__PLATFORMS__", "__DERIVEDDATA__"]
+    return !hasPlaceholder(value)
+  }
+
+  /// Whether the value refers to a directory on the Mac. go-ios passes it on without replacing it.
+  private static func hasPlaceholder(_ value: String) -> Bool {
+    ["__TESTROOT__", "__TESTHOST__", "__TESTBUNDLE__", "__PLATFORMS__", "__DERIVEDDATA__"]
       .contains(where: value.contains)
   }
 

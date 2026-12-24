@@ -148,7 +148,17 @@ struct XCTestRunFileTests {
       .unsupportedSetting("UITargetAppEnvironmentVariables.SERVER"),
       ["UITargetAppEnvironmentVariables": ["SERVER": "test"]], base: Self.uiTest)
     expectRefusal(
-      .unsupportedSetting("ProductModuleName"), ["ProductModuleName": "OtherTests"])
+      .unsupportedSetting("CommandLineArguments"),
+      ["CommandLineArguments": ["-data", "__TESTROOT__/data"]])
+  }
+
+  @Test("A module name that differs from the bundle name is refused only for a UI test")
+  func moduleName() throws {
+    let names = [
+      "ProductModuleName": "App_Tests", "TestBundlePath": "__TESTHOST__/PlugIns/App-Tests.xctest",
+    ]
+    #expect(throws: Never.self) { try read(version2([Self.unitTest.merging(names) { $1 }])) }
+    expectRefusal(.unsupportedSetting("ProductModuleName"), names, base: Self.uiTest)
   }
 
   @Test(
