@@ -71,6 +71,8 @@ public actor PairingDesk {
     var failure: PairingError?
   }
 
+  private static let noDigest = Secret().digest
+
   typealias Issue = @Sendable (MachineName) async throws -> (Credential, Secret)
 
   private let credentials: CredentialStore
@@ -160,6 +162,18 @@ public actor PairingDesk {
     end(offer.id, .closed)
   }
 
+  /// Ends whatever pairing is open, because the coordinator ends.
+  func closeAll() {
+    if let session { end(session.id, .closed) }
+  }
+
+  /// Ends the open pairing and revokes every token, for example after somebody may have copied the
+  /// key of the coordinator.
+  public func revokeAll() async throws {
+    closeAll()
+    try await credentials.revokeAll()
+  }
+
   private func check(_ offer: Offer) throws(PairingError) {
     endIfExpired()
     guard session?.id == offer.id else {
@@ -177,7 +191,9 @@ public actor PairingDesk {
     _ secret: Secret, nonce: PairingNonce, name: MachineName, address: String
   ) throws(PairingError) -> Claim {
     endIfExpired()
-    guard let current = session, secret.matches(current.secretDigest) else {
+    // Compares in any case, so that the time does not tell whether a pairing is open.
+    let isRight = secret.matches(session?.secretDigest ?? Self.noDigest)
+    guard let current = session, isRight else {
       let wasUsed = spentDigest.map(secret.matches) ?? false
       throw wasUsed ? .alreadyUsed : .refused
     }

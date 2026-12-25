@@ -16,7 +16,7 @@ struct CoordinatorRequestContext: RequestContext {
   /// From the connection, never from a header, which the other side could choose.
   var address: String { channel.remoteAddress?.ipAddress ?? "unknown" }
 
-  var addressGroup: AddressGroup { AddressGroup(channel.remoteAddress) }
+  var remoteAddress: RemoteAddress { RemoteAddress(channel.remoteAddress) }
 }
 
 /// A request from a paired client. A route with this context cannot forget to check the role.

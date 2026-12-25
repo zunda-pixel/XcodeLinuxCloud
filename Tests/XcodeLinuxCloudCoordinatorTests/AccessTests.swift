@@ -409,6 +409,20 @@ struct PairingDeskTests {
     #expect(await credentials.credentials().isEmpty)
   }
 
+  @Test("Revoking all tokens also ends the open pairing")
+  func revokeAll() async throws {
+    let offer = try await desk.open()
+    let client = try await connect(offer)
+    _ = try await desk.request(for: offer)
+    _ = try await credentials.issue(.client(ClientID()), name: fixture.name)
+    try await desk.revokeAll()
+    await #expect(throws: PairingError.closed) {
+      try await desk.accept(offer, code: client.code)
+    }
+    await #expect(throws: PairingError.closed) { try await client.grant.value }
+    #expect(await credentials.credentials().isEmpty)
+  }
+
   @Test("Whenever a client leaves, both sides agree about the outcome")
   func leavingLate() async throws {
     for _ in 0..<200 {

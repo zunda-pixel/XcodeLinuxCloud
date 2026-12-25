@@ -3,6 +3,7 @@ import HummingbirdCore
 import HummingbirdTLS
 import Logging
 import NIOCore
+import NIOHTTP1
 import NIOSSL
 import XcodeLinuxCloudCore
 
@@ -20,14 +21,16 @@ public struct CoordinatorServer: Sendable {
     /// while the other side does not read its answers. The time for a body that arrives slowly is
     /// ``uploadTime``.
     public var idleTime: Duration
+    /// After this time, the token of a newly paired client is revoked if the client has not used it.
+    public var timeToUseToken: Duration
 
-    /// How many connections may be open. IPv6 addresses count as one if their first 64 bits are
-    /// equal.
+    /// How many connections may be open.
     public struct Connections: Hashable, Sendable {
       /// The next ones wait until another one ends.
       public var total: Int
       public var perAddress: Int
-      /// Connections on which no valid token has arrived yet. More are closed at once.
+      /// Connections on which no valid token has arrived yet. More are closed at once. An address
+      /// that has sent a valid token since the start does not need one of these places.
       public var strangers: Int
       public var strangersPerAddress: Int
 
@@ -61,7 +64,7 @@ public struct CoordinatorServer: Sendable {
       address: ListenAddress, port: Int, limits: StoreLimits,
       uploadTime: UploadTime = UploadTime(base: .seconds(30), bytesPerSecond: 1_000_000),
       connections: Connections = Connections(), failures: Failures = Failures(),
-      idleTime: Duration = .seconds(30)
+      idleTime: Duration = .seconds(30), timeToUseToken: Duration = .seconds(60)
     ) {
       self.address = address
       self.port = port
@@ -70,6 +73,7 @@ public struct CoordinatorServer: Sendable {
       self.connections = connections
       self.failures = failures
       self.idleTime = idleTime
+      self.timeToUseToken = timeToUseToken
     }
   }
 
@@ -96,6 +100,9 @@ public struct CoordinatorServer: Sendable {
   ///
   /// - Parameter onRunning: Called with the port as soon as clients can connect.
   public func run(onRunning: @escaping @Sendable (Int) async -> Void = { _ in }) async throws {
+    // Workaround: creating this type for the first time on several threads at once can crash the Swift
+    // runtime. https://github.com/zunda-pixel/XcodeLinuxCloud/issues/33
+    _ = ByteToMessageHandler(HTTPRequestDecoder())
     let connections = ConnectionLimits(configuration.connections)
     await credentials.onRevocation { connections.close(credential: $0) }
     let tls = try tlsConfiguration()
@@ -129,7 +136,9 @@ public struct CoordinatorServer: Sendable {
     // The first one sees the errors of the others.
     router.add(middleware: ErrorAnswers())
     // A middleware applies only to the routes that come after it. So this one needs no token.
-    let pairing = PairingAPI(desk: pairing, credentials: credentials, failures: failures)
+    let pairing = PairingAPI(
+      desk: pairing, credentials: credentials, failures: failures,
+      timeToUse: configuration.timeToUseToken)
     router.post("v1/pairing", use: pairing.pair)
     router.add(
       middleware: Authentication(

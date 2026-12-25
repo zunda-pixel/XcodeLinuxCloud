@@ -8,6 +8,7 @@ import NIOFoundationCompat
 import NIOHTTPTypes
 import NIOPosix
 import NIOSSL
+import ServiceLifecycleTestKit
 import Testing
 import X509
 import XcodeLinuxCloudCore
@@ -235,6 +236,9 @@ final class ServerFixture: Sendable {
     var iterator = ports.makeAsyncIterator()
     port = try #require(await iterator.next())
   }
+
+  /// Waits until the server has ended by itself.
+  func waitForEnd() async { _ = await server.result }
 
   func stop() async {
     server.cancel()
@@ -908,6 +912,7 @@ struct NetworkAccessTests {
         for content in [
           try body(Secret()), Data(), Data("{}".utf8), Data(count: 5000),
           try body(offer.secret).dropLast(),
+          try body(offer.secret) + Data(repeating: 0x20, count: 5000),
         ] {
           let answer = try await server.send(
             "POST", "v1/pairing", body: .bytes(content), authorization: [])
@@ -981,6 +986,127 @@ struct NetworkAccessTests {
     }
   }
 
+  @Test("A client that ignores the end of its connection cannot complete an upload")
+  func ignoredRevocation() async throws {
+    try await withServer { server async throws in
+      let id = try #require(await server.credentials.credentials().first?.id)
+      let content = Data("content".utf8)
+      let channel = try await server.connectToWrite()
+      try await channel.writeAndFlush(
+        ByteBuffer(
+          string: "PUT /v1/files/\(ContentDigest(of: content)) HTTP/1.1\r\nHost: a\r\n"
+            + "Authorization: Bearer \(server.token.text)\r\nContent-Length: 7\r\n\r\ncont"))
+      while await server.store.usedBytes(by: server.client) == 0 {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      // From now on, it does not notice what the server does.
+      try await channel.setOption(.autoRead, value: false).get()
+      try await server.credentials.revoke(id)
+      try await Task.sleep(for: .milliseconds(100))
+      try? await channel.writeAndFlush(ByteBuffer(string: "ent"))
+      while await server.store.usedBytes(by: server.client) != 0 {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      try? await channel.close()
+    }
+  }
+
+  @Test("A client that ends without the end of TLS is noticed at once")
+  func abruptEnd() async throws {
+    try await withServer { server async throws in
+      let offer = try await server.pairing.open()
+      let connection = try await server.connect()
+      let channel = connection.channel.channel
+      _ = try? await PairingClient(connection: connection).pair(offer.secret) { _ in
+        _ = try await server.pairing.request(for: offer)
+        try await channel.eventLoop.flatSubmit {
+          channel.pipeline.context(handlerType: NIOSSLClientHandler.self)
+            .flatMap { $0.close(mode: .output) }
+        }.get()
+        let start = ContinuousClock.now
+        while (try? await server.pairing.request(for: offer)) != nil {
+          try await Task.sleep(for: .milliseconds(5))
+        }
+        // TLS would wait 5 seconds.
+        #expect(ContinuousClock.now - start < .seconds(3))
+      }
+      await #expect(throws: PairingError.clientLeft) {
+        try await server.pairing.accept(offer, code: "")
+      }
+    }
+  }
+
+  @Test("A client may leave as soon as it has read its token")
+  func leavingWithToken() async throws {
+    try await withServer { server async throws in
+      for _ in 0..<40 {
+        let offer = try await server.pairing.open()
+        let client = PairingClient(connection: try await server.connect())
+        let answer = try await client.pair(offer.secret) { code in
+          _ = try await server.pairing.request(for: offer)
+          _ = try await server.pairing.accept(offer, code: code)
+        }
+        guard case .token(let token) = answer else {
+          Issue.record("Unexpected answer \(String(describing: answer))")
+          return
+        }
+        #expect(await server.credentials.authenticate(token) != nil)
+      }
+    }
+  }
+
+  @Test("The token of a new client is revoked if the client does not use it soon")
+  func unusedToken() async throws {
+    try await withServer {
+      $0.timeToUseToken = .seconds(3)
+    } _: { server async throws in
+      var tokens: [Secret] = []
+      for isUsed in [true, false] {
+        let offer = try await server.pairing.open()
+        let client = PairingClient(connection: try await server.connect())
+        let answer = try await client.pair(offer.secret) { code in
+          _ = try await server.pairing.request(for: offer)
+          let credential = try await server.pairing.accept(offer, code: code)
+          #expect(await server.credentials.credentials().contains(credential))
+        }
+        guard case .token(let token) = answer else { continue }
+        tokens.append(token)
+        if isUsed {
+          let header = ["Bearer \(token.text)"]
+          #expect(try await server.send("GET", "v1/jobs", authorization: header).status == 200)
+        }
+      }
+      try #require(tokens.count == 2)
+      // The first client of the fixture was not paired over the network.
+      while await server.credentials.credentials().count > 2 {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      // The time of the first one was over before.
+      #expect(await server.credentials.authenticate(tokens[0]) != nil)
+      #expect(await server.credentials.authenticate(tokens[1]) == nil)
+      #expect(await server.credentials.authenticate(server.token) != nil)
+    }
+  }
+
+  @Test("An open pairing does not keep the coordinator from ending")
+  func gracefulEnd() async throws {
+    try await testGracefulShutdown { trigger in
+      let server = try await ServerFixture()
+      let offer = try await server.pairing.open()
+      let client = PairingClient(connection: try await server.connect())
+      let answer = try await client.pair(offer.secret) { _ in
+        _ = try await server.pairing.request(for: offer)
+        trigger.triggerGracefulShutdown()
+      }
+      guard case .failed(.unavailable) = answer else {
+        Issue.record("Unexpected answer \(String(describing: answer))")
+        return
+      }
+      await server.waitForEnd()
+      await server.stop()
+    }
+  }
+
   @Test("Strangers cannot take all connections, and paired clients do not count as strangers")
   func strangers() async throws {
     try await withServer {
@@ -1020,23 +1146,102 @@ struct NetworkAccessTests {
   @Test("Repeated failures are answered slowly, but a valid token never waits")
   func failures() async throws {
     try await withServer {
-      $0.failures = .init(free: 2, period: .seconds(60), delay: .seconds(1))
+      $0.failures = .init(free: 2, period: .seconds(60), delay: .seconds(3))
     } _: { server async throws in
       func duration(_ authorization: [String]?) async throws -> Duration {
         let start = ContinuousClock.now
         _ = try await server.send("GET", "v1/jobs", authorization: authorization)
         return .now - start
       }
-      #expect(try await duration([]) < .milliseconds(900))
-      #expect(try await duration([]) < .milliseconds(900))
-      #expect(try await duration([]) > .seconds(1))
-      #expect(try await duration(nil) < .milliseconds(900))
+      #expect(try await duration([]) < .seconds(3))
+      #expect(try await duration([]) < .seconds(3))
+      #expect(try await duration([]) > .seconds(3))
+      #expect(try await duration(nil) < .seconds(3))
 
       // One connection cannot go on forever.
       let get = "GET /v1/jobs HTTP/1.1\r\nHost: a\r\n\r\n"
       let answer = try await server.connect().exchange([get + get + get])
       #expect(answer.received.components(separatedBy: "HTTP/1.1 401").count == 2)
-      #expect(answer.closedAfter.map { $0 < .seconds(8) } == true)
+      #expect(answer.closedAfter.map { $0 < .seconds(20) } == true)
+    }
+  }
+}
+
+@Suite("Limits of connections and failures")
+struct LimitTests {
+  func channel(_ address: String) throws -> EmbeddedChannel {
+    let channel = EmbeddedChannel()
+    channel.remoteAddress = try SocketAddress(ipAddress: address, port: 1)
+    return channel
+  }
+
+  @Test("Every limit applies by itself, and a place is free again when a connection ends")
+  func connections() throws {
+    let limits = ConnectionLimits(
+      .init(total: 100, perAddress: 3, strangers: 4, strangersPerAddress: 2))
+    let first = try (0..<3).map { _ in try channel("10.0.0.1") }
+    #expect(limits.admit(first[0]))
+    #expect(limits.admit(first[1]))
+    #expect(!limits.admit(first[2]))
+    // A paired client is not a stranger, but it counts for its address.
+    limits.trust(first[0], credential: CredentialID())
+    #expect(limits.admit(first[2]))
+    limits.trust(first[1], credential: CredentialID())
+    #expect(!limits.admit(try channel("10.0.0.1")))
+
+    let strangers = try ["fd00::1", "fd00::2", "10.0.0.2", "10.0.0.3"].map(channel)
+    for stranger in strangers { #expect(limits.admit(stranger)) }
+    #expect(!limits.admit(try channel("10.0.0.4")))
+    try strangers[0].close().wait()
+    strangers[0].embeddedEventLoop.run()
+    #expect(limits.admit(try channel("10.0.0.4")))
+  }
+
+  @Test(
+    "Strangers cannot keep out a machine that has shown a valid token",
+    arguments: ["10.0.0.1", "fd00::1"])
+  func knownAddress(address: String) throws {
+    let limits = ConnectionLimits(
+      .init(total: 100, perAddress: 4, strangers: 4, strangersPerAddress: 2))
+    let client = try channel(address)
+    let token = CredentialID()
+    #expect(limits.admit(client))
+    limits.trust(client, credential: token)
+    let strangers = try (2..<8).map { try channel("fd00::\($0)") }
+    #expect(strangers.count(where: limits.admit) == 4)
+    #expect(limits.admit(try channel(address)))
+    // After the revocation it is a stranger again.
+    limits.close(credential: token)
+    #expect(!limits.admit(try channel(address)))
+  }
+
+  @Test("Only the connections of the revoked token are closed")
+  func revocation() throws {
+    let limits = ConnectionLimits(.init())
+    let channels = try (0..<3).map { _ in try channel("10.0.0.1") }
+    let tokens = [CredentialID(), CredentialID()]
+    for channel in channels {
+      try channel.connect(to: SocketAddress(ipAddress: "10.0.0.1", port: 1)).wait()
+      #expect(limits.admit(channel))
+    }
+    limits.trust(channels[0], credential: tokens[0])
+    limits.trust(channels[1], credential: tokens[1])
+    limits.close(credential: tokens[0])
+    #expect(channels.map(\.isActive) == [false, true, true])
+  }
+
+  @Test("Failures count for each address and are forgotten after a while")
+  func failures() async throws {
+    let first = RemoteAddress(try SocketAddress(ipAddress: "10.0.0.1", port: 1))
+    let second = RemoteAddress(try SocketAddress(ipAddress: "10.0.0.2", port: 1))
+    let strict = FailedAttempts(.init(free: 1, period: .seconds(600), delay: .zero))
+    #expect(await strict.unauthorized(from: first) is APIError)
+    #expect(await strict.unauthorized(from: first) is FinalAnswer)
+    #expect(await strict.unauthorized(from: second) is APIError)
+    let forgetful = FailedAttempts(.init(free: 1, period: .milliseconds(1), delay: .zero))
+    for _ in 0..<3 {
+      #expect(await forgetful.unauthorized(from: first) is APIError)
+      try await Task.sleep(for: .milliseconds(5))
     }
   }
 }

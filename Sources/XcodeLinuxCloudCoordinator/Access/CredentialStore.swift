@@ -4,6 +4,8 @@ import XcodeLinuxCloudCore
 /// The tokens that the coordinator accepts (ADR-0007).
 public actor CredentialStore {
   private var directory: RecordDirectory<Credential>
+  /// Credentials whose token has arrived since the start.
+  private var used: Set<CredentialID> = []
   /// Credentials that are refused, but whose files could not be deleted yet.
   private var revoked: Set<CredentialID> = []
   private var revocationHandlers: [@Sendable (CredentialID) -> Void] = []
@@ -47,8 +49,11 @@ public actor CredentialStore {
       result = credential
     }
     guard let result, !revoked.contains(result.id) else { return nil }
+    used.insert(result.id)
     return result
   }
+
+  func wasUsed(_ id: CredentialID) -> Bool { used.contains(id) }
 
   /// All credentials in the order in which they were issued. This includes those whose revocation
   /// failed, because the owner has to repeat it.
@@ -76,8 +81,8 @@ public actor CredentialStore {
     return true
   }
 
-  /// Revokes every token, for example after somebody may have copied the key of the coordinator.
-  public func revokeAll() throws {
+  /// Use ``PairingDesk/revokeAll()``, or a pairing that is open could create a new token.
+  func revokeAll() throws {
     var firstError: (any Error)?
     for id in directory.records.keys {
       do { try revoke(id) } catch { firstError = firstError ?? error }

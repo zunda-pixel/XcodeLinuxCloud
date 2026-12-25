@@ -41,6 +41,7 @@ public struct PairingRequest: Sendable, Codable {
 ///
 /// The nonce comes first. The client then shows its code and waits on the same connection for the
 /// decision of the owner. The connection is what ties the token to the client that used the secret.
+/// The client must use the token at once, because the coordinator revokes one that nobody uses.
 public enum PairingAnswer: Sendable, Codable {
   case nonce(PairingNonce)
   case token(Secret)

@@ -17,12 +17,12 @@ struct Authentication: RouterMiddleware {
     guard values.count == 1, let value = values.first, value.hasPrefix("Bearer "),
       let token = Secret(text: String(value.dropFirst("Bearer ".count))),
       let credential = await credentials.authenticate(token)
-    else { throw await failures.unauthorized(from: context.addressGroup) }
+    else { throw await failures.unauthorized(from: context.remoteAddress) }
     connections.trust(context.channel, credential: credential.id)
     // A revocation closes the connections that it finds. One that came just before the line above
-    // has not found this one.
+    // has not found this one, so it has to end here.
     guard await credentials.authenticate(token) != nil else {
-      throw await failures.unauthorized(from: context.addressGroup)
+      throw FinalAnswer(error: APIError(.unauthorized))
     }
     var context = context
     context.credential = credential

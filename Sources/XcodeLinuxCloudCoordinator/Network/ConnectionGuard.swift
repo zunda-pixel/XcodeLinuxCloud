@@ -1,6 +1,7 @@
 import HTTPTypes
 import NIOCore
 import NIOHTTPTypes
+import NIOSSL
 
 /// Closes connections that would otherwise let a stranger without a token use up memory or keep a
 /// connection forever.
@@ -83,12 +84,22 @@ final class ConnectionGuard: ChannelDuplexHandler, RemovableChannelHandler {
     context.fireChannelWritabilityChanged()
   }
 
+  /// Somebody else closes the connection, for example because its token was revoked. TLS then waits
+  /// some seconds for the other side. What arrives in the meantime must not complete a request.
+  func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
+    if mode == .all { isClosing = true }
+    context.close(mode: mode, promise: promise)
+  }
+
   /// Hummingbird keeps the connection when the other side has finished sending, in case it still reads
   /// an answer. Our clients do not do that. They are gone, and a pairing or an upload must end.
   func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
     if case ChannelEvent.inputClosed = event {
       isClosing = true
-      context.close(promise: nil)
+      // Behind TLS, which would wait for an answer that can no longer come.
+      let network = try? context.pipeline.syncOperations.context(
+        handlerType: NIOSSLServerHandler.self)
+      (network ?? context).close(promise: nil)
     }
     context.fireUserInboundEventTriggered(event)
   }

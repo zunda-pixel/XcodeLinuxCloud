@@ -6,13 +6,24 @@ import NIOCore
 /// Every connection begins as one of a stranger. It stops being one with its first valid token.
 final class ConnectionLimits: Sendable {
   private struct Connection {
-    let group: AddressGroup
+    let address: RemoteAddress
     let channel: any Channel
     var credential: CredentialID?
   }
 
+  private struct State {
+    var open: [ObjectIdentifier: Connection] = [:]
+    /// Where valid tokens have come from. Their next connections begin without a token too, but
+    /// strangers must not be able to take their places.
+    var known: Set<RemoteAddress> = []
+
+    func isStranger(_ connection: Connection) -> Bool {
+      connection.credential == nil && !known.contains(connection.address)
+    }
+  }
+
   private let limits: CoordinatorServer.Configuration.Connections
-  private let open = NIOLockedValueBox<[ObjectIdentifier: Connection]>([:])
+  private let state = NIOLockedValueBox(State())
 
   init(_ limits: CoordinatorServer.Configuration.Connections) {
     self.limits = limits
@@ -21,19 +32,20 @@ final class ConnectionLimits: Sendable {
   /// Returns `false` if there are too many connections already. The caller then closes this one.
   func admit(_ channel: any Channel) -> Bool {
     let id = ObjectIdentifier(channel)
-    let group = AddressGroup(channel.remoteAddress)
-    let isAdmitted = open.withLockedValue { open in
-      let ofGroup = open.values.filter { $0.group == group }
-      guard ofGroup.count < limits.perAddress,
-        ofGroup.count(where: { $0.credential == nil }) < limits.strangersPerAddress,
-        open.values.count(where: { $0.credential == nil }) < limits.strangers
+    let new = Connection(address: RemoteAddress(channel.remoteAddress), channel: channel)
+    let isAdmitted = state.withLockedValue { state in
+      let ofAddress = state.open.values.filter { $0.address == new.address }
+      guard ofAddress.count < limits.perAddress,
+        ofAddress.count(where: { $0.credential == nil }) < limits.strangersPerAddress,
+        !state.isStranger(new)
+          || state.open.values.count(where: state.isStranger) < limits.strangers
       else { return false }
-      open[id] = Connection(group: group, channel: channel)
+      state.open[id] = new
       return true
     }
     if isAdmitted {
-      channel.closeFuture.whenComplete { [open] _ in
-        open.withLockedValue { $0[id] = nil }
+      channel.closeFuture.whenComplete { [state] _ in
+        state.withLockedValue { $0.open[id] = nil }
       }
     }
     return isAdmitted
@@ -41,20 +53,28 @@ final class ConnectionLimits: Sendable {
 
   /// Records that a valid token arrived on this connection.
   func trust(_ channel: any Channel, credential: CredentialID) {
-    open.withLockedValue { $0[ObjectIdentifier(channel)]?.credential = credential }
+    state.withLockedValue { state in
+      let id = ObjectIdentifier(channel)
+      guard let address = state.open[id]?.address else { return }
+      state.open[id]?.credential = credential
+      state.known.insert(address)
+    }
   }
 
   /// Closes the connections of a token that is no longer valid, whatever they are doing.
   func close(credential: CredentialID) {
-    let channels = open.withLockedValue { open in
-      open.values.filter { $0.credential == credential }.map(\.channel)
+    let channels = state.withLockedValue { state in
+      let revoked = state.open.values.filter { $0.credential == credential }
+      // Another valid token from the same address brings it back.
+      state.known.subtract(revoked.map(\.address))
+      return revoked.map(\.channel)
     }
     for channel in channels { channel.close(promise: nil) }
   }
 }
 
-/// The addresses that count as one machine.
-struct AddressGroup: Hashable, Sendable {
+/// The address of a machine without the port.
+struct RemoteAddress: Hashable, Sendable {
   private let bytes: [UInt8]
 
   init(_ address: SocketAddress?) {
@@ -62,8 +82,9 @@ struct AddressGroup: Hashable, Sendable {
     case .v4(let address):
       bytes = withUnsafeBytes(of: address.address.sin_addr) { Array($0) }
     case .v6(let address):
-      // A machine can choose any address in its network of 64 bits.
-      bytes = withUnsafeBytes(of: address.address.sin6_addr) { Array($0.prefix(8)) }
+      // The whole address. Machines at home share the first 64 bits, so one of them could otherwise
+      // take the places of all.
+      bytes = withUnsafeBytes(of: address.address.sin6_addr) { Array($0) }
     case .unixDomainSocket, nil: bytes = []
     }
   }
