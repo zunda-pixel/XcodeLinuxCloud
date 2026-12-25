@@ -79,6 +79,7 @@ struct XMLPropertyListReader {
       try children(of: tag, remainingDepth) {
         reader, child throws(PropertyListValue.ReadingError) in
         guard child.name == "key", !child.isEmpty else { throw .malformed }
+        guard result.count < PropertyListValue.maximumKeys else { throw .tooLarge }
         let key = try reader.text(in: child)
         reader.skipWhitespace()
         guard let valueTag = try reader.openingTag() else { throw .malformed }
@@ -140,7 +141,8 @@ struct XMLPropertyListReader {
     }
     try close(tag)
     guard let text = String(bytes: content, encoding: .utf8),
-      text.utf8.elementsEqual(content), text.unicodeScalars.allSatisfy(Self.isAllowed)
+      text.utf8.elementsEqual(content), text.unicodeScalars.allSatisfy(Self.isAllowed),
+      text.hasBoundedMarks
     else { throw .malformed }
     return text
   }

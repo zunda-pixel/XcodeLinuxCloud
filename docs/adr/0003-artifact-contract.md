@@ -53,6 +53,7 @@ The runner checks everything again, because it does not rely on the coordinator 
 The `Info.plist` and `.xctestrun` files are property lists from an untrusted source. Foundation's readers are unsafe for them. With Swift 6.4.4 on Linux, a file of 71 bytes crashed one, and a file of 163 bytes needed 4 seconds and 1.9 GB. Readers also disagree about unusual files, so a file could name one app during the check and another one later. Therefore:
 
 - Core has its own strict readers. They accept only the layouts that Apple's tools write, limit size, depth, and expansion, and refuse duplicate keys, comments, and unused space.
+- No text from another machine may contain more than 30 combining marks in a row. Swift needs a time that grows with the square of their number to compare such a text. This holds for property lists and for all JSON, which must be UTF-8.
 - Foundation reads the accepted data again, and both results must agree.
 - The runner never passes the client's `.xctestrun` file on. It writes a new one from the checked values, see [ADR-0005](0005-go-ios-adapter.md).
 

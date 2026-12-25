@@ -57,7 +57,7 @@ public struct PairingText: Sendable {
     else { return nil }
     let lines = text[begin.upperBound..<end.lowerBound].filter { !$0.isWhitespace }
     guard let data = Data(base64Encoded: String(lines)),
-      let content = try? JSONDecoder().decode(Content.self, from: data),
+      let content = try? JSONDecoder().decode(Content.self, untrusted: data),
       content.formatVersion == 1, (1...65535).contains(content.port),
       let address = PrivateAddress(content.address), Self.isCertificate(content.certificate),
       content.certificateDigest == ContentDigest(of: Data(content.certificate.utf8)),

@@ -20,6 +20,8 @@ public struct RelativePath: Hashable, Sendable, Codable, CustomStringConvertible
     case dotComponent
     case backslash
     case controlCharacter
+    /// More combining marks in a row than any text needs.
+    case tooManyMarks
   }
 
   public init(_ string: String) throws(Problem) {
@@ -30,6 +32,7 @@ public struct RelativePath: Hashable, Sendable, Codable, CustomStringConvertible
       if scalar == "\\" { throw .backslash }
       if scalar.properties.generalCategory == .control { throw .controlCharacter }
     }
+    guard string.hasBoundedMarks else { throw .tooManyMarks }
     // Split bytes, not characters. A combining mark after "/" would hide the separator.
     let components = string.utf8.split(
       separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)

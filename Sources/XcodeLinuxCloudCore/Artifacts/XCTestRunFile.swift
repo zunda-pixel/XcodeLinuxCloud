@@ -59,7 +59,9 @@ public struct XCTestRunFile: Hashable, Sendable {
     let bundleName = try Self.testBundleName(target["TestBundlePath"])
     // For a UI test, go-ios derives the module from the file name instead of reading it. The names
     // differ if the target has a hyphen or a space, and nobody has checked what happens then.
-    if isUITest, let module = target["ProductModuleName"]?.string, module != bundleName {
+    if isUITest, let module = target["ProductModuleName"]?.string,
+      !module.utf8.elementsEqual(bundleName.utf8)
+    {
       throw .unsupportedSetting("ProductModuleName")
     }
 
@@ -311,11 +313,15 @@ public struct XCTestRunFile: Hashable, Sendable {
   private static func testBundleName(_ value: PropertyListValue?) throws(Refusal) -> String {
     let prefix = "__TESTHOST__/PlugIns/"
     let suffix = ".xctest"
-    guard let string = value?.string, string.hasPrefix(prefix), string.hasSuffix(suffix) else {
+    // Bytes, not characters. go-ios does not treat different spellings of `é` as equal.
+    guard let string = value?.string, string.utf8.starts(with: prefix.utf8) else {
       throw .invalidValue("TestBundlePath")
     }
-    let file = String(string.dropFirst(prefix.count))
-    let name = String(file.dropLast(suffix.count))
+    let file = String(decoding: string.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
+    guard file.utf8.suffix(suffix.utf8.count).elementsEqual(suffix.utf8) else {
+      throw .invalidValue("TestBundlePath")
+    }
+    let name = String(decoding: file.utf8.dropLast(suffix.utf8.count), as: UTF8.self)
     guard !name.isEmpty, !file.utf8.contains(UInt8(ascii: "/")),
       (try? RelativePath(file)) != nil
     else { throw .invalidValue("TestBundlePath") }
