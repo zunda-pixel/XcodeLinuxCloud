@@ -13,7 +13,7 @@ struct Tokens: AsyncParsableCommand {
     @OptionGroup var control: ControlOptions
 
     func run() async throws {
-      let tokens = try await control.client.credentials()
+      let tokens = try await control.client().credentials()
       if tokens.isEmpty { FileHandle.standardError.write(Data("There are no tokens.\n".utf8)) }
       for token in tokens {
         let date = token.issuedAt.formatted(.iso8601)
@@ -38,7 +38,7 @@ struct Tokens: AsyncParsableCommand {
       guard let uuid = UUID(uuidString: id) else {
         throw ValidationError("This is not the ID of a token.")
       }
-      try await control.client.revoke(CredentialID(uuid))
+      try await control.client().revoke(CredentialID(uuid))
       print("Revoked.")
     }
   }
@@ -50,7 +50,7 @@ struct Tokens: AsyncParsableCommand {
     @OptionGroup var control: ControlOptions
 
     func run() async throws {
-      try await control.client.revokeAll()
+      try await control.client().revokeAll()
       print("Revoked all tokens.")
     }
   }

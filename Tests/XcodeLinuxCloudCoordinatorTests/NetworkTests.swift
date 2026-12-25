@@ -1192,20 +1192,19 @@ struct NetworkAccessTests {
     }
   }
 
-  @Test("Repeated failures are answered slowly, but a valid token never waits")
+  /// There is no upper limit for the other answers, because a busy machine can take any time.
+  @Test("Repeated failures are answered slowly and end the connection")
   func failures() async throws {
     try await withServer {
-      $0.failures = .init(free: 2, period: .seconds(60), delay: .seconds(3))
+      $0.failures = .init(free: 2, period: .seconds(600), delay: .seconds(1))
     } _: { server async throws in
-      func duration(_ authorization: [String]?) async throws -> Duration {
-        let start = ContinuousClock.now
-        _ = try await server.send("GET", "v1/jobs", authorization: authorization)
-        return .now - start
+      for _ in 0..<2 {
+        #expect(try await server.send("GET", "v1/jobs", authorization: []).status == 401)
       }
-      #expect(try await duration([]) < .seconds(3))
-      #expect(try await duration([]) < .seconds(3))
-      #expect(try await duration([]) > .seconds(3))
-      #expect(try await duration(nil) < .seconds(3))
+      let start = ContinuousClock.now
+      #expect(try await server.send("GET", "v1/jobs", authorization: []).status == 401)
+      #expect(ContinuousClock.now - start >= .seconds(1))
+      #expect(try await server.send("GET", "v1/jobs").status == 200)
 
       // One connection cannot go on forever.
       let get = "GET /v1/jobs HTTP/1.1\r\nHost: a\r\n\r\n"

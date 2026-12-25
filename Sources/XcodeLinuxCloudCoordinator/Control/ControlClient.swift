@@ -43,7 +43,8 @@ public struct ControlClient: Sendable {
     self.directory = directory
   }
 
-  /// The commands may run as root, so they must not trust a socket that anybody could have made.
+  /// Only a socket of this user. Root would be refused too. The user of the coordinator could replace
+  /// the socket after this check, and must not gain the rights of root by that.
   private func base() throws -> String {
     guard Coordinator.fitsSocketAddress(directory) else {
       throw Failure.refused(Coordinator.Failure.controlPathTooLong.description)
@@ -52,7 +53,7 @@ public struct ControlClient: Sendable {
     do {
       let owner = try FileDescriptor.owner(
         ofPrivateDirectory: directory.path(percentEncoded: false), containingSocket: socket)
-      guard owner == geteuid() || geteuid() == 0 else {
+      guard owner == geteuid() else {
         throw SystemError("Opening the socket of another user", code: EACCES)
       }
     } catch {
@@ -65,7 +66,7 @@ public struct ControlClient: Sendable {
   // MARK: Tokens
 
   public func credentials() async throws -> [CredentialSummary] {
-    try APICoding.decode([CredentialSummary].self, from: try await send(.GET, "credentials"))
+    try Self.decode([CredentialSummary].self, from: try await send(.GET, "credentials"))
   }
 
   public func revoke(_ id: CredentialID) async throws {
@@ -104,15 +105,16 @@ public struct ControlClient: Sendable {
     guard response.status == .ok else { throw try await failure(response) }
     var lines = response.body.lines.makeAsyncIterator()
     var id: UUID?
-    while let line = try? await lines.next() {
-      switch try APICoding.decode(PairingEvent.self, from: Data(line.utf8)) {
+    while let line = try await Self.next(&lines) {
+      switch try Self.decode(PairingEvent.self, from: Data(line.utf8)) {
       case .opened(let new, let text):
         guard let pairing = PairingText(text: text) else { throw Failure.unexpected }
         id = new
         handler.showText(try pairing.text)
       case .failed(let error): throw Failure.refused(error.explanation)
       case .requested(let address, let name):
-        guard (try? SocketAddress(ipAddress: address, port: 0)) != nil else {
+        // Prints what was understood. The text could contain more behind a zero byte.
+        guard let address = try? SocketAddress(ipAddress: address, port: 0).ipAddress else {
           throw Failure.unexpected
         }
         while let id {
@@ -120,11 +122,11 @@ public struct ControlClient: Sendable {
           let answer = try await execute(
             .POST, "pairing/decision", body: APICoding.encode(PairingDecision(id: id, code: code)))
           if answer.status == .noContent { return nil }
-          let data = Data(try await answer.body.collect(upTo: Self.maximumSize).readableBytesView)
+          let data = try await Self.collect(answer)
           if answer.status == .ok {
-            return try APICoding.decode(CredentialSummary.self, from: data)
+            return try Self.decode(CredentialSummary.self, from: data)
           }
-          let failure = try APICoding.decode(ControlFailure.self, from: data)
+          let failure = try Self.decode(ControlFailure.self, from: data)
           guard failure.pairing == .wrongCode else { throw Failure.refused(failure.message) }
           handler.reportWrongCode()
         }
@@ -133,9 +135,33 @@ public struct ControlClient: Sendable {
     throw Failure.refused("The coordinator ended the pairing.")
   }
 
+  private static func next(
+    _ lines: inout AsyncThrowingStream<String, any Error>.Iterator
+  ) async throws -> String? {
+    do { return try await lines.next() } catch let error as Failure { throw error } catch {
+      try Task.checkCancellation()
+      throw Failure.refused("The connection to the coordinator is lost: \(error)")
+    }
+  }
+
   // MARK: Requests
 
   private static let maximumSize = 1 << 20
+
+  private static func collect(_ response: HTTPClientResponse) async throws -> Data {
+    let body = try? await withTimeout(.seconds(10)) {
+      try await response.body.collect(upTo: maximumSize)
+    }
+    guard let body else { throw Failure.unexpected }
+    return Data(body.readableBytesView)
+  }
+
+  /// The errors of the decoder quote the content, which could change what the terminal shows.
+  private static func decode<Value: Decodable>(
+    _ type: Value.Type, from data: Data
+  ) throws -> Value {
+    do { return try APICoding.decode(type, from: data) } catch { throw Failure.unexpected }
+  }
 
   /// Never shut down, because it lasts as long as the command.
   private static let http: HTTPClient = {
@@ -153,7 +179,7 @@ public struct ControlClient: Sendable {
   private func send(_ method: HTTPMethod, _ path: String) async throws -> Data {
     let response = try await execute(method, path, body: nil)
     guard (200..<300).contains(response.status.code) else { throw try await failure(response) }
-    return Data(try await response.body.collect(upTo: Self.maximumSize).readableBytesView)
+    return try await Self.collect(response)
   }
 
   private func execute(
@@ -171,7 +197,7 @@ public struct ControlClient: Sendable {
   }
 
   private func failure(_ response: HTTPClientResponse) async throws -> Failure {
-    let data = Data(try await response.body.collect(upTo: Self.maximumSize).readableBytesView)
+    let data = try await Self.collect(response)
     return .refused(
       (try? APICoding.decode(ControlFailure.self, from: data).message)
         ?? "The coordinator answered with status \(response.status.code)")
@@ -188,6 +214,7 @@ extension AsyncSequence where Element == ByteBuffer, Self: Sendable {
           for try await part in self {
             var part = part
             rest.writeBuffer(&part)
+            guard rest.readableBytes < 1 << 16 else { throw ControlClient.Failure.unexpected }
             while let index = rest.readableBytesView.firstIndex(of: UInt8(ascii: "\n")) {
               let line = rest.readString(length: index - rest.readerIndex) ?? ""
               rest.moveReaderIndex(forwardBy: 1)

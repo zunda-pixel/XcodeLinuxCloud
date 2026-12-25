@@ -28,7 +28,10 @@ struct ControlOptions: ParsableArguments {
   var path = "/run/xlc-coordinator"
 
   var directory: URL { URL(filePath: path) }
-  var client: ControlClient { ControlClient(directory: directory) }
+  func client() throws -> ControlClient {
+    try refuseRoot()
+    return ControlClient(directory: directory)
+  }
 }
 
 struct Setup: AsyncParsableCommand {
@@ -69,8 +72,8 @@ struct Serve: AsyncParsableCommand {
 }
 
 /// As root, the service would have more rights than it needs, and its own user could not read what it
-/// has written.
-private func refuseRoot() throws {
+/// has written. The other commands could be led to a socket that only root may use.
+func refuseRoot() throws {
   guard geteuid() != 0 else {
     throw ValidationError(
       "Do not run this as root. Use the user of the service: sudo -u xlc-coordinator ...")

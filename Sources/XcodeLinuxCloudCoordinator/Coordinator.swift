@@ -55,15 +55,23 @@ public struct Coordinator: Sendable {
     // Refuses a directory that others can enter. The socket itself is open to everybody.
     // The lock keeps a second coordinator from taking over the socket. The owner would then control
     // that one without noticing.
-    controlLock = try DirectoryLock(in: StorageDirectory(controlDirectory, cleansUp: false))
+    do {
+      controlLock = try DirectoryLock(in: StorageDirectory(controlDirectory, cleansUp: false))
+    } catch StoreError.alreadyInUse { throw Failure.controlDirectoryInUse }
     self.controlDirectory = controlDirectory
     self.logger = logger
   }
 
   public enum Failure: Error, Hashable, Sendable, CustomStringConvertible {
     case controlPathTooLong
+    case controlDirectoryInUse
 
-    public var description: String { "The path of the control directory is too long for a socket." }
+    public var description: String {
+      switch self {
+      case .controlPathTooLong: "The path of the control directory is too long for a socket."
+      case .controlDirectoryInUse: "Another coordinator uses the same control directory."
+      }
+    }
   }
 
   /// The system stores at most 104 bytes on macOS and 108 on Linux, with a zero at the end.

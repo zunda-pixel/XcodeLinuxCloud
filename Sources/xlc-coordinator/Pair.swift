@@ -10,7 +10,7 @@ struct Pair: AsyncParsableCommand {
   @OptionGroup var control: ControlOptions
 
   func run() async throws {
-    let paired = try await control.client.pair(
+    let paired = try await control.client().pair(
       .init(
         showText: { text in
           show(
@@ -33,9 +33,9 @@ struct Pair: AsyncParsableCommand {
 
             Type the code shown on your Mac. If it shows none, press Return to decline.
             """)
-          show("Code: ", terminator: "")
           // What the owner typed while they waited must not decline.
           if isatty(STDIN_FILENO) == 1 { tcflush(STDIN_FILENO, TCIFLUSH) }
+          show("Code: ", terminator: "")
           let line = await Task.detached { readLine() }.value
           guard let line, !line.allSatisfy(\.isWhitespace) else { return nil }
           return line

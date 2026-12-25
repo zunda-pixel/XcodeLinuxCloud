@@ -82,7 +82,8 @@ struct ControlTests {
   ///
   /// - Parameter answers: Gets the code of the client and returns what the owner types.
   func pair(
-    _ control: ControlClient, answers: @escaping @Sendable (String) -> [String?]
+    _ control: ControlClient, answers: @escaping @Sendable (String) -> [String?],
+    whileAsking: @escaping @Sendable () async -> Void = {}
   ) async throws -> (summary: CredentialSummary?, answer: PairingAnswer?, wrongCodes: Int) {
     let (codes, code) = AsyncStream<String>.makeStream()
     let (texts, text) = AsyncStream<String>.makeStream()
@@ -100,6 +101,7 @@ struct ControlTests {
         askForCode: { address, name in
           #expect(address == "127.0.0.1")
           #expect(name.description == "New Mac")
+          await whileAsking()
           return await typed.next()
         },
         reportWrongCode: { wrongCode.yield() }))
@@ -223,19 +225,23 @@ struct ControlTests {
       client.cancel()
       _ = await client.result
 
-      let new = Task { () -> CredentialSummary? in
-        while true {
-          do { return try await pair(control) { [$0] }.summary } catch ControlClient.Failure
-            .refused(PairingError.alreadyOpen.explanation)
-          {
-            try await Task.sleep(for: .milliseconds(10))
+      // The coordinator notices the end a moment later.
+      while true {
+        do {
+          let new = try await pair(control) {
+            [$0]
+          } whileAsking: {
+            // Now the owner answers the old question, while the new one is open.
+            answer.finish()
+            await #expect(throws: ControlClient.Failure.refused(PairingError.closed.explanation)) {
+              try await old.value
+            }
           }
+          #expect(new.summary != nil)
+          break
+        } catch ControlClient.Failure.refused(PairingError.alreadyOpen.explanation) {
+          try await Task.sleep(for: .milliseconds(10))
         }
-      }
-      _ = try await new.value
-      answer.finish()
-      await #expect(throws: ControlClient.Failure.refused(PairingError.closed.explanation)) {
-        try await old.value
       }
       #expect(try await control.credentials().count == 1)
     }
@@ -253,6 +259,7 @@ struct ControlTests {
       }
       var iterator = texts.makeAsyncIterator()
       _ = await iterator.next()
+      defer { waiting.cancel() }
       try await control.revokeAll()
       await #expect(throws: ControlClient.Failure.refused(PairingError.closed.explanation)) {
         try await waiting.value
@@ -292,6 +299,7 @@ struct ControlTests {
   func gracefulEnd(hasClient: Bool) async throws {
     try await testGracefulShutdown { trigger in
       let coordinator = try await CoordinatorFixture()
+      let start = ContinuousClock.now
       let (texts, text) = AsyncStream<String>.makeStream()
       let command = Task {
         try await coordinator.client.pair(
@@ -312,6 +320,8 @@ struct ControlTests {
         trigger.triggerGracefulShutdown()
       }
       try await coordinator.waitForEnd()
+      // After 20 seconds, it would end in any case.
+      #expect(ContinuousClock.now - start < .seconds(15))
       await #expect(throws: ControlClient.Failure.self) { try await command.value }
       await coordinator.stop()
     }
@@ -345,7 +355,7 @@ struct ControlTests {
       let directories = try Coordinator.Directories(
         root: coordinator.root.appending(path: "other"))
       _ = try Coordinator.setUp(directories)
-      #expect(throws: StoreError.alreadyInUse) {
+      #expect(throws: Coordinator.Failure.controlDirectoryInUse) {
         try Coordinator(
           directories: directories, controlDirectory: coordinator.root.appending(path: "control"),
           configuration: .init(
@@ -367,6 +377,7 @@ struct ControlTests {
     let router = Router()
     router.get("**") { request, _ in respond(request) }
     router.delete("**") { request, _ in respond(request) }
+    router.post("**") { request, _ in respond(request) }
     let (running, continuation) = AsyncStream<Void>.makeStream()
     var logger = Logger(label: "test")
     logger.logLevel = .critical
@@ -414,6 +425,55 @@ struct ControlTests {
       }
       #expect(error?.description == "a[2Jbc")
     }
+  }
+
+  @Test(
+    "An answer that is not one of a coordinator is not shown",
+    arguments: [
+      #"[{"kind":"\u001b[2J"}]"#, "[{\"kind\":\"\u{1B}[2J\"}]", "", "\u{1B}[2J",
+    ])
+  func hostileList(body: String) async throws {
+    try await withImpostor { _ in
+      Response(status: .ok, body: .init(byteBuffer: ByteBuffer(string: body)))
+    } _: { root async throws in
+      await #expect(throws: ControlClient.Failure.unexpected) {
+        try await ControlClient(directory: root).credentials()
+      }
+    }
+  }
+
+  @Test(
+    "An address is shown only as far as it was understood",
+    arguments: [
+      ("127.0.0.1", "127.0.0.1"), ("127.0.0.1\\u0000\\u001b[2J", "127.0.0.1"),
+      ("\\u001b[2J", nil),
+    ] as [(String, String?)])
+  func hostileAddress(address: String, shown: String?) async throws {
+    let text = try PairingText(
+      address: PrivateAddress("127.0.0.1")!, port: 1,
+      certificate: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----", secret: Secret()
+    ).text
+    let opened = try APICoding.encode(PairingEvent.opened(id: UUID(), text: text))
+    let requested = #"{"requested":{"address":"\#(address)","name":"Mac"}}"#
+    let lines = String(decoding: opened, as: UTF8.self) + "\n" + requested + "\n"
+    let (addresses, continuation) = AsyncStream<String>.makeStream()
+    try await withImpostor { request in
+      request.uri.path.hasSuffix("decision")
+        ? Response(status: .noContent)
+        : Response(status: .ok, body: .init(byteBuffer: ByteBuffer(string: lines)))
+    } _: { root async throws in
+      let result = try? await ControlClient(directory: root).pair(
+        .init(
+          showText: { _ in },
+          askForCode: { address, _ in
+            continuation.yield(address)
+            return nil
+          }, reportWrongCode: {}))
+      _ = result
+    }
+    continuation.finish()
+    #expect(
+      await addresses.reduce(into: [String]()) { $0.append($1) } == (shown.map { [$0] } ?? []))
   }
 
   @Test("A command trusts only a socket in a directory that nobody else can enter")
