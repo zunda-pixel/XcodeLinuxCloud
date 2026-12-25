@@ -16,14 +16,10 @@ struct Authentication: RouterMiddleware {
     let values = request.headers[values: .authorization]
     guard values.count == 1, let value = values.first, value.hasPrefix("Bearer "),
       let token = Secret(text: String(value.dropFirst("Bearer ".count))),
-      let credential = await credentials.authenticate(token)
+      let credential = await credentials.authenticate(
+        token, onSuccess: { [connections] in connections.trust(context.channel, credential: $0.id) }
+      )
     else { throw await failures.failure(.unauthorized, from: context.remoteAddress) }
-    connections.trust(context.channel, credential: credential.id)
-    // A revocation closes the connections that it finds. One that came just before the line above
-    // has not found this one, so it has to end here.
-    guard await credentials.authenticate(token) != nil else {
-      throw FinalAnswer(error: APIError(.unauthorized))
-    }
     var context = context
     context.credential = credential
     return try await next(request, context)

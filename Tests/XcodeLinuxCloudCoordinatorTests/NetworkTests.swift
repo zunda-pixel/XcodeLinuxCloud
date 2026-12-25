@@ -1273,6 +1273,30 @@ struct LimitTests {
     #expect(channels.map(\.isActive) == [false, true, true])
   }
 
+  @Test("A revocation at the moment of a request leaves nothing behind")
+  func revocationDuringRequest() async throws {
+    let fixture = AccessFixture()
+    let credentials = try fixture.open()
+    for _ in 0..<300 {
+      let limits = ConnectionLimits(
+        .init(total: 100, perAddress: 100, strangers: 2, strangersPerAddress: 100))
+      await credentials.onRevocation { limits.close(credential: $0) }
+      let (credential, token) = try await credentials.issue(
+        .client(ClientID()), name: fixture.name)
+      let client = NIOAsyncTestingChannel()
+      client.remoteAddress = try SocketAddress(ipAddress: "10.0.0.1", port: 1)
+      #expect(limits.admit(client))
+      async let accepted = credentials.authenticate(
+        token, onSuccess: { limits.trust(client, credential: $0.id) })
+      try await credentials.revoke(credential.id)
+      _ = await accepted
+      // The client counts as a stranger now, or its connection is closed.
+      await client.testingEventLoop.run()
+      while limits.admit(try channel("10.0.0.2")) {}
+      #expect(!limits.admit(try channel("10.0.0.1")))
+    }
+  }
+
   @Test("Failures count for each address and are forgotten after a while")
   func failures() async throws {
     let first = RemoteAddress(try SocketAddress(ipAddress: "10.0.0.1", port: 1))

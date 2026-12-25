@@ -42,7 +42,11 @@ public actor CredentialStore {
     return (credential, token)
   }
 
-  public func authenticate(_ token: Secret) -> Credential? {
+  /// - Parameter onSuccess: Runs before anything else can happen here. A revocation therefore comes
+  ///   either before, and the token is refused, or after, and finds what this has recorded.
+  public func authenticate(
+    _ token: Secret, onSuccess: @Sendable (Credential) -> Void = { _ in }
+  ) -> Credential? {
     var result: Credential?
     // Does not stop at the first match, so that the time does not tell where it was.
     for credential in directory.records.values where token.matches(credential.tokenDigest) {
@@ -50,6 +54,7 @@ public actor CredentialStore {
     }
     guard let result, !revoked.contains(result.id) else { return nil }
     used.insert(result.id)
+    onSuccess(result)
     return result
   }
 
