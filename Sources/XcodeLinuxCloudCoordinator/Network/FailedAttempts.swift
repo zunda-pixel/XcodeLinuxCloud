@@ -19,7 +19,7 @@ actor FailedAttempts {
   }
 
   /// Counts a failure, waits if there were too many, and returns the error to throw.
-  func unauthorized(from address: RemoteAddress) async -> any Error {
+  func failure(_ code: APIError.Code, from address: RemoteAddress) async -> any Error {
     let now = ContinuousClock.now
     records = records.filter { $0.value.since + limits.period > now }
     // Somebody with many addresses must not fill the memory.
@@ -28,8 +28,8 @@ actor FailedAttempts {
     if records[address]!.count > limits.free {
       // Without cancellation, because the connection has nothing else to do.
       try? await Task.sleep(for: limits.delay)
-      return FinalAnswer(error: APIError(.unauthorized))
+      return FinalAnswer(error: APIError(code))
     }
-    return APIError(.unauthorized)
+    return APIError(code)
   }
 }

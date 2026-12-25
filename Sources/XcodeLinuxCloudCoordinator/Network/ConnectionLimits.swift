@@ -13,14 +13,17 @@ final class ConnectionLimits: Sendable {
 
   private struct State {
     var open: [ObjectIdentifier: Connection] = [:]
-    /// Where valid tokens have come from. Their next connections begin without a token too, but
-    /// strangers must not be able to take their places.
-    var known: Set<RemoteAddress> = []
+    /// The last addresses from which each valid token has come. Their next connections begin without
+    /// a token too, but strangers must not be able to take their places.
+    var known: [CredentialID: [RemoteAddress]] = [:]
 
     func isStranger(_ connection: Connection) -> Bool {
-      connection.credential == nil && !known.contains(connection.address)
+      connection.credential == nil
+        && !known.values.contains { $0.contains(connection.address) }
     }
   }
+
+  private static let addressesPerToken = 8
 
   private let limits: CoordinatorServer.Configuration.Connections
   private let state = NIOLockedValueBox(State())
@@ -57,17 +60,20 @@ final class ConnectionLimits: Sendable {
       let id = ObjectIdentifier(channel)
       guard let address = state.open[id]?.address else { return }
       state.open[id]?.credential = credential
-      state.known.insert(address)
+      guard state.known[credential]?.contains(address) != true else { return }
+      state.known[credential, default: []].append(address)
+      // IPv6 addresses change from time to time.
+      if state.known[credential]!.count > Self.addressesPerToken {
+        state.known[credential]!.removeFirst()
+      }
     }
   }
 
   /// Closes the connections of a token that is no longer valid, whatever they are doing.
   func close(credential: CredentialID) {
     let channels = state.withLockedValue { state in
-      let revoked = state.open.values.filter { $0.credential == credential }
-      // Another valid token from the same address brings it back.
-      state.known.subtract(revoked.map(\.address))
-      return revoked.map(\.channel)
+      state.known[credential] = nil
+      return state.open.values.filter { $0.credential == credential }.map(\.channel)
     }
     for channel in channels { channel.close(promise: nil) }
   }

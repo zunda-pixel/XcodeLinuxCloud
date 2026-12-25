@@ -78,6 +78,7 @@ public actor CredentialStore {
     for handler in revocationHandlers { handler(id) }
     try directory.removeForGood(id)
     revoked.remove(id)
+    used.remove(id)
     return true
   }
 

@@ -34,14 +34,19 @@ struct PairingAPI: Sendable {
         pairing.secret, nonce: pairing.nonce, name: pairing.name, address: context.address)
     } catch PairingError.alreadyUsed {
       // Only somebody who knows the secret can get this answer, which means that two machines do.
-      context.logger.warning(
-        "A pairing secret arrived again. If you did not repeat it, revoke the newest token",
-        metadata: ["address": "\(context.address)"])
-      throw APIError(.pairingAlreadyUsed)
+      if await desk.shouldReportReuse() {
+        context.logger.warning(
+          """
+          A pairing secret arrived again. If you did not repeat it, somebody else knows it. Revoke \
+          the token of that pairing, if there is one
+          """,
+          metadata: ["address": "\(context.address)"])
+      }
+      throw await failures.failure(.pairingAlreadyUsed, from: context.remoteAddress)
     } catch {
       // The same answer as for a missing token. A stranger does not even learn whether the owner is
       // pairing a client right now.
-      throw await failures.unauthorized(from: context.remoteAddress)
+      throw await failures.failure(.unauthorized, from: context.remoteAddress)
     }
     // Hummingbird does not tell a handler that its client is gone. `ConnectionGuard` closes the
     // connection in that case.

@@ -948,6 +948,28 @@ struct NetworkAccessTests {
     }
   }
 
+  @Test("Repeating a used secret is slowed down like every other failure")
+  func repeatedSecret() async throws {
+    try await withServer {
+      $0.failures = .init(free: 3, period: .seconds(600), delay: .zero)
+    } _: { server async throws in
+      let offer = try await server.pairing.open()
+      let body = try APICoding.encode(
+        PairingRequest(secret: offer.secret, nonce: PairingNonce(), name: MachineName("Mac")!))
+      let request = PairingClient.request(String(decoding: body, as: UTF8.self))
+      // The first one waits for the owner, until the second one ends the pairing.
+      let first = try await server.connectToWrite()
+      try await first.writeAndFlush(ByteBuffer(string: request))
+      _ = try await server.pairing.request(for: offer)
+      let answers = try await server.connect().exchange([
+        String(repeating: request, count: 10)
+      ])
+      #expect(answers.received.components(separatedBy: "HTTP/1.1 409").count - 1 == 4)
+      #expect(answers.closedAfter != nil)
+      try? await first.close()
+    }
+  }
+
   @Test("A revocation closes the connections of the token, also during an upload")
   func revocation() async throws {
     try await withServer { server async throws in
@@ -1197,10 +1219,11 @@ struct LimitTests {
     #expect(limits.admit(try channel("10.0.0.4")))
   }
 
+  /// The next connection of the machine begins without a token, like one of a stranger.
   @Test(
-    "Strangers cannot keep out a machine that has shown a valid token",
-    arguments: ["10.0.0.1", "fd00::1"])
-  func knownAddress(address: String) throws {
+    "Strangers cannot keep out a machine that has shown a valid token, until it is revoked",
+    arguments: ["10.0.0.1", "fd00::1"], [false, true])
+  func knownAddress(address: String, leavesFirst: Bool) throws {
     let limits = ConnectionLimits(
       .init(total: 100, perAddress: 4, strangers: 4, strangersPerAddress: 2))
     let client = try channel(address)
@@ -1209,10 +1232,30 @@ struct LimitTests {
     limits.trust(client, credential: token)
     let strangers = try (2..<8).map { try channel("fd00::\($0)") }
     #expect(strangers.count(where: limits.admit) == 4)
+    if leavesFirst {
+      try client.close().wait()
+      client.embeddedEventLoop.run()
+    }
     #expect(limits.admit(try channel(address)))
-    // After the revocation it is a stranger again.
     limits.close(credential: token)
     #expect(!limits.admit(try channel(address)))
+  }
+
+  @Test("An address stays known while another valid token has come from it")
+  func knownAddresses() throws {
+    let tokens = [CredentialID(), CredentialID()]
+    let limits = ConnectionLimits(
+      .init(total: 100, perAddress: 100, strangers: 2, strangersPerAddress: 100))
+    for token in tokens {
+      let client = try channel("10.0.0.1")
+      #expect(limits.admit(client))
+      limits.trust(client, credential: token)
+    }
+    for index in 2..<4 { #expect(limits.admit(try channel("10.0.0.\(index)"))) }
+    limits.close(credential: tokens[0])
+    #expect(limits.admit(try channel("10.0.0.1")))
+    limits.close(credential: tokens[1])
+    #expect(!limits.admit(try channel("10.0.0.1")))
   }
 
   @Test("Only the connections of the revoked token are closed")
@@ -1235,12 +1278,12 @@ struct LimitTests {
     let first = RemoteAddress(try SocketAddress(ipAddress: "10.0.0.1", port: 1))
     let second = RemoteAddress(try SocketAddress(ipAddress: "10.0.0.2", port: 1))
     let strict = FailedAttempts(.init(free: 1, period: .seconds(600), delay: .zero))
-    #expect(await strict.unauthorized(from: first) is APIError)
-    #expect(await strict.unauthorized(from: first) is FinalAnswer)
-    #expect(await strict.unauthorized(from: second) is APIError)
+    #expect(await strict.failure(.unauthorized, from: first) is APIError)
+    #expect(await strict.failure(.unauthorized, from: first) is FinalAnswer)
+    #expect(await strict.failure(.unauthorized, from: second) is APIError)
     let forgetful = FailedAttempts(.init(free: 1, period: .milliseconds(1), delay: .zero))
     for _ in 0..<3 {
-      #expect(await forgetful.unauthorized(from: first) is APIError)
+      #expect(await forgetful.failure(.unauthorized, from: first) is APIError)
       try await Task.sleep(for: .milliseconds(5))
     }
   }

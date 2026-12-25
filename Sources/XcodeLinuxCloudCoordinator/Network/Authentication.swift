@@ -17,7 +17,7 @@ struct Authentication: RouterMiddleware {
     guard values.count == 1, let value = values.first, value.hasPrefix("Bearer "),
       let token = Secret(text: String(value.dropFirst("Bearer ".count))),
       let credential = await credentials.authenticate(token)
-    else { throw await failures.unauthorized(from: context.remoteAddress) }
+    else { throw await failures.failure(.unauthorized, from: context.remoteAddress) }
     connections.trust(context.channel, credential: credential.id)
     // A revocation closes the connections that it finds. One that came just before the line above
     // has not found this one, so it has to end here.

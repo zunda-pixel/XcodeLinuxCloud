@@ -82,6 +82,7 @@ public actor PairingDesk {
   private var lastFailure: (id: UUID, error: PairingError)?
   /// The last secret that a client used, to tell the next one why it is refused.
   private var spentDigest: ContentDigest?
+  private var isReuseReported = false
 
   public init(credentials: CredentialStore, validity: Duration = .seconds(600)) {
     self.init(credentials: credentials, validity: validity) {
@@ -203,6 +204,7 @@ public actor PairingDesk {
       throw .alreadyUsed
     }
     spentDigest = current.secretDigest
+    isReuseReported = false
     let claim = Claim(session: current.id)
     session?.request = Request(name: name, address: address)
     session?.code = PairingCode(
@@ -227,6 +229,13 @@ public actor PairingDesk {
     } onCancel: {
       Task { await end(claim.session, .clientLeft) }
     }
+  }
+
+  /// Whether to tell the owner that a secret arrived again. This is `true` once for each secret, so
+  /// that nobody can fill the log by repeating it.
+  func shouldReportReuse() -> Bool {
+    defer { isReuseReported = true }
+    return !isReuseReported
   }
 
   /// Ends the pairing, because the connection to the client is gone.

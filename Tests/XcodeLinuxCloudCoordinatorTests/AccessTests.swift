@@ -269,6 +269,17 @@ struct PairingDeskTests {
     #expect(await credentials.credentials().count == 1)
   }
 
+  @Test("The reuse of a secret is reported once for each secret")
+  func reuseReport() async throws {
+    for _ in 0..<2 {
+      let offer = try await desk.open()
+      let claim = try await claim(offer.secret, at: desk)
+      await desk.leave(claim)
+      #expect(await desk.shouldReportReuse())
+      #expect(await !desk.shouldReportReuse())
+    }
+  }
+
   @Test("An old offer cannot decide about a new pairing")
   func oldOffer() async throws {
     let old = try await desk.open()
