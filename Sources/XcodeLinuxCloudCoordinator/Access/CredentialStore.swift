@@ -1,5 +1,6 @@
 import Foundation
 import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 /// The tokens that the coordinator accepts (ADR-0007).
 public actor CredentialStore {

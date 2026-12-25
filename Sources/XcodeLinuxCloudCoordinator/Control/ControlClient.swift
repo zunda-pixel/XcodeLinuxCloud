@@ -5,6 +5,7 @@ import NIOFoundationCompat
 import NIOHTTP1
 import NIOPosix
 import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 #if canImport(Darwin)
   import Darwin
@@ -25,12 +26,7 @@ public struct ControlClient: Sendable {
       switch self {
       case .unreachable(let reason):
         "The coordinator cannot be reached. Is it running, and may this user control it? (\(reason))"
-      case .refused(let message):
-        // It could change what the terminal shows.
-        String(
-          String.UnicodeScalarView(
-            message.unicodeScalars.filter { $0.value >= 0x20 && !(0x7F...0x9F).contains($0.value) })
-        )
+      case .refused(let message): message.neutralizedForTerminal
       case .unexpected: "The answer is not one of a coordinator of this version."
       }
     }
@@ -103,7 +99,8 @@ public struct ControlClient: Sendable {
   public func pair(_ handler: Handler) async throws -> CredentialSummary? {
     let response = try await execute(.POST, "pairing", body: nil)
     guard response.status == .ok else { throw try await failure(response) }
-    var lines = response.body.lines.makeAsyncIterator()
+    var lines = response.body.map(\.readableBytesView).byteLines(upTo: 1 << 16)
+      .makeAsyncIterator()
     var id: UUID?
     while let line = try await Self.next(&lines) {
       switch try Self.decode(PairingEvent.self, from: Data(line.utf8)) {
@@ -138,7 +135,7 @@ public struct ControlClient: Sendable {
   private static func next(
     _ lines: inout AsyncThrowingStream<String, any Error>.Iterator
   ) async throws -> String? {
-    do { return try await lines.next() } catch let error as Failure { throw error } catch {
+    do { return try await lines.next() } catch is LineTooLong { throw Failure.unexpected } catch {
       try Task.checkCancellation()
       throw Failure.refused("The connection to the coordinator is lost: \(error)")
     }
@@ -201,30 +198,5 @@ public struct ControlClient: Sendable {
     return .refused(
       (try? APICoding.decode(ControlFailure.self, from: data).message)
         ?? "The coordinator answered with status \(response.status.code)")
-  }
-}
-
-extension AsyncSequence where Element == ByteBuffer, Self: Sendable {
-  /// The lines of a body as they arrive.
-  fileprivate var lines: AsyncThrowingStream<String, any Error> {
-    AsyncThrowingStream { continuation in
-      let task = Task {
-        var rest = ByteBuffer()
-        do {
-          for try await part in self {
-            var part = part
-            rest.writeBuffer(&part)
-            guard rest.readableBytes < 1 << 16 else { throw ControlClient.Failure.unexpected }
-            while let index = rest.readableBytesView.firstIndex(of: UInt8(ascii: "\n")) {
-              let line = rest.readString(length: index - rest.readerIndex) ?? ""
-              rest.moveReaderIndex(forwardBy: 1)
-              if !line.isEmpty { continuation.yield(line) }
-            }
-          }
-          continuation.finish()
-        } catch { continuation.finish(throwing: error) }
-      }
-      continuation.onTermination = { _ in task.cancel() }
-    }
   }
 }

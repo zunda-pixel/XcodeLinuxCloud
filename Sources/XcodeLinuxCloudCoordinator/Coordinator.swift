@@ -5,6 +5,7 @@ import Logging
 import NIOCore
 import ServiceLifecycle
 import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 /// The whole service: the network for clients, and a socket for the owner.
 public struct Coordinator: Sendable {
@@ -57,7 +58,7 @@ public struct Coordinator: Sendable {
     // that one without noticing.
     do {
       controlLock = try DirectoryLock(in: StorageDirectory(controlDirectory, cleansUp: false))
-    } catch StoreError.alreadyInUse { throw Failure.controlDirectoryInUse }
+    } catch StorageError.alreadyInUse { throw Failure.controlDirectoryInUse }
     self.controlDirectory = controlDirectory
     self.logger = logger
   }

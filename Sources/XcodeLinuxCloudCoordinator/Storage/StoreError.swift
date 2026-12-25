@@ -2,15 +2,11 @@ import XcodeLinuxCloudCore
 
 /// Why the store refused something.
 ///
-/// A client may see every case except the first five, which concern the start and name paths. All
+/// A client may see every case except the first three, which concern the start and name paths. All
 /// other errors, such as a failed write, are internal too.
 public enum StoreError: Error, Hashable, Sendable {
   /// See ``StoreLimits/areConsistent``.
   case inconsistentLimits
-  /// Another coordinator uses the same directory.
-  case alreadyInUse
-  /// Another user could change the files in this directory, or it belongs to somebody else.
-  case unsafeDirectory(String)
   /// The coordinator does not start with a job that it cannot read, because ignoring a job could
   /// run it twice.
   case unreadableFile(String, reason: String)
@@ -47,9 +43,6 @@ extension StoreError: CustomStringConvertible {
   public var description: String {
     switch self {
     case .inconsistentLimits: "The limits contradict each other."
-    case .alreadyInUse: "Another process uses the same directory."
-    case .unsafeDirectory(let path):
-      "The directory \(path) belongs to somebody else, or others may enter it. Its mode must be 0700."
     case .unreadableFile(let path, let reason): "The file \(path) cannot be read: \(reason)"
     case .unknownFormatVersion(let path, let version):
       "The file \(path) has the format \(version), which only a newer version knows."

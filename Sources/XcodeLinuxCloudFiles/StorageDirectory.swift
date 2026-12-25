@@ -7,8 +7,8 @@ import Foundation
 #endif
 
 /// A directory in which new files appear completely or not at all (ADR-0008).
-struct StorageDirectory: Sendable {
-  let url: URL
+package struct StorageDirectory: Sendable {
+  package let url: URL
   private let descriptor: OpenDirectory
 
   private static let temporaryPrefix = "tmp-"
@@ -25,7 +25,7 @@ struct StorageDirectory: Sendable {
   /// Creates the directory if it is missing and removes temporary files that a crash left behind.
   ///
   /// - Parameter cleansUp: `false` if somebody else could be writing to the directory.
-  init(_ url: URL, cleansUp: Bool = true) throws {
+  package init(_ url: URL, cleansUp: Bool = true) throws {
     self.url = url
     let path = url.path(percentEncoded: false)
     guard mkdir(path, 0o700) == 0 || errno == EEXIST else {
@@ -40,18 +40,18 @@ struct StorageDirectory: Sendable {
     // Anybody else who can write here could replace a file after it was checked.
     let status = try descriptor.descriptor.status()
     guard status.st_uid == geteuid(), status.st_mode & 0o077 == 0 else {
-      throw StoreError.unsafeDirectory(path)
+      throw StorageError.unsafeDirectory(path)
     }
     guard cleansUp else { return }
     for name in try names(where: { $0.hasPrefix(Self.temporaryPrefix) }) { try remove(name) }
   }
 
-  func path(_ name: String) -> String {
+  package func path(_ name: String) -> String {
     url.appending(path: name, directoryHint: .notDirectory).path(percentEncoded: false)
   }
 
   /// The names of all files except temporary ones.
-  func names() throws -> [String] {
+  package func names() throws -> [String] {
     try names { !$0.hasPrefix(Self.temporaryPrefix) }
   }
 
@@ -60,12 +60,12 @@ struct StorageDirectory: Sendable {
       .filter(isIncluded).sorted()
   }
 
-  func temporaryName() -> String {
+  package func temporaryName() -> String {
     Self.temporaryPrefix + UUID().uuidString.lowercased()
   }
 
   /// Gives a finished temporary file its final name, replacing an older file.
-  func publish(_ temporaryName: String, as name: String) throws {
+  package func publish(_ temporaryName: String, as name: String) throws {
     guard rename(path(temporaryName), path(name)) == 0 else {
       throw SystemError("Renaming a file")
     }
@@ -78,7 +78,7 @@ struct StorageDirectory: Sendable {
     }
   }
 
-  func write(_ data: Data, to name: String, at date: Date) throws {
+  package func write(_ data: Data, to name: String, at date: Date) throws {
     let temporaryName = temporaryName()
     do {
       let file = try FileDescriptor.create(path(temporaryName))
@@ -92,7 +92,7 @@ struct StorageDirectory: Sendable {
     }
   }
 
-  func read(_ name: String) throws -> Data {
+  package func read(_ name: String) throws -> Data {
     let file = try FileDescriptor.openForReading(path(name))
     var data = Data()
     while true {
@@ -102,11 +102,11 @@ struct StorageDirectory: Sendable {
     }
   }
 
-  func synchronize() throws {
+  package func synchronize() throws {
     try descriptor.descriptor.synchronize()
   }
 
-  func remove(_ name: String) throws {
+  package func remove(_ name: String) throws {
     guard unlink(path(name)) == 0 || errno == ENOENT else {
       throw SystemError("Deleting a file")
     }

@@ -1,6 +1,7 @@
 import Crypto
 import Foundation
 import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 #if canImport(Darwin)
   import Darwin

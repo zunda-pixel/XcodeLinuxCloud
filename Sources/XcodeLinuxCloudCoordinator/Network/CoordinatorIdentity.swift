@@ -1,11 +1,12 @@
 import Crypto
 import Foundation
 import X509
+import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 /// The certificate by which clients recognize the coordinator, and its key (ADR-0007).
 public struct CoordinatorIdentity: Sendable {
-  /// Clients verify this name, whatever the address of the PC is.
-  public static let hostName = "xlc-coordinator.internal"
+  static let hostName = PairingText.hostName
 
   private static let fileName = "identity.json"
   private static let formatVersion = 1
@@ -45,7 +46,9 @@ public struct CoordinatorIdentity: Sendable {
     try create(in: directory, now: Date())
   }
 
-  static func create(in directory: URL, now: Date) throws -> CoordinatorIdentity {
+  static func create(
+    in directory: URL, now: Date, hostName: String = hostName
+  ) throws -> CoordinatorIdentity {
     // Two commands at once could otherwise both find nothing, and the second would replace the
     // identity of the first.
     // Opening a directory deletes the temporary files in it. They could belong to another command,

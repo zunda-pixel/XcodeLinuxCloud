@@ -12,6 +12,7 @@ import ServiceLifecycleTestKit
 import Testing
 import X509
 import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 @testable import XcodeLinuxCloudCoordinator
 
