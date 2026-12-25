@@ -56,6 +56,10 @@ public struct ArtifactManifest: Hashable, Sendable {
       self.fileBytes = fileBytes
       self.totalBytes = totalBytes
     }
+
+    /// Enough for the tests of one app. The client uses them too, so that it notices early.
+    public static let standard = Limits(
+      manifestBytes: 8 << 20, fileCount: 20_000, fileBytes: 2 << 30, totalBytes: 4 << 30)
   }
 
   public enum Rejection: Error, Hashable, Sendable {

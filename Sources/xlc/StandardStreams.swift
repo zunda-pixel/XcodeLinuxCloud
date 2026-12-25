@@ -16,12 +16,15 @@ func prepareStreams() {
 ///
 /// Ends the command if that is not possible. A script would otherwise take a missing result for an
 /// empty one.
-func show(_ text: String) {
+///
+/// - Parameter message: What the user must know even then.
+func show(_ text: String, otherwise message: String? = nil) {
   guard let error = write(text + "\n", to: STDOUT_FILENO) else { return }
   // Nothing is wrong if a reader such as `head` has seen enough, but the result is not complete.
   if error != EPIPE {
     warn("Error: The output cannot be written. \(String(cString: strerror(error)))")
   }
+  if let message { warn(message) }
   exit(CommandStatus.internalError)
 }
 
@@ -38,12 +41,35 @@ private func write(_ text: String, to stream: Int32) -> Int32? {
     if count >= 0 {
       rest = rest.dropFirst(count)
     } else if errno == EAGAIN {
-      // Another program can have changed the mode of a terminal that it shares with this one.
-      var descriptor = pollfd(fd: stream, events: Int16(POLLOUT), revents: 0)
-      poll(&descriptor, 1, -1)
+      wait(for: stream, Int16(POLLOUT))
     } else if errno != EINTR {
       return errno
     }
   }
   return nil
+}
+
+/// Reads the next part of standard input as soon as there is one. It is empty at the end.
+///
+/// `FileHandle` ends the process if the input cannot be read, or waits for a whole buffer.
+func readInput() throws -> [UInt8] {
+  var buffer = [UInt8](repeating: 0, count: 4096)
+  while true {
+    let count = read(STDIN_FILENO, &buffer, buffer.count)
+    if count >= 0 { return Array(buffer[..<count]) }
+    switch errno {
+    case EINTR: continue
+    case EAGAIN: wait(for: STDIN_FILENO, Int16(POLLIN))
+    case let error:
+      throw UsageError("The input cannot be read. \(String(cString: strerror(error)))")
+    }
+  }
+}
+
+/// Another program can have changed the mode of a terminal or a pipe that it shares with this one.
+private func wait(for stream: Int32, _ events: Int16) {
+  var descriptor = pollfd(fd: stream, events: events, revents: 0)
+  poll(&descriptor, 1, -1)
+  // Some systems cannot wait for a terminal and return at once.
+  if descriptor.revents & Int16(POLLNVAL) != 0 { usleep(10_000) }
 }

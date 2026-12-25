@@ -28,7 +28,7 @@ The manifest contains:
 
 The manifest's own SHA-256 digest identifies the artifact. A job refers to that digest.
 
-The client creates the manifest and refuses products that contain a link or any other entry that is not a regular file or a directory. The format has no way to describe one.
+The client creates the manifest. It lists only the `.xctestrun` file and the apps that this file names, with every file in them. Empty directories get lost. The client refuses products that contain a link or any other entry that is not a regular file or a directory. The format has no way to describe one.
 
 ### Transfer
 

@@ -22,6 +22,8 @@ public enum CommandStatus {
   public static func code(for error: any Error) -> Int32 {
     switch error {
     case let failure as ClientFailure where failure.isUnavailable: unavailable
+    // The upload failed, and the next one can succeed.
+    case ProductsProblem.changed: unavailable
     case is CancellationError: cancelled
     default: internalError
     }

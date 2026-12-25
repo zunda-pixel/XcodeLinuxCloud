@@ -8,11 +8,14 @@ struct TextTests {
   @Test(
     "Text cannot change what a terminal shows",
     arguments: [
-      ("plain text, 日本語 👍", "plain text, 日本語 👍"), ("\u{1B}[2Ja\u{7}", "[2Ja"),
+      ("plain text, 日本語 👍", "plain text, 日本語 👍"), ("ကြွေး ပြုံ့", "ကြွေး ပြုံ့"), ("\u{1B}[2Ja\u{7}", "[2Ja"),
       ("a\u{9B}31mb", "a31mb"), ("a\r\nb\tc", "a  b c"), ("a\u{202E}b\u{2066}c", "abc"),
       ("a\u{2028}b\u{85}c", "a b c"), ("a\u{200B}\u{FEFF}b", "ab"), ("a\u{E000}b\0", "ab"),
       ("a\u{2800}\u{3164}\u{034F}\u{13440}b", "ab"),
-      ("a" + String(repeating: "\u{301}", count: 40) + "b", "a\u{301}\u{301}\u{301}b"),
+      (
+        "a" + String(repeating: "\u{301}", count: 40) + "b",
+        "a" + String(repeating: "\u{301}", count: 6) + "b"
+      ),
       (String(repeating: "a", count: 3000), String(repeating: "a", count: 2000) + "…"),
     ])
   func neutralized(text: String, result: String) {

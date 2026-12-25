@@ -3,7 +3,8 @@ import Testing
 
 @testable import XcodeLinuxCloudCore
 
-/// The settings imitate the sample files in go-ios. No file from a current Xcode was available.
+/// The settings imitate the sample files in go-ios. ``currentXcode(_:)`` adds what Xcode 26.2 to 26.4
+/// wrote into files for devices that are public on GitHub, and what public files from Xcode 27 add.
 @Suite("Settings in an .xctestrun file")
 struct XCTestRunFileTests {
   static let unitTest: [String: any Sendable] = [
@@ -104,6 +105,92 @@ struct XCTestRunFileTests {
     #expect(file.uiTargetAppPath?.string == "Debug-iphoneos/App.app")
   }
 
+  /// Adds the settings that a current Xcode writes for a new project.
+  static func currentXcode(_ target: [String: any Sendable]) -> [String: any Sendable] {
+    let isUITest = target["IsUITestBundle"] != nil
+    let checker = [
+      "DYLD_INSERT_LIBRARIES": "/usr/lib/libRPAC.dylib",
+      "PERFC_ENABLE_EXTENDED_DIAGNOSTIC_FORMAT": "1", "PERFC_ENABLE_PROFILE_MODE": "1",
+      "PERFC_RESET_INSERT_LIBRARIES": "1", "PERFC_SUPPRESS_SYSTEM_REPORTS": "1",
+    ]
+    let names = ["XCODE_SCHEME_NAME": "App", "XCODE_TEST_PLAN_NAME": "App"]
+    var testing = names.merging(["PERFC_SUPPRESS_SYSTEM_REPORTS": "1"]) { $1 }
+    let inject = "__TESTHOST__/Frameworks/libXCTestBundleInject.dylib:"
+    testing["DYLD_INSERT_LIBRARIES"] = (isUITest ? "" : inject) + "/usr/lib/libRPAC.dylib"
+    if !isUITest { testing["XCInjectBundleInto"] = "unused" }
+    var result = target
+    result["EnvironmentVariables"] = [
+      "APP_DISTRIBUTOR_ID_OVERRIDE": "com.apple.AppStore", "IDE_CHOSEN_LOGGING_METHOD": "1",
+      "OS_ACTIVITY_DT_MODE": "YES", "SQLITE_ENABLE_THREAD_ASSERTIONS": "1", "TERM": "dumb",
+    ].merging(checker) { $1 }
+    result["TestingEnvironmentVariables"] = testing
+    result["IsMemoryTaggingAddressSanitizerEnabled"] = false
+    result["TestInteropMode"] = "complete"
+    result["RunOrder"] = isUITest ? 1 : 0
+    if !isUITest { result["InProcessParallelizationEnabled"] = false }
+    result["ProcessNamesForCrashReportCollection"] = ["App"]
+    if isUITest {
+      result["UITargetAppEnvironmentVariables"] = names.merging(
+        ["APP_DISTRIBUTOR_ID_OVERRIDE": "com.apple.AppStore"]) { $1 }
+      result["UITargetAppPerformanceAntipatternCheckerEnabled"] = true
+    }
+    return result
+  }
+
+  @Test("What Xcode 26 and 27 write is accepted, without the diagnostics for go-ios")
+  func currentXcode() throws {
+    let unitTest = try read(version2([Self.currentXcode(Self.unitTest)]))
+    #expect(unitTest.environment.isEmpty)
+    let uiTest = try read(version2([Self.currentXcode(Self.uiTest)]))
+    // go-ios would let its own libraries be replaced.
+    #expect(
+      Set(uiTest.environment.keys) == [
+        "APP_DISTRIBUTOR_ID_OVERRIDE", "IDE_CHOSEN_LOGGING_METHOD", "OS_ACTIVITY_DT_MODE",
+        "SQLITE_ENABLE_THREAD_ASSERTIONS", "TERM", "XCODE_SCHEME_NAME", "XCODE_TEST_PLAN_NAME",
+      ])
+    for change in [
+      ["IsMemoryTaggingAddressSanitizerEnabled": true], ["UseUITargetAppProvidedByTests": true],
+      ["InProcessParallelizationEnabled": true],
+    ] { expectRefusal(.unsupportedSetting(change.keys.first!), change, base: Self.uiTest) }
+    #expect(throws: Never.self) {
+      try read(version2([Self.unitTest.merging(["TestInteropMode": "limited"]) { $1 }]))
+    }
+    for mode in ["none", "strict", ""] {
+      expectRefusal(.unsupportedSetting("TestInteropMode"), ["TestInteropMode": mode])
+    }
+    // A sanitizer next to Xcode's own library.
+    for base in [Self.unitTest, Self.uiTest] {
+      expectRefusal(
+        .unsupportedSetting("EnvironmentVariables.DYLD_INSERT_LIBRARIES"),
+        [
+          "EnvironmentVariables": [
+            "DYLD_INSERT_LIBRARIES": "/usr/lib/libRPAC.dylib:libclang_rt.asan_ios.dylib"
+          ]
+        ], base: base)
+    }
+  }
+
+  @Test("Only the targets of enabled configurations count")
+  func disabledConfiguration() throws {
+    func file(_ configurations: [(isEnabled: any Sendable, target: [String: any Sendable])]) throws
+      -> XCTestRunFile
+    {
+      var root = version2([])
+      root["TestConfigurations"] = configurations.map {
+        ["Name": "A", "IsEnabled": $0.isEnabled, "TestTargets": [$0.target]]
+          as [String: any Sendable]
+      }
+      return try read(root)
+    }
+    #expect(try !file([(true, Self.unitTest), (false, Self.uiTest)]).isUITest)
+    #expect(throws: XCTestRunFile.Refusal.notExactlyOneTarget(0)) {
+      try file([(false, Self.unitTest)])
+    }
+    #expect(throws: XCTestRunFile.Refusal.invalidValue("IsEnabled")) {
+      try file([("NO", Self.unitTest)])
+    }
+  }
+
   @Test("Paths are relative to the directory of the .xctestrun file")
   func subdirectory() throws {
     var fixture = ArtifactFixture()
@@ -139,7 +226,7 @@ struct XCTestRunFileTests {
     expectRefusal(.unsupportedSetting("TestLanguage"), ["TestLanguage": "ja"])
     expectRefusal(.unsupportedSetting("TestRegion"), ["TestRegion": "JP"])
     expectRefusal(.unsupportedSetting("TestTimeoutsEnabled"), ["TestTimeoutsEnabled": true])
-    expectRefusal(.unsupportedSetting("RunOrder"), ["RunOrder": 1])
+    expectRefusal(.unsupportedSetting("RunOrder"), ["RunOrder": "random"])
     expectRefusal(
       .unsupportedSetting("UITargetAppCommandLineArguments"),
       ["UITargetAppCommandLineArguments": ["-reset"]], base: Self.uiTest)
@@ -307,7 +394,9 @@ struct XCTestRunFileTests {
       .unknownSetting(#"\u{202E}"# + String(repeating: "x", count: 99)),
       ["\u{202E}" + String(repeating: "x", count: 5_000): true])
     expectRefusal(
-      .unknownSetting("a" + String(repeating: "\u{301}", count: 99)),
+      .unknownSetting(
+        "a" + String(repeating: "\u{301}", count: 6)
+          + String(repeating: #"\u{301}"#, count: 93)),
       ["a" + String(repeating: "\u{301}", count: 5_000): true])
   }
 

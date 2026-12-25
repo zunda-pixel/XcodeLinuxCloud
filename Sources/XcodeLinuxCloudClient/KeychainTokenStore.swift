@@ -6,7 +6,9 @@
 
   /// Keeps the token in the Keychain of the user (ADR-0007).
   struct KeychainTokenStore: TokenStore {
-    private static let service = "XcodeLinuxCloud"
+    /// Every item with this name belongs to `xlc`, and `removeAll` deletes them all. This includes a
+    /// pairing in another configuration directory, because an item does not tell its directory.
+    private static let service = "XcodeLinuxCloud xlc client token"
 
     /// One item for each certificate, so that a token can never reach another coordinator.
     private func query(for coordinator: PairedCoordinator) -> [String: Any] {

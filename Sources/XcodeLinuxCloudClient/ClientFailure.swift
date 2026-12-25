@@ -28,6 +28,19 @@ public enum ClientFailure: Error, Hashable, Sendable, CustomStringConvertible {
     [.unavailable, .internalError, .limitReached, .tooSlow].contains(code)
   }
 
+  private static func description(of limit: APIError.Limit?) -> String {
+    switch limit {
+    case .space, .files, .manifests:
+      """
+      The coordinator has no more room for the products of this machine (\(limit!.rawValue)). This \
+      version cannot remove old ones yet.
+      """
+    case .freeSpace: "The disk of the PC is almost full."
+    case .uploads: "Too many uploads run at the same time. Try again when another one has ended."
+    default: "The coordinator has reached a limit\(limit.map { " (\($0.rawValue))" } ?? "")."
+    }
+  }
+
   public var description: String {
     switch self {
     case .notPaired:
@@ -51,8 +64,9 @@ public enum ClientFailure: Error, Hashable, Sendable, CustomStringConvertible {
       case .unauthorized:
         "The coordinator does not accept the token of this machine. Pair it again."
       case .unknownJob: "There is no such job."
-      case .limitReached:
-        "The coordinator has reached a limit\(error.limit.map { " (\($0.rawValue))" } ?? "")."
+      case .limitReached: Self.description(of: error.limit)
+      case .tooSlow:
+        "The network is too slow. The coordinator expects about one megabyte per second."
       default:
         "The coordinator refused the request: \(error.code.rawValue)"
           + (error.detail.map { " (\($0.neutralizedForTerminal))" } ?? "")

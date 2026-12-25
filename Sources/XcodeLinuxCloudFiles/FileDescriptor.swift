@@ -49,6 +49,52 @@ package struct FileDescriptor: ~Copyable {
     return false
   }
 
+  /// Resolves links and `..` like the system does. `URL` resolves `..` before it looks for links.
+  package static func realPath(_ path: String) throws -> String {
+    guard let result = realpath(path, nil) else { throw SystemError("Looking for a file") }
+    defer { free(result) }
+    guard let path = String(validatingCString: result) else {
+      throw SystemError("Reading a file name", code: EILSEQ)
+    }
+    return path
+  }
+
+  package enum Kind: Sendable {
+    case file, directory
+    /// A link, a pipe, a socket, or a device.
+    case other
+  }
+
+  package static func kind(of path: String) throws -> Kind {
+    var status = stat()
+    guard lstat(path, &status) == 0 else { throw SystemError("Looking for a file") }
+    return switch status.st_mode & S_IFMT {
+    case S_IFREG: .file
+    case S_IFDIR: .directory
+    default: .other
+    }
+  }
+
+  /// The names in a directory. Fails if one is not valid UTF-8, because no string could name it.
+  package static func names(in directory: String) throws -> [String] {
+    guard let stream = opendir(directory) else { throw SystemError("Opening a directory") }
+    defer { closedir(stream) }
+    var names: [String] = []
+    while true {
+      errno = 0
+      guard let entry = readdir(stream) else {
+        guard errno == 0 else { throw SystemError("Reading a directory") }
+        return names.sorted()
+      }
+      // `FileManager` replaces the invalid bytes, and the result names no file or another one.
+      let name = withUnsafeBytes(of: &entry.pointee.d_name) {
+        String(validatingCString: $0.baseAddress!.assumingMemoryBound(to: CChar.self))
+      }
+      guard let name else { throw SystemError("Reading a file name", code: EILSEQ) }
+      if name != "." && name != ".." { names.append(name) }
+    }
+  }
+
   /// Returns the owner of a directory that nobody else can enter, and of the socket in it.
   package static func owner(
     ofPrivateDirectory directory: String, containingSocket socket: String
