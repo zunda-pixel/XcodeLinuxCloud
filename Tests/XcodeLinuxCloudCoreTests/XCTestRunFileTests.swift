@@ -246,6 +246,15 @@ struct XCTestRunFileTests {
     ]
     #expect(throws: Never.self) { try read(version2([Self.unitTest.merging(names) { $1 }])) }
     expectRefusal(.unsupportedSetting("ProductModuleName"), names, base: Self.uiTest)
+    // Swift treats both spellings as equal, but go-ios does not.
+    var fixture = ArtifactFixture()
+    fixture.files.append("Debug-iphoneos/AppUITests-Runner.app/PlugIns/\u{E9}.xctest/Info.plist")
+    let spellings = [
+      "ProductModuleName": "e\u{301}", "TestBundlePath": "__TESTHOST__/PlugIns/\u{E9}.xctest",
+    ]
+    #expect(throws: XCTestRunFile.Refusal.unsupportedSetting("ProductModuleName")) {
+      try read(version2([Self.uiTest.merging(spellings) { $1 }]), fixture: fixture)
+    }
   }
 
   @Test(
@@ -396,8 +405,8 @@ struct XCTestRunFileTests {
     expectRefusal(
       .unknownSetting(
         "a" + String(repeating: "\u{301}", count: 6)
-          + String(repeating: #"\u{301}"#, count: 93)),
-      ["a" + String(repeating: "\u{301}", count: 5_000): true])
+          + String(repeating: #"\u{301}"#, count: 24)),
+      ["a" + String(repeating: "\u{301}", count: 30): true])
   }
 
   @Test("An invisible character in the name of the test bundle is visible when printed")

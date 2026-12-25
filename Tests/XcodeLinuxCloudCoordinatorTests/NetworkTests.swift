@@ -1157,6 +1157,22 @@ struct NetworkAccessTests {
     }
   }
 
+  @Test("A client cannot keep the coordinator busy with many combining marks")
+  func marks() async throws {
+    try await withServer { server async throws in
+      // About as much as the limits of the fixture allow.
+      for (path, size) in [("v1/artifacts/", 90_000), ("v1/jobs", 1800)] {
+        let key = "a" + String(repeating: "\u{301}\u{323}", count: size / 4)
+        let data = Data(#"{"\#(key)":0}"#.utf8)
+        let isJob = path.hasSuffix("jobs")
+        let answer = try await server.send(
+          isJob ? "POST" : "PUT", isJob ? path : path + "\(ContentDigest(of: data))",
+          body: .bytes(data))
+        #expect(answer.error == (isJob ? .malformedRequest : .manifestRejected))
+      }
+    }
+  }
+
   @Test("Strangers cannot take all connections, and paired clients do not count as strangers")
   func strangers() async throws {
     try await withServer {

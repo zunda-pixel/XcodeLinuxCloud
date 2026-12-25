@@ -110,7 +110,7 @@ public struct ArtifactManifest: Hashable, Sendable {
     do {
       let decoder = JSONDecoder()
       // Read the version first. Another version may have other fields.
-      let version = try decoder.decode(FormatVersion.self, from: data).formatVersion
+      let version = try decoder.decode(FormatVersion.self, untrusted: data).formatVersion
       guard version == Self.formatVersion else { throw Rejection.unknownFormatVersion(version) }
       content = try decoder.decode(Content.self, from: data)
     } catch let rejection as Rejection {

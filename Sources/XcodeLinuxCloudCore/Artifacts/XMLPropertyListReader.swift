@@ -140,7 +140,8 @@ struct XMLPropertyListReader {
     }
     try close(tag)
     guard let text = String(bytes: content, encoding: .utf8),
-      text.utf8.elementsEqual(content), text.unicodeScalars.allSatisfy(Self.isAllowed)
+      text.utf8.elementsEqual(content), text.unicodeScalars.allSatisfy(Self.isAllowed),
+      text.hasBoundedMarks
     else { throw .malformed }
     return text
   }

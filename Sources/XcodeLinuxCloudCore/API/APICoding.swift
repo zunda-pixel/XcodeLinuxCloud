@@ -8,9 +8,10 @@ public enum APICoding {
     return try encoder.encode(value)
   }
 
+  /// The data can come from anybody.
   public static func decode<Value: Decodable>(_ type: Value.Type, from data: Data) throws -> Value {
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
-    return try decoder.decode(type, from: data)
+    return try decoder.decode(type, untrusted: data)
   }
 }

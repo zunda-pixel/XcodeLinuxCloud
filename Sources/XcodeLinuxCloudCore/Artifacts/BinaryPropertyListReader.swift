@@ -126,7 +126,7 @@ struct BinaryPropertyListReader {
       }
       let string = String(decoding: units, as: UTF16.self)
       // Decoding replaces a lone surrogate, which would hide that the name was invalid.
-      guard string.utf16.elementsEqual(units) else { throw .malformed }
+      guard string.utf16.elementsEqual(units), string.hasBoundedMarks else { throw .malformed }
       return .string(string)
     case 0xA:
       guard remainingDepth > 0 else { throw .tooDeep }
