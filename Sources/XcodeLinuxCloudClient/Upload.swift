@@ -116,12 +116,15 @@ extension CoordinatorConnection {
 
   /// Submits a job. This must not be repeated, because the coordinator would run the tests twice.
   public func submit(_ request: JobRequest, token: Secret) async throws -> JobStatus {
-    let response = try await execute(
-      .POST, "v1/jobs", token: token, body: .bytes(try APICoding.encode(request)))
-    guard (200..<300).contains(response.status.code) else {
-      throw ClientFailure.refused(try await error(response))
+    let body = try APICoding.encode(request)
+    // The coordinator refuses a request without a place before it reads the job.
+    return try await waitingForPlace {
+      let response = try await execute(.POST, "v1/jobs", token: token, body: .bytes(body))
+      guard (200..<300).contains(response.status.code) else {
+        throw ClientFailure.refused(try await error(response))
+      }
+      return try await answer(JobStatus.self, of: response)
     }
-    return try await answer(JobStatus.self, of: response)
   }
 }
 

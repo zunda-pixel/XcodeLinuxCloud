@@ -18,7 +18,8 @@ final class ProductsFixture: Sendable {
     try write("\(Self.app)/Info.plist", Self.info("com.example.App", minimum: "18.0"))
     try write("\(Self.app)/App", Data("program".utf8), mode: 0o755)
     // The same content twice. The coordinator needs it only once.
-    try write("\(Self.app)/en.lproj/Text.strings", Data("text".utf8))
+    // Only the right of the owner makes a file executable.
+    try write("\(Self.app)/en.lproj/Text.strings", Data("text".utf8), mode: 0o655)
     try write("\(Self.app)/ja.lproj/Text.strings", Data("text".utf8))
     let identifier = "com.example.AppUITests.xctrunner"
     try write("\(Self.runner)/Info.plist", Self.info(identifier, minimum: "18.2"))
@@ -199,6 +200,15 @@ struct ProductsTests {
       #expect(try Products(at: link).manifest.files.count == 7)
       try FileManager.default.removeItem(at: link)
     }
+    // The system goes to the target of the link first.
+    try FileManager.default.createSymbolicLink(
+      atPath: link.path(), withDestinationPath: fixture.url(ProductsFixture.app).path())
+    let path = link.path() + "/../../App.xctestrun"
+    #expect(try Products(at: URL(filePath: path)).manifest.files.count == 7)
+    try FileManager.default.removeItem(at: link)
+    try FileManager.default.createSymbolicLink(
+      atPath: link.path(), withDestinationPath: fixture.url("nothing").path())
+    #expect(throws: ProductsProblem.notFound) { try Products(at: link) }
     #expect(throws: ProductsProblem.notExactlyOneTestRun(0)) {
       try Products(at: fixture.url("\(ProductsFixture.app)/App"))
     }
@@ -340,11 +350,11 @@ struct ProductsUploadTests {
   /// Uploads the products to a coordinator that gives these answers to the manifest, one after the
   /// other. The last one repeats.
   private func upload(
-    _ products: Products, answers: [APIError?], fileAnswers: [APIError?] = [nil]
+    _ products: Products, answers: [APIError?], fileAnswers: [APIError?] = [nil],
+    files paths: NIOLockedValueBox<[String]> = .init([])
   ) async throws -> (parts: [UploadPart], files: [String]) {
     let manifests = NIOLockedValueBox(answers)
     let files = NIOLockedValueBox(fileAnswers)
-    let paths = NIOLockedValueBox<[String]>([])
     @Sendable func next(_ answers: NIOLockedValueBox<[APIError?]>) -> FakeCoordinator.Reply {
       let error = answers.withLockedValue { $0.count > 1 ? $0.removeFirst() : $0[0] }
       guard let error else { return (.ok, Data()) }
@@ -390,14 +400,16 @@ struct ProductsUploadTests {
     let fixture = try ProductsFixture()
     let products = try Products(at: fixture.root)
     let digest = products.manifest.files[0].sha256
-    for answer in [
-      [], [ContentDigest(of: Data("strange".utf8))], [digest, digest],
+    for (answer, count) in [
+      ([], 0), ([ContentDigest(of: Data("strange".utf8))], 0), ([digest, digest], 0),
       // The same answer again after the file was sent.
-      [digest],
+      ([digest], 1),
     ] {
+      let files = NIOLockedValueBox<[String]>([])
       await #expect(throws: ClientFailure.unexpectedAnswer) {
-        try await upload(products, answers: [missing(answer)])
+        try await upload(products, answers: [missing(answer)], files: files)
       }
+      #expect(files.withLockedValue { $0.count } == count)
     }
   }
 
@@ -415,6 +427,24 @@ struct ProductsUploadTests {
         try await upload(products, answers: answers, fileAnswers: fileAnswers)
       }
     }
+    let attempts = NIOLockedValueBox(0)
+    let id = try products.manifest.encoded().id
+    let server = try await FakeCoordinator { _ in
+      attempts.withLockedValue { $0 += 1 }
+      return (.tooManyRequests, (try? APICoding.encode(busy)) ?? Data())
+    }
+    try await server.use { coordinator in
+      var limits = CoordinatorConnection.TimeLimits()
+      limits.otherUploads = .milliseconds(200)
+      limits.pauseBetweenAttempts = .milliseconds(10)
+      let request = JobRequest(work: .iOSDeviceTests(artifact: id, deviceRequirements: [:]))
+      await #expect(throws: ClientFailure.refused(busy)) {
+        try await CoordinatorConnection.withConnection(to: coordinator, limits: limits) {
+          try await $0.submit(request, token: Secret())
+        }
+      }
+    }
+    #expect(attempts.withLockedValue { $0 } > 1)
     // Waiting does not help here.
     let full = APIError(.limitReached, limit: .space)
     await #expect(throws: ClientFailure.refused(full)) {

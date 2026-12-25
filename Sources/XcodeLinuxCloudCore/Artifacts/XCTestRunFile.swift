@@ -246,11 +246,18 @@ public struct XCTestRunFile: Hashable, Sendable {
     // Dropping these is harmless only while they have their default value.
     case "TestLanguage", "TestRegion", "UITargetAppCommandLineArguments":
       guard value.isEmpty else { throw .unsupportedSetting(name) }
-    case "IsMemoryTaggingAddressSanitizerEnabled", "TestTimeoutsEnabled",
+    case "InProcessParallelizationEnabled", "IsMemoryTaggingAddressSanitizerEnabled",
+      "TestTimeoutsEnabled",
       "UseUITargetAppProvidedByTests":
       guard value == .boolean(false) else { throw .unsupportedSetting(name) }
+    case "TestInteropMode":
+      // Without the setting, tests run as with "limited". Both report a failed `#expect` in an
+      // XCTest. They differ only for tests written with Swift Testing, which are not supported yet
+      // (ADR-0005).
+      guard ["complete", "limited"].contains(value.string) else { throw .unsupportedSetting(name) }
     case "RunOrder":
-      guard value == .integer(0) else { throw .unsupportedSetting(name) }
+      // A number is the place of the target among several ones. "random" shuffles the tests.
+      guard case .integer = value else { throw .unsupportedSetting(name) }
 
     default:
       throw .unknownSetting(excerpt(name))

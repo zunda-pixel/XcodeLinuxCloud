@@ -49,6 +49,16 @@ package struct FileDescriptor: ~Copyable {
     return false
   }
 
+  /// Resolves links and `..` like the system does. `URL` resolves `..` before it looks for links.
+  package static func realPath(_ path: String) throws -> String {
+    guard let result = realpath(path, nil) else { throw SystemError("Looking for a file") }
+    defer { free(result) }
+    guard let path = String(validatingCString: result) else {
+      throw SystemError("Reading a file name", code: EILSEQ)
+    }
+    return path
+  }
+
   package enum Kind: Sendable {
     case file, directory
     /// A link, a pipe, a socket, or a device.

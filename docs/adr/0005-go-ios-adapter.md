@@ -81,7 +81,14 @@ go-ios ignores most settings, and Xcode writes many of them into every file. The
 | Known to be harmless if ignored | Attachment lifetime, Xcode's own environment variables such as `OS_ACTIVITY_DT_MODE`, and the checkers for the main thread and for performance that it turns on by default | Accept. Leave out the libraries and variables of the checkers in the file for go-ios |
 | Changes what the test does | Environment variables that the user set for unit tests, arguments or environment variables for the app under a UI test, a module name of a UI test that differs from the file name of its bundle, another language or region | Refuse, and name the setting |
 
-A setting in none of the groups is refused, so a new Xcode version cannot change a run silently. The groups cover what Xcode 26.2 to 26.4 wrote into files for devices that are public on GitHub. Issue #5 confirms them with Xcode 27.
+A setting in none of the groups is refused, so a new Xcode version cannot change a run silently. The groups cover what Xcode 26.2 to 26.4 wrote into files for devices that are public on GitHub, and the settings that public files from Xcode 27 add. Issue #5 confirms them with a build of our own.
+
+Two accepted settings need care later:
+
+- Xcode 27 writes `TestInteropMode`. go-ios drops it, and Swift Testing then uses `limited`. For an XCTest, `limited` and `complete` give the same result. In a test written with Swift Testing, a failed `XCTAssert` is only a warning in `limited`. Supporting such tests therefore needs a way to pass the mode on, or a failure could count as passed. `none` and `strict` are refused.
+- go-ios always loads the main thread checker and lets it end the process at a report, by reading its source. A problem that Xcode only shows can therefore fail a run. It cannot make a failed test pass.
+
+UI tests that choose their app themselves (`UseUITargetAppProvidedByTests`) are refused until issue #5 has tried one.
 
 Until issue #5 shows that go-ios reports them, tests written with Swift Testing are not supported. Without that check, a run could count as `passed` although some of its tests never appeared.
 

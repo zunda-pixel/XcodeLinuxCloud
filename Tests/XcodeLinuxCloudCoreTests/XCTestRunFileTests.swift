@@ -4,7 +4,7 @@ import Testing
 @testable import XcodeLinuxCloudCore
 
 /// The settings imitate the sample files in go-ios. ``currentXcode(_:)`` adds what Xcode 26.2 to 26.4
-/// wrote into files for devices that are public on GitHub. No file from Xcode 27 was available.
+/// wrote into files for devices that are public on GitHub, and what public files from Xcode 27 add.
 @Suite("Settings in an .xctestrun file")
 struct XCTestRunFileTests {
   static let unitTest: [String: any Sendable] = [
@@ -125,6 +125,9 @@ struct XCTestRunFileTests {
     ].merging(checker) { $1 }
     result["TestingEnvironmentVariables"] = testing
     result["IsMemoryTaggingAddressSanitizerEnabled"] = false
+    result["TestInteropMode"] = "complete"
+    result["RunOrder"] = isUITest ? 1 : 0
+    if !isUITest { result["InProcessParallelizationEnabled"] = false }
     result["ProcessNamesForCrashReportCollection"] = ["App"]
     if isUITest {
       result["UITargetAppEnvironmentVariables"] = names.merging(
@@ -134,7 +137,7 @@ struct XCTestRunFileTests {
     return result
   }
 
-  @Test("What Xcode 26 writes is accepted, without its diagnostics for go-ios")
+  @Test("What Xcode 26 and 27 write is accepted, without the diagnostics for go-ios")
   func currentXcode() throws {
     let unitTest = try read(version2([Self.currentXcode(Self.unitTest)]))
     #expect(unitTest.environment.isEmpty)
@@ -147,7 +150,14 @@ struct XCTestRunFileTests {
       ])
     for change in [
       ["IsMemoryTaggingAddressSanitizerEnabled": true], ["UseUITargetAppProvidedByTests": true],
+      ["InProcessParallelizationEnabled": true],
     ] { expectRefusal(.unsupportedSetting(change.keys.first!), change, base: Self.uiTest) }
+    #expect(throws: Never.self) {
+      try read(version2([Self.unitTest.merging(["TestInteropMode": "limited"]) { $1 }]))
+    }
+    for mode in ["none", "strict", ""] {
+      expectRefusal(.unsupportedSetting("TestInteropMode"), ["TestInteropMode": mode])
+    }
     // A sanitizer next to Xcode's own library.
     for base in [Self.unitTest, Self.uiTest] {
       expectRefusal(
@@ -216,7 +226,7 @@ struct XCTestRunFileTests {
     expectRefusal(.unsupportedSetting("TestLanguage"), ["TestLanguage": "ja"])
     expectRefusal(.unsupportedSetting("TestRegion"), ["TestRegion": "JP"])
     expectRefusal(.unsupportedSetting("TestTimeoutsEnabled"), ["TestTimeoutsEnabled": true])
-    expectRefusal(.unsupportedSetting("RunOrder"), ["RunOrder": 1])
+    expectRefusal(.unsupportedSetting("RunOrder"), ["RunOrder": "random"])
     expectRefusal(
       .unsupportedSetting("UITargetAppCommandLineArguments"),
       ["UITargetAppCommandLineArguments": ["-reset"]], base: Self.uiTest)

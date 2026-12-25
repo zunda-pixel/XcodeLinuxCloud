@@ -49,14 +49,15 @@ public struct Products: Sendable {
   private static func findTestRun(at url: URL) throws -> (root: String, name: String) {
     let suffix = ".xctestrun"
     // The user may choose a link. Only the products themselves must not contain one.
-    let url = url.absoluteURL.resolvingSymlinksInPath()
-    let path = url.path(percentEncoded: false)
-    guard try FileDescriptor.exists(path) else { throw ProductsProblem.notFound }
+    let path: String
+    do { path = try FileDescriptor.realPath(url.path(percentEncoded: false)) } catch let error
+      as SystemError where [ENOENT, ENOTDIR].contains(error.code)
+    { throw ProductsProblem.notFound }
     if try FileDescriptor.kind(of: path) != .directory {
-      guard url.lastPathComponent.hasSuffix(suffix) else {
+      guard path.hasSuffix(suffix), let slash = path.lastIndex(of: "/") else {
         throw ProductsProblem.notExactlyOneTestRun(0)
       }
-      return (url.deletingLastPathComponent().path(percentEncoded: false), url.lastPathComponent)
+      return (String(path[..<slash]), String(path[path.index(after: slash)...]))
     }
     let names = try FileDescriptor.names(in: path).filter { $0.hasSuffix(suffix) }
     guard let name = names.first, names.count == 1 else {
