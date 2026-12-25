@@ -44,8 +44,8 @@ Logs, and any results collected so far, are kept and shown for every outcome. Af
 | 1 | `testsFailed`, and nothing else |
 | 64 | Wrong command-line usage |
 | 65 | `buildFailed`, or `xcodebuild` failed on the Mac before a job existed |
-| 69 | `infrastructureError`, a failed upload, or a coordinator that cannot be reached |
-| 70 | Any other error in the CLI |
+| 69 | `infrastructureError`, a failed upload, or a coordinator that cannot be reached or cannot answer at the moment |
+| 70 | Any other error in the CLI, such as a machine that is not paired, a request that the coordinator refuses, or output that cannot be written |
 | 124 | `timedOut` |
 | 130 | `cancelled` |
 

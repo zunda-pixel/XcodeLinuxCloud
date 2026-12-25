@@ -2,20 +2,26 @@
   import Foundation
   import Security
   import XcodeLinuxCloudCore
+  import XcodeLinuxCloudFiles
 
   /// Keeps the token in the Keychain of the user (ADR-0007).
   struct KeychainTokenStore: TokenStore {
-    /// One item for each certificate, because a new certificate comes with a new token.
+    private static let service = "XcodeLinuxCloud"
+
+    /// One item for each certificate, so that a token can never reach another coordinator.
     private func query(for coordinator: PairedCoordinator) -> [String: Any] {
       [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "XcodeLinuxCloud",
+        kSecAttrService as String: Self.service,
         kSecAttrAccount as String:
           ContentDigest(of: Data(coordinator.certificate.utf8)).hexadecimal,
+        kSecAttrSynchronizable as String: false,
       ]
     }
 
-    func load(for coordinator: PairedCoordinator) throws -> Secret? {
+    func load(
+      for coordinator: PairedCoordinator, in directory: StorageDirectory
+    ) throws -> Secret? {
       var query = query(for: coordinator)
       query[kSecReturnData as String] = true
       query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -28,8 +34,9 @@
       return Secret(text: String(decoding: data, as: UTF8.self))
     }
 
-    func save(_ token: Secret, for coordinator: PairedCoordinator) throws {
-      try remove(for: coordinator)
+    func save(
+      _ token: Secret, for coordinator: PairedCoordinator, in directory: StorageDirectory
+    ) throws {
       var query = query(for: coordinator)
       query[kSecAttrLabel as String] = "Token for the coordinator of XcodeLinuxCloud"
       query[kSecValueData as String] = Data(token.text.utf8)
@@ -37,11 +44,20 @@
       guard status == errSecSuccess else { throw PairingStoreError.keychain(status) }
     }
 
-    func remove(for coordinator: PairedCoordinator) throws {
-      let status = SecItemDelete(query(for: coordinator) as CFDictionary)
-      guard status == errSecSuccess || status == errSecItemNotFound else {
-        throw PairingStoreError.keychain(status)
+    /// Does not read the tokens, so it works even if the user refuses that.
+    func removeAll(in directory: StorageDirectory) throws -> Bool {
+      let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: Self.service,
+        kSecAttrSynchronizable as String: false,
+      ]
+      // Depending on the Keychain, one call deletes one item or all of them.
+      for count in 0..<100 {
+        let status = SecItemDelete(query as CFDictionary)
+        if status == errSecItemNotFound { return count > 0 }
+        guard status == errSecSuccess else { throw PairingStoreError.keychain(status) }
       }
+      return true
     }
   }
 #endif

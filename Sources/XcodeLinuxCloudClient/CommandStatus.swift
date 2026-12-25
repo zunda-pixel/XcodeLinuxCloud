@@ -21,7 +21,7 @@ public enum CommandStatus {
 
   public static func code(for error: any Error) -> Int32 {
     switch error {
-    case is ClientFailure: unavailable
+    case let failure as ClientFailure where failure.isUnavailable: unavailable
     case is CancellationError: cancelled
     default: internalError
     }

@@ -11,7 +11,15 @@ import XcodeLinuxCloudCore
 public struct CoordinatorConnection: Sendable {
   private static let maximumAnswer = 16 << 20
 
+  struct TimeLimits {
+    /// A little more than the coordinator allows for a pairing.
+    var pairing = Duration.seconds(11 * 60)
+    /// For an answer after its beginning.
+    var answer = Duration.seconds(60)
+  }
+
   private let coordinator: PairedCoordinator
+  private let limits: TimeLimits
   private let http: HTTPClient
 
   /// Runs the operation with a connection and closes it afterwards.
@@ -19,7 +27,14 @@ public struct CoordinatorConnection: Sendable {
     to coordinator: PairedCoordinator,
     _ operation: @Sendable (CoordinatorConnection) async throws -> Result
   ) async throws -> Result {
-    let connection = try CoordinatorConnection(coordinator)
+    try await withConnection(to: coordinator, limits: TimeLimits(), operation)
+  }
+
+  static func withConnection<Result: Sendable>(
+    to coordinator: PairedCoordinator, limits: TimeLimits,
+    _ operation: @Sendable (CoordinatorConnection) async throws -> Result
+  ) async throws -> Result {
+    let connection = try CoordinatorConnection(coordinator, limits: limits)
     do {
       let result = try await operation(connection)
       try await connection.http.shutdown()
@@ -30,11 +45,15 @@ public struct CoordinatorConnection: Sendable {
     }
   }
 
-  private init(_ coordinator: PairedCoordinator) throws {
+  private init(_ coordinator: PairedCoordinator, limits: TimeLimits) throws {
     self.coordinator = coordinator
+    self.limits = limits
     var tls = TLSConfiguration.makeClientConfiguration()
-    tls.trustRoots = .certificates(
-      try NIOSSLCertificate.fromPEMBytes(Array(coordinator.certificate.utf8)))
+    guard
+      let certificates = try? NIOSSLCertificate.fromPEMBytes(Array(coordinator.certificate.utf8)),
+      certificates.count == 1
+    else { throw ClientFailure.damagedCertificate }
+    tls.trustRoots = .certificates(certificates)
     tls.certificateVerification = .fullVerification
     tls.minimumTLSVersion = .tlsv13
     var configuration = HTTPClient.Configuration(tlsConfiguration: tls)
@@ -60,7 +79,7 @@ public struct CoordinatorConnection: Sendable {
   ///
   /// - Parameter onCode: Shows the code that the owner has to type on the PC.
   public func pair(
-    _ secret: Secret, name: MachineName, onCode: @Sendable (PairingCode) -> Void
+    _ secret: Secret, name: MachineName, onCode: @escaping @Sendable (PairingCode) -> Void
   ) async throws -> Secret {
     let nonce = PairingNonce()
     let body = try APICoding.encode(PairingRequest(secret: secret, nonce: nonce, name: name))
@@ -69,21 +88,36 @@ public struct CoordinatorConnection: Sendable {
       throw ClientFailure.pairing(try await error(response).code)
     }
     let lines = response.body.map(\.readableBytesView).byteLines(upTo: 1 << 16)
-    var hasCode = false
     do {
-      for try await line in lines {
-        switch try Self.decode(PairingAnswer.self, from: Data(line.utf8)) {
-        case .nonce(let other) where !hasCode:
-          hasCode = true
-          onCode(PairingCode(secret: secret, clientNonce: nonce, coordinatorNonce: other))
-        case .token(let token) where hasCode: return token
-        case .failed(let code): throw ClientFailure.pairing(code)
-        case .nonce, .token: throw ClientFailure.unexpectedAnswer
+      // The other side could fall silent without closing the connection.
+      let token = try await withTimeout(limits.pairing) {
+        try await Self.token(in: lines) {
+          onCode(PairingCode(secret: secret, clientNonce: nonce, coordinatorNonce: $0))
         }
       }
-    } catch let failure as ClientFailure { throw failure } catch {
+      guard let token else { throw ClientFailure.pairing(.pairingExpired) }
+      return token
+    } catch let failure as ClientFailure { throw failure } catch is LineTooLong {
+      throw ClientFailure.unexpectedAnswer
+    } catch {
       try Task.checkCancellation()
       throw unreachable(error)
+    }
+  }
+
+  private static func token(
+    in lines: AsyncThrowingStream<String, any Error>, onNonce: (PairingNonce) -> Void
+  ) async throws -> Secret {
+    var hasNonce = false
+    for try await line in lines {
+      switch try decode(PairingAnswer.self, from: Data(line.utf8)) {
+      case .nonce(let nonce) where !hasNonce:
+        hasNonce = true
+        onNonce(nonce)
+      case .token(let token) where hasNonce: return token
+      case .failed(let code): throw ClientFailure.pairing(code)
+      case .nonce, .token: throw ClientFailure.unexpectedAnswer
+      }
     }
     throw ClientFailure.unexpectedAnswer
   }
@@ -136,7 +170,13 @@ public struct CoordinatorConnection: Sendable {
 
   private func collect(_ response: HTTPClientResponse) async throws -> Data {
     do {
-      return Data(try await response.body.collect(upTo: Self.maximumAnswer).readableBytesView)
+      let body = try await withTimeout(limits.answer) {
+        try await response.body.collect(upTo: Self.maximumAnswer)
+      }
+      guard let body else { throw unreachable(TimeLimit()) }
+      return Data(body.readableBytesView)
+    } catch let failure as ClientFailure {
+      throw failure
     } catch is NIOTooManyBytesError {
       throw ClientFailure.unexpectedAnswer
     } catch {
@@ -147,6 +187,10 @@ public struct CoordinatorConnection: Sendable {
 
   private func error(_ response: HTTPClientResponse) async throws -> APIError {
     try Self.decode(APIError.self, from: try await collect(response))
+  }
+
+  private struct TimeLimit: Error, CustomStringConvertible {
+    var description: String { "The answer did not end in time" }
   }
 
   private func unreachable(_ error: any Error) -> ClientFailure {

@@ -46,7 +46,9 @@ public struct CoordinatorIdentity: Sendable {
     try create(in: directory, now: Date())
   }
 
-  static func create(in directory: URL, now: Date) throws -> CoordinatorIdentity {
+  static func create(
+    in directory: URL, now: Date, hostName: String = hostName
+  ) throws -> CoordinatorIdentity {
     // Two commands at once could otherwise both find nothing, and the second would replace the
     // identity of the first.
     // Opening a directory deletes the temporary files in it. They could belong to another command,

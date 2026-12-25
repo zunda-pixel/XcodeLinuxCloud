@@ -1,4 +1,7 @@
 import Foundation
+import NIOCore
+import NIOPosix
+import NIOSSL
 import Testing
 import XcodeLinuxCloudCore
 import XcodeLinuxCloudFiles
@@ -28,7 +31,11 @@ struct ClientTests {
       async let owner = {
         _ = try await server.pairing.request(for: offer)
         for await code in codes {
-          return try await server.pairing.accept(offer, code: code.description)
+          do { return try await server.pairing.accept(offer, code: code.description) } catch {
+            // The client would otherwise wait until the test runs out of time.
+            try await server.pairing.decline(offer)
+            throw error
+          }
         }
         throw CancellationError()
       }()
@@ -112,9 +119,154 @@ struct ClientTests {
   func exitCodes() {
     #expect(JobOutcome.allCases.filter { CommandStatus.code(for: $0) == 0 } == [.passed])
     #expect(JobOutcome.allCases.filter { CommandStatus.code(for: $0) == 1 } == [.testsFailed])
-    #expect(CommandStatus.code(for: ClientFailure.notPaired) == 69)
+    let coordinator = PairedCoordinator(
+      address: PrivateAddress("127.0.0.1")!, port: 1, certificate: "")
+    for failure in [
+      ClientFailure.unreachable(coordinator, reason: ""), .refused(APIError(.unavailable)),
+      .pairing(.limitReached),
+    ] { #expect(CommandStatus.code(for: failure) == 69) }
+    for failure in [
+      ClientFailure.notPaired, .alreadyPaired, .damagedCertificate, .unexpectedAnswer,
+      .refused(APIError(.unauthorized)), .refused(APIError(.unknownJob)),
+      .pairing(.pairingDeclined),
+    ] { #expect(CommandStatus.code(for: failure) == 70) }
     #expect(CommandStatus.code(for: CancellationError()) == 130)
     #expect(CommandStatus.code(for: PairingStoreError.keychain(1)) == 70)
+  }
+}
+
+/// Answers every connection with the same bytes and then says nothing more.
+private struct FakeCoordinator {
+  let root = FileManager.default.temporaryDirectory.appending(path: "fake-\(UUID())")
+  let coordinator: PairedCoordinator
+  private let channel: any Channel
+
+  private final class Answer: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+    private let text: String
+    private var hasAnswered = false
+
+    init(_ text: String) { self.text = text }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+      guard !hasAnswered else { return }
+      hasAnswered = true
+      context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: text)), promise: nil)
+    }
+
+    /// The client closes the connection when it refuses the certificate.
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
+      context.close(promise: nil)
+    }
+  }
+
+  /// - Parameter lines: The beginning of an answer that has no end.
+  init(
+    lines: [String], hostName: String = PairingText.hostName, maximumTLS: TLSVersion? = nil
+  ) async throws {
+    let identity = try CoordinatorIdentity.create(in: root, now: Date(), hostName: hostName)
+    var tls = TLSConfiguration.makeServerConfiguration(
+      certificateChain: [
+        .certificate(try NIOSSLCertificate(bytes: Array(identity.certificate.utf8), format: .pem))
+      ],
+      privateKey: .privateKey(
+        try NIOSSLPrivateKey(bytes: Array(identity.privateKey.utf8), format: .pem)))
+    tls.maximumTLSVersion = maximumTLS
+    let context = try NIOSSLContext(configuration: tls)
+    let body = lines.map { $0 + "\n" }.joined()
+    let text = "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n" + body
+    channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+      .childChannelInitializer { channel in
+        channel.eventLoop.makeCompletedFuture {
+          try channel.pipeline.syncOperations.addHandlers([
+            NIOSSLServerHandler(context: context), Answer(text),
+          ])
+        }
+      }
+      .bind(host: "127.0.0.1", port: 0).get()
+    coordinator = PairedCoordinator(
+      address: PrivateAddress("127.0.0.1")!, port: channel.localAddress!.port!,
+      certificate: identity.certificate)
+  }
+
+  /// Runs the test and stops the server afterwards.
+  func use(_ test: (PairedCoordinator) async throws -> Void) async throws {
+    let result: Result<Void, any Error>
+    do { result = .success(try await test(coordinator)) } catch { result = .failure(error) }
+    try await channel.close()
+    try FileManager.default.removeItem(at: root)
+    try result.get()
+  }
+}
+
+/// The library of `xlc` against a coordinator that does not behave.
+@Suite("Client of a hostile coordinator", .timeLimit(.minutes(1)))
+struct HostileCoordinatorTests {
+  /// Long enough for a slow machine to receive the answer.
+  let limits = CoordinatorConnection.TimeLimits(pairing: .seconds(3), answer: .seconds(3))
+  let nonce = #"{"nonce":"\#(PairingNonce().text)"}"#
+  let token = #"{"token":"\#(Secret().text)"}"#
+
+  func failure(
+    _ coordinator: PairedCoordinator,
+    _ operation: @Sendable (CoordinatorConnection) async throws -> Void
+  ) async -> ClientFailure? {
+    await #expect(throws: ClientFailure.self) {
+      try await CoordinatorConnection.withConnection(to: coordinator, limits: limits, operation)
+    }
+  }
+
+  @Test(
+    "The pinned certificate alone is not enough",
+    arguments: [("other.internal", nil), (PairingText.hostName, TLSVersion.tlsv12)])
+  func verification(hostName: String, maximumTLS: TLSVersion?) async throws {
+    try await FakeCoordinator(lines: [nonce, token], hostName: hostName, maximumTLS: maximumTLS)
+      .use { coordinator in
+        let failure = await failure(coordinator) {
+          _ = try await $0.pair(Secret(), name: MachineName("Mac")!) { _ in }
+        }
+        guard case .unreachable = failure else {
+          Issue.record("Unexpected failure \(String(describing: failure))")
+          return
+        }
+      }
+  }
+
+  @Test("A pairing accepts a token only after one nonce")
+  func order() async throws {
+    // Shows that the answers below fail only because of their order.
+    try await FakeCoordinator(lines: [nonce, token]).use { coordinator in
+      try await CoordinatorConnection.withConnection(to: coordinator, limits: limits) {
+        _ = try await $0.pair(Secret(), name: MachineName("Mac")!) { _ in }
+      }
+    }
+    for lines in [[token], [nonce, nonce, token], ["{}"], ["no JSON"]] {
+      try await FakeCoordinator(lines: lines).use { coordinator in
+        let failure = await failure(coordinator) {
+          _ = try await $0.pair(Secret(), name: MachineName("Mac")!) { _ in }
+        }
+        #expect(failure == .unexpectedAnswer, "\(lines.count) lines")
+      }
+    }
+  }
+
+  @Test("Nothing waits forever for the rest of an answer")
+  func silence() async throws {
+    try await FakeCoordinator(lines: [nonce]).use { coordinator in
+      let failure = await failure(coordinator) {
+        _ = try await $0.pair(Secret(), name: MachineName("Mac")!) { _ in }
+      }
+      #expect(failure == .pairing(.pairingExpired))
+    }
+    try await FakeCoordinator(lines: ["["]).use { coordinator in
+      let failure = await failure(coordinator) { _ = try await $0.jobs(token: Secret()) }
+      guard case .unreachable(_, let reason) = failure else {
+        Issue.record("Unexpected failure \(String(describing: failure))")
+        return
+      }
+      #expect(reason == "The answer did not end in time")
+    }
   }
 }
 
@@ -127,46 +279,151 @@ struct PairingStoreTests {
     address: PrivateAddress("192.168.1.5")!, port: 7443, certificate: "certificate")
 
   func open() -> PairingStore {
-    PairingStore(directory: directory, tokens: FileTokenStore(directory: directory))
+    PairingStore(directory: directory, tokens: FileTokenStore())
   }
 
   @Test("A pairing is private to the user and can be forgotten")
   func persistence() throws {
     defer { try? FileManager.default.removeItem(at: parent) }
     #expect(try open().load() == nil)
-    #expect(throws: ClientFailure.notPaired) { try open().remove() }
+    #expect(throws: ClientFailure.notPaired) { try open().beginChange().remove() }
     let token = Secret()
-    try open().save(coordinator, token: token)
+    try open().beginChange().save(coordinator, token: token)
     let loaded = try #require(try open().load())
     #expect(loaded.coordinator == coordinator)
     #expect(loaded.token.text == token.text)
-    for (path, mode) in [("", 0o700), ("coordinator.json", 0o600), ("token", 0o600)] {
+    for (path, mode) in [
+      ("", 0o700), ("pairing", 0o700), ("pairing/coordinator.json", 0o600),
+    ] {
       let attributes = try FileManager.default.attributesOfItem(
         atPath: directory.appending(path: path).path())
       #expect(attributes[.posixPermissions] as? Int == mode)
     }
     let content = try String(
-      contentsOf: directory.appending(path: "coordinator.json"), encoding: .utf8)
+      contentsOf: directory.appending(path: "pairing/coordinator.json"), encoding: .utf8)
     #expect(!content.contains(token.text))
-    try open().remove()
+    try open().beginChange().remove()
     #expect(try open().load() == nil)
-    #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path()).isEmpty)
+    let files = directory.appending(path: "pairing").path()
+    #expect(try FileManager.default.contentsOfDirectory(atPath: files).isEmpty)
   }
 
   @Test("An address that is not private is refused, also from the file")
   func changedAddress() throws {
     defer { try? FileManager.default.removeItem(at: parent) }
-    try open().save(coordinator, token: Secret())
-    let file = directory.appending(path: "coordinator.json")
+    try open().beginChange().save(coordinator, token: Secret())
+    let file = directory.appending(path: "pairing/coordinator.json")
     let content = try String(contentsOf: file, encoding: .utf8)
     try Data(content.replacing("192.168.1.5", with: "8.8.8.8").utf8).write(to: file)
-    #expect(throws: DecodingError.self) { try open().load() }
+    #expect(throws: PairingStoreError.damaged) { try open().load() }
+    // Whatever is there can be removed.
+    try open().beginChange().remove()
+    #expect(try open().load() == nil)
+    #expect(throws: ClientFailure.notPaired) { try open().beginChange().remove() }
+  }
+
+  @Test("A token without its coordinator can be removed, and never reaches another one")
+  func partialStates() throws {
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let files = directory.appending(path: "pairing")
+    try open().beginChange().save(coordinator, token: Secret())
+    let names = try FileManager.default.contentsOfDirectory(atPath: files.path())
+    #expect(names.count == 2)
+    for name in names where name.hasPrefix("token") {
+      let mode = try FileManager.default.attributesOfItem(
+        atPath: files.appending(path: name).path())[.posixPermissions]
+      #expect(mode as? Int == 0o600)
+    }
+    let old = try Data(contentsOf: files.appending(path: "coordinator.json"))
+    // An interruption between the two steps of saving leaves only a token.
+    try FileManager.default.removeItem(at: files.appending(path: "coordinator.json"))
+    #expect(try open().load() == nil)
+    try open().beginChange().remove()
+    #expect(try FileManager.default.contentsOfDirectory(atPath: files.path()).isEmpty)
+
+    let other = PairedCoordinator(
+      address: PrivateAddress("192.168.1.6")!, port: 7443, certificate: "other")
+    try open().beginChange().save(other, token: Secret())
+    try old.write(to: files.appending(path: "coordinator.json"))
+    #expect(try open().load() == nil)
+  }
+
+  /// Fails like a Keychain that the user does not unlock.
+  struct LockedTokenStore: TokenStore {
+    struct Locked: Error {}
+    func load(for coordinator: PairedCoordinator, in directory: StorageDirectory) -> Secret? { nil }
+    func save(
+      _ token: Secret, for coordinator: PairedCoordinator, in directory: StorageDirectory
+    ) throws { throw Locked() }
+    func removeAll(in directory: StorageDirectory) -> Bool { false }
+  }
+
+  @Test("Without its token, a coordinator is not stored")
+  func lockedKeychain() throws {
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let store = PairingStore(directory: directory, tokens: LockedTokenStore())
+    #expect(throws: LockedTokenStore.Locked.self) {
+      try store.beginChange().save(coordinator, token: Secret())
+    }
+    let files = directory.appending(path: "pairing").path()
+    #expect(try FileManager.default.contentsOfDirectory(atPath: files).isEmpty)
+  }
+
+  @Test("A pairing of a newer version is recognized, whatever else it contains")
+  func newerVersion() throws {
+    defer { try? FileManager.default.removeItem(at: parent) }
+    try open().beginChange().save(coordinator, token: Secret())
+    let file = directory.appending(path: "pairing/coordinator.json")
+    try Data(#"{"formatVersion":2,"coordinators":[]}"#.utf8).write(to: file)
+    #expect(throws: PairingStoreError.unknownFormatVersion(2)) { try open().load() }
+    let content = try String(contentsOf: file, encoding: .utf8)
+    #expect(content.contains("coordinators"))
+  }
+
+  @Test("The usual place follows the environment, but never the current directory")
+  func standard() throws {
+    defer { try? FileManager.default.removeItem(at: parent) }
+    // The store of the platform could be the real Keychain, so nothing is stored here.
+    for (environment, path) in [
+      (["XDG_CONFIG_HOME": "/a", "HOME": "/b"], "/a/xlc"), (["HOME": "/b"], "/b/.config/xlc"),
+      (["XDG_CONFIG_HOME": "a", "HOME": "/b"], "/b/.config/xlc"),
+    ] {
+      #expect(PairingStore.standard(environment: environment).url.path() == path)
+    }
+    #expect(PairingStore.standard(environment: ["HOME": ""]).url.path().hasPrefix("/"))
+    #expect(
+      PairingStore.standard(environment: ["HOME": ""]).url
+        == PairingStore.standard(environment: [:]).url)
+  }
+
+  @Test("A directory in one that others can write to is refused")
+  func openParent() throws {
+    defer { try? FileManager.default.removeItem(at: parent) }
+    try open().beginChange().save(coordinator, token: Secret())
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o777], ofItemAtPath: directory.deletingLastPathComponent().path())
+    #expect(throws: PairingStoreError.self) { try open().load() }
+    #expect(throws: PairingStoreError.self) { try open().beginChange() }
+  }
+
+  @Test("A command that reads does not disturb one that writes, and only one can write")
+  func simultaneous() throws {
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let change = try open().beginChange()
+    // The file that the other command is writing right now.
+    let temporary = directory.appending(path: "pairing/tmp-other")
+    try Data().write(to: temporary)
+    #expect(try open().load() == nil)
+    #expect(FileManager.default.fileExists(atPath: temporary.path()))
+    #expect(throws: PairingStoreError.alreadyChanging) { try open().beginChange() }
+    try change.save(coordinator, token: Secret())
+    #expect(try open().load()?.coordinator == coordinator)
   }
 
   @Test("A directory that others can enter is refused")
   func openDirectory() throws {
     defer { try? FileManager.default.removeItem(at: parent) }
-    try open().save(coordinator, token: Secret())
+    try open().beginChange().save(coordinator, token: Secret())
     try FileManager.default.setAttributes(
       [.posixPermissions: 0o755], ofItemAtPath: directory.path())
     #expect(throws: StorageError.self) { try open().load() }

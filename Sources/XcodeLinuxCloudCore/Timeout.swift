@@ -1,5 +1,5 @@
 /// Runs the operation and cancels it when the time is over. Returns `nil` in that case.
-func withTimeout<Result: Sendable>(
+package func withTimeout<Result: Sendable>(
   _ timeout: Duration, _ operation: @escaping @Sendable () async throws -> Result
 ) async throws -> Result? {
   try await withThrowingTaskGroup(of: Result?.self) { group in

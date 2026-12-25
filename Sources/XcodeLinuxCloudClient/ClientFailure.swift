@@ -7,10 +7,26 @@ public enum ClientFailure: Error, Hashable, Sendable, CustomStringConvertible {
   /// This machine is paired already. Another pairing would leave a token that nobody uses.
   case alreadyPaired
   case unreachable(PairedCoordinator, reason: String)
+  /// The certificate in the pairing text or in the stored pairing cannot be used.
+  case damagedCertificate
   case refused(APIError)
   case pairing(APIError.Code)
   /// The answer is not one of a coordinator of this version.
   case unexpectedAnswer
+
+  /// Whether the same command could succeed later without a change on this machine.
+  public var isUnavailable: Bool {
+    switch self {
+    case .unreachable: true
+    case .refused(let error): Self.isUnavailable(error.code)
+    case .pairing(let code): Self.isUnavailable(code)
+    case .notPaired, .alreadyPaired, .damagedCertificate, .unexpectedAnswer: false
+    }
+  }
+
+  private static func isUnavailable(_ code: APIError.Code) -> Bool {
+    [.unavailable, .internalError, .limitReached, .tooSlow].contains(code)
+  }
 
   public var description: String {
     switch self {
@@ -28,6 +44,8 @@ public enum ClientFailure: Error, Hashable, Sendable, CustomStringConvertible {
       running? It also does not answer if the address of this machine is not in its list of allowed \
       addresses. (\(reason.neutralizedForTerminal))
       """
+    case .damagedCertificate:
+      "The certificate of the coordinator is damaged. Pair this machine again."
     case .refused(let error):
       switch error.code {
       case .unauthorized:

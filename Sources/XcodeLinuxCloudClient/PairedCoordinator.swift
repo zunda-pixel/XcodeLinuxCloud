@@ -30,8 +30,13 @@ extension PairedCoordinator: Codable {
       throw DecodingError.dataCorruptedError(
         forKey: .address, in: container, debugDescription: "Not a private address")
     }
+    let port = try container.decode(Int.self, forKey: .port)
+    guard (1...65535).contains(port) else {
+      throw DecodingError.dataCorruptedError(
+        forKey: .port, in: container, debugDescription: "Not a port")
+    }
     self.init(
-      address: address, port: try container.decode(Int.self, forKey: .port),
+      address: address, port: port,
       certificate: try container.decode(String.self, forKey: .certificate))
   }
 

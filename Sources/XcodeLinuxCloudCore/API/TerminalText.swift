@@ -1,19 +1,69 @@
 extension String {
+  private static let maximumTerminalLength = 2000
+
   /// This text on one line, without anything that could change what a terminal shows, such as control
-  /// characters or a change of the writing direction.
+  /// characters, a change of the writing direction, invisible letters, or piles of marks.
   ///
-  /// Use it for every text that comes from another machine or from a test.
+  /// Use it for every text that comes from another machine or from a test. A long text is shortened.
   public var neutralizedForTerminal: String {
     var result = String.UnicodeScalarView()
+    var marks = 0
+    var length = 0
     for scalar in unicodeScalars {
-      switch scalar.properties.generalCategory {
-      case .control, .lineSeparator, .paragraphSeparator:
+      guard length < Self.maximumTerminalLength else {
+        result.append("…")
+        break
+      }
+      if scalar.isHarmlessInTerminal {
+        marks = scalar.isMark ? marks + 1 : 0
+        // Real words need at most a few.
+        guard marks <= 3 else { continue }
+        result.append(scalar)
+        length += 1
+      } else if scalar.properties.isWhitespace {
         // Keeps words apart that a line break separated.
-        if scalar.properties.isWhitespace { result.append(" ") }
-      case .format, .surrogate, .privateUse, .unassigned: break
-      default: result.append(scalar)
+        result.append(" ")
+        length += 1
       }
     }
     return String(result)
+  }
+
+  /// This JSON with the same content, but with every character escaped that could change what a
+  /// terminal shows. An encoder escapes only a few of them.
+  public var jsonNeutralizedForTerminal: String {
+    var result = ""
+    for scalar in unicodeScalars {
+      if scalar.isHarmlessInTerminal || scalar == "\n" {
+        result.unicodeScalars.append(scalar)
+      } else {
+        for unit in String(scalar).utf16 {
+          let digits = String(unit, radix: 16)
+          result += "\\u" + String(repeating: "0", count: 4 - digits.count) + digits
+        }
+      }
+    }
+    return result
+  }
+}
+
+extension Unicode.Scalar {
+  var isMark: Bool {
+    [.nonspacingMark, .spacingMark, .enclosingMark].contains(properties.generalCategory)
+  }
+
+  /// Whether this is visible, or a normal space.
+  var isHarmlessInTerminal: Bool {
+    guard !properties.isDefaultIgnorableCodePoint,
+      // The blank Braille pattern, and controls and blanks among the hieroglyphs.
+      value != 0x2800, !(0x13430...0x1345F).contains(value)
+    else { return false }
+    return switch properties.generalCategory {
+    case .control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse,
+      .unassigned:
+      false
+    case .spaceSeparator: self == " "
+    default: true
+    }
   }
 }

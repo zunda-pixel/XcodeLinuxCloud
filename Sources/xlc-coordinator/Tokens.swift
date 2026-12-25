@@ -14,7 +14,9 @@ struct Tokens: AsyncParsableCommand {
 
     func run() async throws {
       let tokens = try await control.client().credentials()
-      if tokens.isEmpty { FileHandle.standardError.write(Data("There are no tokens.\n".utf8)) }
+      if tokens.isEmpty {
+        try? FileHandle.standardError.write(contentsOf: Data("There are no tokens.\n".utf8))
+      }
       for token in tokens {
         let date = token.issuedAt.formatted(.iso8601)
         let warning = token.isRevocationUnfinished ? "  REVOCATION NOT FINISHED, REPEAT IT" : ""

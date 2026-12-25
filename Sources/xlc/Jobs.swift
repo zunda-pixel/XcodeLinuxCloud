@@ -12,7 +12,7 @@ struct Jobs: AsyncParsableCommand {
   func run() async throws {
     let jobs = try await withCoordinator { try await $0.jobs(token: $1) }
     if json { return try showJSON(jobs) }
-    if jobs.isEmpty { FileHandle.standardError.write(Data("There are no jobs.\n".utf8)) }
+    if jobs.isEmpty { warn("There are no jobs.") }
     for job in jobs {
       let state = job.outcome?.rawValue ?? job.phase.rawValue
       show("\(job.id)  \(job.submittedAt.formatted(.iso8601))  \(state)")
@@ -68,7 +68,8 @@ struct Cancel: AsyncParsableCommand {
 }
 
 private func showJSON(_ value: some Encodable) throws {
-  show(String(decoding: try APICoding.encode(value), as: UTF8.self))
+  // A runner or a test could have written parts of it.
+  show(String(decoding: try APICoding.encode(value), as: UTF8.self).jsonNeutralizedForTerminal)
 }
 
 extension JobID: ExpressibleByArgument {

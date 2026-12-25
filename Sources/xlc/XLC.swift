@@ -15,6 +15,7 @@ struct XLC: AsyncParsableCommand {
 @main
 enum Main {
   static func main() async {
+    prepareStreams()
     do {
       var command = try XLC.parseAsRoot()
       if var command = command as? any AsyncParsableCommand {
@@ -23,15 +24,29 @@ enum Main {
         try command.run()
       }
     } catch let code as ExitCode {
-      Foundation.exit(code.rawValue)
+      exit(code.rawValue)
+    } catch let error as UsageError {
+      warn("Error: \(error.message)")
+      exit(CommandStatus.usage)
     } catch {
-      let code = XLC.exitCode(for: error)
-      // Help, or wrong usage.
-      if code == .success || code == .validationFailure { XLC.exit(withError: error) }
-      FileHandle.standardError.write(Data("Error: \(error)\n".utf8))
-      Foundation.exit(CommandStatus.code(for: error))
+      switch XLC.exitCode(for: error) {
+      case .success: show(XLC.fullMessage(for: error))
+      case .validationFailure:
+        warn(XLC.fullMessage(for: error))
+        exit(CommandStatus.usage)
+      default:
+        warn("Error: \(error)")
+        exit(CommandStatus.code(for: error))
+      }
     }
   }
+}
+
+/// Wrong input that the parser of the arguments cannot find.
+struct UsageError: Error {
+  let message: String
+
+  init(_ message: String) { self.message = message }
 }
 
 /// Everything that a command needs to reach the coordinator.
@@ -43,10 +58,4 @@ func withCoordinator<Result: Sendable>(
   return try await CoordinatorConnection.withConnection(to: coordinator) {
     try await operation($0, token)
   }
-}
-
-/// Prints at once, also if the output is not a terminal.
-func show(_ text: String) {
-  print(text)
-  fflush(nil)
 }
