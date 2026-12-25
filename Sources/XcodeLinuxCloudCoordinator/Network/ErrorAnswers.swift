@@ -6,6 +6,11 @@ import NIOHTTP1
 import NIOSSL
 import XcodeLinuxCloudCore
 
+/// An error after which ``ConnectionGuard`` closes the connection.
+struct FinalAnswer: Error {
+  let error: APIError
+}
+
 /// Turns every error into an answer that is safe to send.
 struct ErrorAnswers: RouterMiddleware {
   func handle(
@@ -14,6 +19,10 @@ struct ErrorAnswers: RouterMiddleware {
   ) async throws -> Response {
     do {
       return try await next(request, context)
+    } catch let final as FinalAnswer {
+      var response = try final.error.response()
+      response.headers[.connection] = "close"
+      return response
     } catch {
       let answer = APIError(from: error)
       if answer.code == .internalError {
@@ -80,7 +89,9 @@ extension APIError {
       case .uploads, nil: .tooManyRequests
       }
     case .tooSlow: .requestTimeout
-    case .missingFiles: .conflict
+    case .missingFiles, .pairingAlreadyUsed: .conflict
+    case .pairingDeclined: .forbidden
+    case .pairingExpired: .gone
     case .unavailable: .serviceUnavailable
     case .internalError: .internalServerError
     }

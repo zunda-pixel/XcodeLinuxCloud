@@ -6,6 +6,8 @@ import XcodeLinuxCloudCore
 /// An unknown path needs a token too, so that a stranger cannot find out what exists.
 struct Authentication: RouterMiddleware {
   let credentials: CredentialStore
+  let connections: ConnectionLimits
+  let failures: FailedAttempts
 
   func handle(
     _ request: Request, context: CoordinatorRequestContext,
@@ -15,7 +17,13 @@ struct Authentication: RouterMiddleware {
     guard values.count == 1, let value = values.first, value.hasPrefix("Bearer "),
       let token = Secret(text: String(value.dropFirst("Bearer ".count))),
       let credential = await credentials.authenticate(token)
-    else { throw APIError(.unauthorized) }
+    else { throw await failures.unauthorized(from: context.addressGroup) }
+    connections.trust(context.channel, credential: credential.id)
+    // A revocation closes the connections that it finds. One that came just before the line above
+    // has not found this one.
+    guard await credentials.authenticate(token) != nil else {
+      throw await failures.unauthorized(from: context.addressGroup)
+    }
     var context = context
     context.credential = credential
     return try await next(request, context)

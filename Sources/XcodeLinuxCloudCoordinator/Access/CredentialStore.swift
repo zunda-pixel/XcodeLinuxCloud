@@ -6,6 +6,7 @@ public actor CredentialStore {
   private var directory: RecordDirectory<Credential>
   /// Credentials that are refused, but whose files could not be deleted yet.
   private var revoked: Set<CredentialID> = []
+  private var revocationHandlers: [@Sendable (CredentialID) -> Void] = []
   private let now: @Sendable () -> Date
   private let lock: DirectoryLock
 
@@ -57,6 +58,11 @@ public actor CredentialStore {
     }
   }
 
+  /// Calls the handler as soon as a token is refused, even if its file cannot be deleted yet.
+  func onRevocation(_ handler: @escaping @Sendable (CredentialID) -> Void) {
+    revocationHandlers.append(handler)
+  }
+
   /// Refuses the token from now on, also after a restart. Returns `false` if there is none.
   ///
   /// If this fails, the token is refused only until the next restart. Repeat it until it succeeds.
@@ -64,6 +70,7 @@ public actor CredentialStore {
   public func revoke(_ id: CredentialID) throws -> Bool {
     guard directory.records[id] != nil else { return false }
     revoked.insert(id)
+    for handler in revocationHandlers { handler(id) }
     try directory.removeForGood(id)
     revoked.remove(id)
     return true
