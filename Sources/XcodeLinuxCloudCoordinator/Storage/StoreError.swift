@@ -42,3 +42,24 @@ public enum StoreError: Error, Hashable, Sendable {
     case freeSpace
   }
 }
+
+extension StoreError: CustomStringConvertible {
+  public var description: String {
+    switch self {
+    case .inconsistentLimits: "The limits contradict each other."
+    case .alreadyInUse: "Another process uses the same directory."
+    case .unsafeDirectory(let path):
+      "The directory \(path) belongs to somebody else, or others may enter it. Its mode must be 0700."
+    case .unreadableFile(let path, let reason): "The file \(path) cannot be read: \(reason)"
+    case .unknownFormatVersion(let path, let version):
+      "The file \(path) has the format \(version), which only a newer version knows."
+    case .limitReached(let limit): "The limit \(limit) is reached."
+    case .sizeMismatch: "The size is not as announced."
+    case .digestMismatch: "The digest is not as announced."
+    case .manifestRejected(let rejection): "The manifest was refused: \(rejection)"
+    case .missingFiles(let files): "\(files.count) files are missing."
+    case .unknownArtifact: "There is no such artifact."
+    case .unknownJob: "There is no such job."
+    }
+  }
+}

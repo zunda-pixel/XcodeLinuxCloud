@@ -58,6 +58,12 @@ public actor CredentialStore {
     return result
   }
 
+  func summaries() -> [CredentialSummary] {
+    credentials().map {
+      CredentialSummary($0, isRevocationUnfinished: revoked.contains($0.id))
+    }
+  }
+
   func wasUsed(_ id: CredentialID) -> Bool { used.contains(id) }
 
   /// All credentials in the order in which they were issued. This includes those whose revocation

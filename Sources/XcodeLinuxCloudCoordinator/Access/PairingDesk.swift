@@ -2,7 +2,7 @@ import Foundation
 import XcodeLinuxCloudCore
 
 /// Why a pairing did not succeed.
-public enum PairingError: Error, Hashable, Sendable {
+public enum PairingError: String, Error, Hashable, Sendable, Codable {
   /// Another command is pairing a client at the moment.
   case alreadyOpen
   /// The secret is wrong, or its pairing is over.

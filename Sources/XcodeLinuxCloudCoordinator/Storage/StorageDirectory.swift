@@ -23,7 +23,9 @@ struct StorageDirectory: Sendable {
   }
 
   /// Creates the directory if it is missing and removes temporary files that a crash left behind.
-  init(_ url: URL) throws {
+  ///
+  /// - Parameter cleansUp: `false` if somebody else could be writing to the directory.
+  init(_ url: URL, cleansUp: Bool = true) throws {
     self.url = url
     let path = url.path(percentEncoded: false)
     guard mkdir(path, 0o700) == 0 || errno == EEXIST else {
@@ -40,6 +42,7 @@ struct StorageDirectory: Sendable {
     guard status.st_uid == geteuid(), status.st_mode & 0o077 == 0 else {
       throw StoreError.unsafeDirectory(path)
     }
+    guard cleansUp else { return }
     for name in try names(where: { $0.hasPrefix(Self.temporaryPrefix) }) { try remove(name) }
   }
 

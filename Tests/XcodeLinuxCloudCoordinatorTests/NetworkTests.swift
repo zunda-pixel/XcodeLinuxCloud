@@ -246,13 +246,7 @@ final class ServerFixture: Sendable {
     try? FileManager.default.removeItem(at: root)
   }
 
-  func tls() throws -> TLSConfiguration {
-    var tls = TLSConfiguration.makeClientConfiguration()
-    tls.trustRoots = .certificates(
-      try NIOSSLCertificate.fromPEMBytes(Array(identity.certificate.utf8)))
-    tls.minimumTLSVersion = .tlsv13
-    return tls
-  }
+  func tls() throws -> TLSConfiguration { try .client(pinning: identity.certificate) }
 
   struct Answer {
     let status: UInt
@@ -307,8 +301,38 @@ final class ServerFixture: Sendable {
 
   /// Opens a TLS connection without any HTTP client that would hide what the server does.
   func connect() async throws -> RawConnection {
-    let context = try NIOSSLContext(configuration: tls())
-    let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+    try await RawConnection(
+      certificate: identity.certificate, port: port,
+      authorization: "Authorization: Bearer \(token.text)")
+  }
+
+  func upload(_ content: Data) async throws -> UInt {
+    try await send("PUT", "v1/files/\(ContentDigest(of: content))", body: .bytes(content)).status
+  }
+}
+
+extension TLSConfiguration {
+  static func client(pinning certificate: String) throws -> TLSConfiguration {
+    var tls = TLSConfiguration.makeClientConfiguration()
+    tls.trustRoots = .certificates(try NIOSSLCertificate.fromPEMBytes(Array(certificate.utf8)))
+    tls.minimumTLSVersion = .tlsv13
+    return tls
+  }
+}
+
+struct RawConnection {
+  let channel: NIOAsyncChannel<ByteBuffer, ByteBuffer>
+  /// The header with the token of the paired client.
+  let authorization: String
+
+  init(channel: NIOAsyncChannel<ByteBuffer, ByteBuffer>, authorization: String) {
+    self.channel = channel
+    self.authorization = authorization
+  }
+
+  init(certificate: String, port: Int, authorization: String) async throws {
+    let context = try NIOSSLContext(configuration: .client(pinning: certificate))
+    channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
       .connect(host: "127.0.0.1", port: port) { channel in
         channel.eventLoop.makeCompletedFuture {
           try channel.pipeline.syncOperations.addHandler(
@@ -317,18 +341,8 @@ final class ServerFixture: Sendable {
             wrappingChannelSynchronously: channel)
         }
       }
-    return RawConnection(channel: channel, authorization: "Authorization: Bearer \(token.text)")
+    self.authorization = authorization
   }
-
-  func upload(_ content: Data) async throws -> UInt {
-    try await send("PUT", "v1/files/\(ContentDigest(of: content))", body: .bytes(content)).status
-  }
-}
-
-struct RawConnection {
-  let channel: NIOAsyncChannel<ByteBuffer, ByteBuffer>
-  /// The header with the token of the paired client.
-  let authorization: String
 
   /// Sends the text, and collects what arrives until the condition is true or the server closes.
   /// Returns `nil` instead of the time if the server did not close.

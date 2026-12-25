@@ -30,8 +30,8 @@ The MVP has one owner, one Mac or a few, and one Linux PC.
 
 ### Pairing
 
-1. The owner runs `xlc-coordinator pair` on the PC. This command and those that list or revoke credentials reach the coordinator through a second Unix socket. Only root and the user `xlc-coordinator` can enter its directory, and the runner does not see it.
-2. It prints a block of text with the address, the certificate, and a secret of 256 random bits. The secret is valid for 10 minutes and works once. The coordinator stores only its digest.
+1. The owner runs `xlc-coordinator pair` on the PC. This command and those that list or revoke credentials reach the coordinator through a second Unix socket. Only root and the user `xlc-coordinator` can enter its directory, and the runner does not see it. The coordinator refuses to start if others can enter it. The pairing lasts only as long as this command stays connected.
+2. It prints a block of text with the address, the port, the certificate, and a secret of 256 random bits. The secret is valid for 10 minutes and works once. The coordinator stores only its digest.
 3. The owner carries the text to the Mac. `xlc pair` reads it from standard input, never from an argument.
 4. `xlc pair` presents the secret with a random value, and the coordinator answers with a random value of its own. `xlc pair` then shows a code of eight digits, which is derived from the secret and both values. `xlc-coordinator pair` shows the address and the name of the other machine, but not the code. The owner accepts by typing the code from the Mac. The coordinator issues the token after that. A name alone proves nothing, because the other machine chooses it.
 
