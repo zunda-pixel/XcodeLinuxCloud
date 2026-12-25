@@ -83,7 +83,7 @@ public struct CoordinatorConnection: Sendable {
   ) async throws -> Secret {
     let nonce = PairingNonce()
     let body = try APICoding.encode(PairingRequest(secret: secret, nonce: nonce, name: name))
-    let response = try await execute(.POST, "v1/pairing", token: nil, body: body)
+    let response = try await execute(.POST, "v1/pairing", token: nil, body: .bytes(body))
     guard response.status == .ok else {
       throw ClientFailure.pairing(try await error(response).code)
     }
@@ -147,21 +147,28 @@ public struct CoordinatorConnection: Sendable {
     guard (200..<300).contains(response.status.code) else {
       throw ClientFailure.refused(try await error(response))
     }
-    return try Self.decode(answer, from: try await collect(response))
+    return try await self.answer(answer, of: response)
   }
 
-  /// The time limit covers only the beginning of the answer. That of a pairing goes on while the
+  func answer<Answer: Decodable>(
+    _ type: Answer.Type, of response: HTTPClientResponse
+  ) async throws -> Answer {
+    try Self.decode(type, from: try await collect(response))
+  }
+
+  /// The time limit covers sending the request and the beginning of the answer. That of a pairing goes on while the
   /// owner decides.
-  private func execute(
-    _ method: HTTPMethod, _ path: String, token: Secret?, body: Data?
+  func execute(
+    _ method: HTTPMethod, _ path: String, token: Secret?, body: HTTPClientRequest.Body?,
+    timeout: TimeAmount = .seconds(30)
   ) async throws -> HTTPClientResponse {
     var request = HTTPClientRequest(
       url: "https://\(PairingText.hostName):\(coordinator.port)/\(path)")
     request.method = method
     if let token { request.headers.add(name: "Authorization", value: "Bearer \(token.text)") }
-    request.body = body.map { .bytes($0) }
+    request.body = body
     do {
-      return try await http.execute(request, timeout: .seconds(30))
+      return try await http.execute(request, timeout: timeout)
     } catch {
       try Task.checkCancellation()
       throw unreachable(error)
@@ -185,7 +192,7 @@ public struct CoordinatorConnection: Sendable {
     }
   }
 
-  private func error(_ response: HTTPClientResponse) async throws -> APIError {
+  func error(_ response: HTTPClientResponse) async throws -> APIError {
     try Self.decode(APIError.self, from: try await collect(response))
   }
 

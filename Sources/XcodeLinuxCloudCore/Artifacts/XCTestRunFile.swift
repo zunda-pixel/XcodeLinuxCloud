@@ -51,7 +51,7 @@ public struct XCTestRunFile: Hashable, Sendable {
 
     guard let host = target["TestHostBundleIdentifier"]?.string.flatMap(BundleIdentifier.init)
     else { throw .invalidValue("TestHostBundleIdentifier") }
-    let hostPath = try Self.path(target["TestHostPath"], "TestHostPath", manifest)
+    let hostPath = try Self.path(target["TestHostPath"], "TestHostPath", from: manifest.xctestrun)
     guard manifest.bundles.contains(.init(path: hostPath, bundleIdentifier: host)) else {
       throw .notInArtifact("TestHostBundleIdentifier")
     }
@@ -65,7 +65,7 @@ public struct XCTestRunFile: Hashable, Sendable {
 
     var appPath: RelativePath?
     if let value = target["UITargetAppPath"], !value.isEmpty {
-      let path = try Self.path(value, "UITargetAppPath", manifest)
+      let path = try Self.path(value, "UITargetAppPath", from: manifest.xctestrun)
       guard manifest.bundles.contains(where: { $0.path == path }) else {
         throw .notInArtifact("UITargetAppPath")
       }
@@ -96,6 +96,26 @@ public struct XCTestRunFile: Hashable, Sendable {
     testHost = host
     testHostPath = hostPath
     uiTargetAppPath = appPath
+  }
+
+  /// The apps that the file needs, in the order in which they must be installed.
+  ///
+  /// A client needs them to create the manifest. It must check the file with ``init(_:in:)``
+  /// afterwards.
+  ///
+  /// - Parameter path: The place of the file in the artifact.
+  public static func bundlePaths(
+    in data: Data, at path: RelativePath
+  ) throws(Refusal) -> [RelativePath] {
+    guard let root = try? PropertyListValue(untrusted: data).dictionary else { throw .malformed }
+    let target = try onlyTarget(in: root)
+    var paths: [RelativePath] = []
+    if let value = target["UITargetAppPath"], !value.isEmpty {
+      paths.append(try Self.path(value, "UITargetAppPath", from: path))
+    }
+    let host = try Self.path(target["TestHostPath"], "TestHostPath", from: path)
+    if !paths.contains(host) { paths.append(host) }
+    return paths
   }
 
   public enum EncodingProblem: Error, Hashable, Sendable {
@@ -280,7 +300,7 @@ public struct XCTestRunFile: Hashable, Sendable {
 
   /// Resolves a path such as `__TESTROOT__/Debug-iphoneos/App.app`.
   private static func path(
-    _ value: PropertyListValue?, _ name: String, _ manifest: ArtifactManifest
+    _ value: PropertyListValue?, _ name: String, from xctestrun: RelativePath
   ) throws(Refusal) -> RelativePath {
     let prefix = "__TESTROOT__/"
     guard let string = value?.string, string.utf8.starts(with: prefix.utf8) else {
@@ -289,7 +309,7 @@ public struct XCTestRunFile: Hashable, Sendable {
     let rest = String(decoding: string.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
     do {
       // Xcode replaces __TESTROOT__ with the directory of the .xctestrun file.
-      return try manifest.xctestrun.parent?.appending(rest) ?? RelativePath(rest)
+      return try xctestrun.parent?.appending(rest) ?? RelativePath(rest)
     } catch {
       throw .invalidValue(name)
     }

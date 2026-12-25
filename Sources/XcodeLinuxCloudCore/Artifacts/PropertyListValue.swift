@@ -1,7 +1,7 @@
 import Foundation
 
 /// A property list of unknown structure, read from untrusted data.
-enum PropertyListValue: Hashable, Sendable {
+package enum PropertyListValue: Hashable, Sendable {
   case boolean(Bool)
   case integer(Int)
   case real(Double)
@@ -11,7 +11,7 @@ enum PropertyListValue: Hashable, Sendable {
   /// A date or data. No setting that we read has this type.
   case other
 
-  enum ReadingError: Error {
+  package enum ReadingError: Error {
     case tooLarge
     case tooDeep
     case malformed
@@ -19,7 +19,7 @@ enum PropertyListValue: Hashable, Sendable {
     case ambiguous
   }
 
-  static let maximumBytes = 4 << 20
+  package static let maximumBytes = 4 << 20
   static let maximumDepth = 32
 
   /// Reads an XML or binary property list.
@@ -28,7 +28,7 @@ enum PropertyListValue: Hashable, Sendable {
   /// make them crash or run for minutes. Our own readers are strict and have limits. Foundation then
   /// reads the accepted data again, and the results must agree, because iOS and Xcode use the same
   /// family of readers.
-  init(untrusted data: Data) throws(ReadingError) {
+  package init(untrusted data: Data) throws(ReadingError) {
     guard data.count <= Self.maximumBytes else { throw .tooLarge }
     let isBinary = data.starts(with: BinaryPropertyListReader.header)
     if isBinary {
@@ -64,15 +64,15 @@ enum PropertyListValue: Hashable, Sendable {
     }
   }
 
-  var string: String? {
+  package var string: String? {
     if case .string(let value) = self { value } else { nil }
   }
 
-  var array: [PropertyListValue]? {
+  package var array: [PropertyListValue]? {
     if case .array(let value) = self { value } else { nil }
   }
 
-  var dictionary: [String: PropertyListValue]? {
+  package var dictionary: [String: PropertyListValue]? {
     if case .dictionary(let value) = self { value } else { nil }
   }
 

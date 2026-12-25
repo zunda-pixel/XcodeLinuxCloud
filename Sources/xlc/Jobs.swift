@@ -67,7 +67,7 @@ struct Cancel: AsyncParsableCommand {
   }
 }
 
-private func showJSON(_ value: some Encodable) throws {
+func showJSON(_ value: some Encodable) throws {
   // A runner or a test could have written parts of it.
   show(String(decoding: try APICoding.encode(value), as: UTF8.self).jsonNeutralizedForTerminal)
 }

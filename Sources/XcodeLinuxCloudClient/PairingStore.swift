@@ -55,7 +55,12 @@ public struct PairingStore: Sendable {
   public func load() throws -> (coordinator: PairedCoordinator, token: Secret)? {
     guard try FileDescriptor.exists(filesURL.path(percentEncoded: false)) else { return nil }
     try checkParents()
-    return try load(from: StorageDirectory(filesURL, cleansUp: false))
+    do { return try load(from: StorageDirectory(filesURL, cleansUp: false)) } catch let error
+      as SystemError where error.code == ENOENT
+    {
+      // "xlc unpair" ran at the same time.
+      return nil
+    }
   }
 
   /// Everybody who can write to the directory above could replace this one. A group is accepted,

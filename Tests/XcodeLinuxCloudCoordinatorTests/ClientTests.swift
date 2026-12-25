@@ -136,7 +136,7 @@ struct ClientTests {
 }
 
 /// Answers every connection with the same bytes and then says nothing more.
-private struct FakeCoordinator {
+struct FakeCoordinator {
   let root = FileManager.default.temporaryDirectory.appending(path: "fake-\(UUID())")
   let coordinator: PairedCoordinator
   private let channel: any Channel
@@ -161,9 +161,12 @@ private struct FakeCoordinator {
     }
   }
 
-  /// - Parameter lines: The beginning of an answer that has no end.
+  /// - Parameters:
+  ///   - lines: The beginning of an answer that has no end.
+  ///   - status: Makes the answer complete, with this status.
   init(
-    lines: [String], hostName: String = PairingText.hostName, maximumTLS: TLSVersion? = nil
+    lines: [String], hostName: String = PairingText.hostName, maximumTLS: TLSVersion? = nil,
+    completeWith status: String? = nil
   ) async throws {
     let identity = try CoordinatorIdentity.create(in: root, now: Date(), hostName: hostName)
     var tls = TLSConfiguration.makeServerConfiguration(
@@ -175,7 +178,8 @@ private struct FakeCoordinator {
     tls.maximumTLSVersion = maximumTLS
     let context = try NIOSSLContext(configuration: tls)
     let body = lines.map { $0 + "\n" }.joined()
-    let text = "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n" + body
+    let length = status == nil ? 1_000_000 : body.utf8.count
+    let text = "HTTP/1.1 \(status ?? "200 OK")\r\nContent-Length: \(length)\r\n\r\n" + body
     channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
       .childChannelInitializer { channel in
         channel.eventLoop.makeCompletedFuture {
@@ -203,8 +207,8 @@ private struct FakeCoordinator {
 /// The library of `xlc` against a coordinator that does not behave.
 @Suite("Client of a hostile coordinator", .timeLimit(.minutes(1)))
 struct HostileCoordinatorTests {
-  /// Long enough for a slow machine to receive the answer.
-  let limits = CoordinatorConnection.TimeLimits(pairing: .seconds(3), answer: .seconds(3))
+  /// So long that no test reaches them.
+  var limits = CoordinatorConnection.TimeLimits(pairing: .seconds(50), answer: .seconds(50))
   let nonce = #"{"nonce":"\#(PairingNonce().text)"}"#
   let token = #"{"token":"\#(Secret().text)"}"#
 
@@ -253,14 +257,17 @@ struct HostileCoordinatorTests {
 
   @Test("Nothing waits forever for the rest of an answer")
   func silence() async throws {
+    var tests = self
+    // Long enough for a slow machine to receive the answer.
+    tests.limits = .init(pairing: .seconds(3), answer: .seconds(3))
     try await FakeCoordinator(lines: [nonce]).use { coordinator in
-      let failure = await failure(coordinator) {
+      let failure = await tests.failure(coordinator) {
         _ = try await $0.pair(Secret(), name: MachineName("Mac")!) { _ in }
       }
       #expect(failure == .pairing(.pairingExpired))
     }
     try await FakeCoordinator(lines: ["["]).use { coordinator in
-      let failure = await failure(coordinator) { _ = try await $0.jobs(token: Secret()) }
+      let failure = await tests.failure(coordinator) { _ = try await $0.jobs(token: Secret()) }
       guard case .unreachable(_, let reason) = failure else {
         Issue.record("Unexpected failure \(String(describing: failure))")
         return

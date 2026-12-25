@@ -24,7 +24,7 @@ Out of scope for the MVP:
 | Component | Planned responsibility | Status |
 | --- | --- | --- |
 | Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux |
-| CLI | Submit jobs and read their status, logs, and results | `xlc` pairs a machine and lists, shows, and cancels jobs. It cannot submit one yet |
+| CLI | Submit jobs and read their status, logs, and results | `xlc` pairs a machine, sends tests that Xcode built, and submits, lists, shows, and cancels jobs. No runner takes a job yet, so there are no logs or results |
 | Coordinator | Accept jobs and artifacts, queue jobs, and lease devices | Storage of jobs and artifacts, an HTTP API for clients, pairing, and the command `xlc-coordinator`. No runner takes its jobs yet |
 | Runner | Run jobs on a host and report its capabilities | Not started |
 | Xcode backend | Build and sign tests on a Mac | Not started |

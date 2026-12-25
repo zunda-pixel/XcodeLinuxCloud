@@ -16,8 +16,8 @@ extension String {
       }
       if scalar.isHarmlessInTerminal {
         marks = scalar.isMark ? marks + 1 : 0
-        // Real words need at most a few.
-        guard marks <= 3 else { continue }
+        // Real words need a few. Burmese has syllables with four.
+        guard marks <= 6 else { continue }
         result.append(scalar)
         length += 1
       } else if scalar.properties.isWhitespace {
@@ -29,8 +29,9 @@ extension String {
     return String(result)
   }
 
-  /// This JSON with the same content, but with every character escaped that could change what a
-  /// terminal shows. An encoder escapes only a few of them.
+  /// This JSON with the same content, but with every character escaped that is invisible or controls
+  /// a terminal. An encoder escapes only a few of them. Piles of marks stay, because they are
+  /// content.
   public var jsonNeutralizedForTerminal: String {
     var result = ""
     for scalar in unicodeScalars {

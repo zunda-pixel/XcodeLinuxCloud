@@ -51,8 +51,7 @@ public struct StoreLimits: Hashable, Sendable {
 
   /// Enough for a few apps of one owner.
   public static let standard = StoreLimits(
-    manifest: .init(
-      manifestBytes: 8 << 20, fileCount: 20_000, fileBytes: 2 << 30, totalBytes: 4 << 30),
+    manifest: .standard,
     client: .init(bytes: 20 << 30, files: 100_000, manifests: 50, jobs: 1000, uploads: 4),
     totalBytes: 50 << 30, uploads: 16, jobRequestBytes: 64 << 10, freeBytes: 5 << 30,
     attemptsPerJob: 3)

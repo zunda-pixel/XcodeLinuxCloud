@@ -7,7 +7,7 @@ struct XLC: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "xlc",
     abstract: "Runs tests on an iPhone that is connected to a Linux PC.",
-    subcommands: [Pair.self, Unpair.self, Jobs.self, Status.self, Cancel.self])
+    subcommands: [Pair.self, Unpair.self, Submit.self, Jobs.self, Status.self, Cancel.self])
 }
 
 /// Chooses the exit code for every error. Swift Argument Parser would end with 1 for most of them,

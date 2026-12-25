@@ -78,7 +78,7 @@ public struct RelativePath: Hashable, Sendable, Codable, CustomStringConvertible
   }
 
   /// The directory that contains this file, or `nil` at the top level.
-  var parent: RelativePath? {
+  public var parent: RelativePath? {
     guard let slash = string.utf8.lastIndex(of: UInt8(ascii: "/")) else { return nil }
     return try? RelativePath(String(decoding: string.utf8[..<slash], as: UTF8.self))
   }
