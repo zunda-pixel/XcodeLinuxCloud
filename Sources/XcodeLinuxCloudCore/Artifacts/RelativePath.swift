@@ -67,7 +67,7 @@ public struct RelativePath: Hashable, Sendable, Codable, CustomStringConvertible
   public var description: String { string.escapingInvisibleCharacters }
 
   /// Whether the last component has this extension and a name in front of it.
-  func hasName(endingIn suffix: String) -> Bool {
+  package func hasName(endingIn suffix: String) -> Bool {
     let name = string.utf8.split(separator: UInt8(ascii: "/")).last ?? string.utf8[...]
     return name.count > suffix.utf8.count && name.reversed().starts(with: suffix.utf8.reversed())
   }
@@ -94,12 +94,12 @@ public struct RelativePath: Hashable, Sendable, Codable, CustomStringConvertible
 
 extension String {
   var escapingInvisibleCharacters: String {
-    unicodeScalars.reduce(into: "") { result, scalar in
-      switch scalar.properties.generalCategory {
-      case .control, .format, .lineSeparator, .paragraphSeparator, .unassigned, .privateUse:
-        result += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
-      default:
+    var marks = MarkCounter()
+    return unicodeScalars.reduce(into: "") { result, scalar in
+      if marks.allows(scalar), scalar.isHarmlessInTerminal {
         result.unicodeScalars.append(scalar)
+      } else {
+        result += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
       }
     }
   }

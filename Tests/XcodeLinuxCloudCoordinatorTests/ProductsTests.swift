@@ -1,4 +1,5 @@
 import Foundation
+import NIOConcurrencyHelpers
 import Testing
 import XcodeLinuxCloudCore
 import XcodeLinuxCloudFiles
@@ -64,11 +65,13 @@ final class ProductsFixture: Sendable {
       ] as [String: any Sendable], format: .xml, options: 0)
   }
 
-  static func info(_ identifier: String, minimum: String) throws -> Data {
+  static func info(
+    _ identifier: String, minimum: String, platform: String = "iphoneos"
+  ) throws -> Data {
     try PropertyListSerialization.data(
       fromPropertyList: [
         "CFBundleIdentifier": identifier, "MinimumOSVersion": minimum, "DTXcode": "2700",
-        "DTPlatformVersion": "27.0",
+        "DTPlatformVersion": "27.0", "DTPlatformName": platform,
       ], format: .binary, options: 0)
   }
 }
@@ -141,6 +144,7 @@ struct ProductsTests {
       let target = ProductsFixture.uiTest.merging(changes) { $1 }
       try fixture.write("App.xctestrun", ProductsFixture.settings([target]))
     }
+    // An unknown setting of a new Xcode is noticed here too.
     try change(["TestLanguage": "ja"])
     fixture.expectProblem(.settings(.unsupportedSetting("TestLanguage")))
     try change(["UITargetAppPath": "__TESTROOT__/../App.app"])
@@ -149,10 +153,68 @@ struct ProductsTests {
     fixture.expectProblem(.missing(try RelativePath("Missing.app")))
     try change(["UITargetAppPath": "__TESTROOT__/Debug-iphoneos/Other.app"])
     fixture.expectProblem(.unreadableApp(try RelativePath("Debug-iphoneos/Other.app")))
+    try change(["UITargetAppPath": "__TESTROOT__/Debug-iphoneos"])
+    fixture.expectProblem(.contents(.notAnAppBundle(try RelativePath("Debug-iphoneos"))))
     try fixture.write(
       "App.xctestrun",
       ProductsFixture.settings([ProductsFixture.uiTest, ProductsFixture.uiTest]))
     fixture.expectProblem(.settings(.notExactlyOneTarget(2)))
+  }
+
+  @Test("An app for something else than an iPhone is refused")
+  func otherPlatform() throws {
+    let app = try RelativePath(ProductsFixture.app)
+    let fixture = try ProductsFixture()
+    let info = "\(ProductsFixture.app)/Info.plist"
+    try fixture.write(
+      info, ProductsFixture.info("com.example.App", minimum: "18.0", platform: "iphonesimulator"))
+    fixture.expectProblem(.notForDevice(app))
+    // An app for a Mac has it in another directory.
+    try FileManager.default.removeItem(at: fixture.url(info))
+    fixture.expectProblem(.notForDevice(app))
+  }
+
+  @Test("A file that cannot be read is named")
+  func unreadable() throws {
+    // The rights of a file mean nothing to root.
+    guard geteuid() != 0 else { return }
+    let fixture = try ProductsFixture()
+    let path = "\(ProductsFixture.app)/App"
+    try fixture.write(path, Data("program".utf8), mode: 0)
+    let problem = try #require(throws: ProductsProblem.self) { try Products(at: fixture.root) }
+    guard case .unreadable(try RelativePath(path), _) = problem else {
+      Issue.record("Unexpected problem \(problem)")
+      return
+    }
+    #expect(problem.description.contains(path))
+  }
+
+  @Test("The argument may be a link, because the user chose it")
+  func linkAsArgument() throws {
+    let fixture = try ProductsFixture()
+    let link = fixture.url("link")
+    for target in ["App.xctestrun", ""] {
+      try FileManager.default.createSymbolicLink(
+        atPath: link.path(), withDestinationPath: fixture.url(target).path())
+      #expect(try Products(at: link).manifest.files.count == 7)
+      try FileManager.default.removeItem(at: link)
+    }
+    #expect(throws: ProductsProblem.notExactlyOneTestRun(0)) {
+      try Products(at: fixture.url("\(ProductsFixture.app)/App"))
+    }
+  }
+
+  @Test("A file that is too large is noticed before it is read")
+  func largeFile() throws {
+    let fixture = try ProductsFixture()
+    let path = "\(ProductsFixture.app)/App"
+    // It takes no space on the disk, but reading it would take minutes.
+    let file = try FileHandle(forWritingTo: fixture.url(path))
+    try file.truncate(atOffset: 1 << 40)
+    try file.close()
+    let start = ContinuousClock.now
+    fixture.expectProblem(.contents(.invalidSize(try RelativePath(path))))
+    #expect(ContinuousClock.now - start < .seconds(20))
   }
 
   @Test("Too many files are noticed without reading them all")
@@ -175,7 +237,11 @@ struct ProductsTests {
       // Nothing in Foundation can create such a file.
       let result = Array(path).withUnsafeBufferPointer { mkdir($0.baseAddress!, 0o700) }
       try #require(result == 0)
-      #expect(throws: SystemError.self) { try Products(at: fixture.root) }
+      let problem = try #require(throws: ProductsProblem.self) { try Products(at: fixture.root) }
+      guard case .unreadable(try RelativePath(ProductsFixture.app), _) = problem else {
+        Issue.record("Unexpected problem \(problem)")
+        return
+      }
     }
   #endif
 }
@@ -245,6 +311,18 @@ struct ProductsUploadTests {
     }
   }
 
+  @Test("A file that disappears during the upload is named")
+  func deletedFile() async throws {
+    let fixture = try ProductsFixture()
+    let path = "\(ProductsFixture.app)/App"
+    try await withServer { server async throws in
+      let products = try Products(at: fixture.root)
+      try FileManager.default.removeItem(at: fixture.url(path))
+      let problem = ProductsProblem.changed(try RelativePath(path))
+      await #expect(throws: problem) { try await upload(products, to: server) }
+    }
+  }
+
   @Test("A job for an artifact that is not there is refused")
   func unknownArtifact() async throws {
     try await withServer { server async throws in
@@ -259,21 +337,88 @@ struct ProductsUploadTests {
     }
   }
 
-  @Test("A coordinator cannot ask for a file that is not part of the products")
-  func strangeFile() async throws {
+  /// Uploads the products to a coordinator that gives these answers to the manifest, one after the
+  /// other. The last one repeats.
+  private func upload(
+    _ products: Products, answers: [APIError?], fileAnswers: [APIError?] = [nil]
+  ) async throws -> (parts: [UploadPart], files: [String]) {
+    let manifests = NIOLockedValueBox(answers)
+    let files = NIOLockedValueBox(fileAnswers)
+    let paths = NIOLockedValueBox<[String]>([])
+    @Sendable func next(_ answers: NIOLockedValueBox<[APIError?]>) -> FakeCoordinator.Reply {
+      let error = answers.withLockedValue { $0.count > 1 ? $0.removeFirst() : $0[0] }
+      guard let error else { return (.ok, Data()) }
+      return (.conflict, (try? APICoding.encode(error)) ?? Data())
+    }
+    let server = try await FakeCoordinator { path in
+      guard path.hasPrefix("/v1/files/") else { return next(manifests) }
+      paths.withLockedValue { $0.append(path) }
+      return next(files)
+    }
+    var parts: [UploadPart] = []
+    try await server.use { coordinator in
+      var limits = CoordinatorConnection.TimeLimits()
+      limits.otherUploads = .milliseconds(500)
+      limits.pauseBetweenAttempts = .milliseconds(10)
+      parts = try await CoordinatorConnection.withConnection(to: coordinator, limits: limits) {
+        var parts: [UploadPart] = []
+        _ = try await $0.upload(products, token: Secret()) { parts.append($0) }
+        return parts
+      }
+    }
+    return (parts, paths.withLockedValue { $0 })
+  }
+
+  private func missing(_ digests: [ContentDigest]) -> APIError {
+    APIError(.missingFiles, missingFiles: digests)
+  }
+
+  @Test("A coordinator can report the missing files in several parts")
+  func severalParts() async throws {
     let fixture = try ProductsFixture()
     let products = try Products(at: fixture.root)
-    for missing in [[ContentDigest(of: Data("strange".utf8))], []] {
-      let answer = try APICoding.encode(APIError(.missingFiles, missingFiles: missing))
-      let server = try await FakeCoordinator(
-        lines: [String(decoding: answer, as: UTF8.self)], completeWith: "409 Conflict")
-      try await server.use { coordinator in
-        await #expect(throws: ClientFailure.unexpectedAnswer) {
-          try await CoordinatorConnection.withConnection(to: coordinator) {
-            try await $0.upload(products, token: Secret()) { _ in }
-          }
-        }
+    let digests = Array(Set(products.manifest.files.map(\.sha256)))
+    let result = try await upload(
+      products, answers: [missing(Array(digests[..<4])), missing(Array(digests[4...])), nil])
+    #expect(result.parts.map(\.files) == [4, 2])
+    #expect(Set(result.files) == Set(digests.map { "/v1/files/\($0)" }))
+    #expect(result.files.count == 6)
+  }
+
+  @Test("A coordinator cannot keep a client busy or ask for something else")
+  func strangeFiles() async throws {
+    let fixture = try ProductsFixture()
+    let products = try Products(at: fixture.root)
+    let digest = products.manifest.files[0].sha256
+    for answer in [
+      [], [ContentDigest(of: Data("strange".utf8))], [digest, digest],
+      // The same answer again after the file was sent.
+      [digest],
+    ] {
+      await #expect(throws: ClientFailure.unexpectedAnswer) {
+        try await upload(products, answers: [missing(answer)])
       }
+    }
+  }
+
+  @Test("A client waits while other commands upload, but not forever")
+  func otherUploads() async throws {
+    let fixture = try ProductsFixture()
+    let products = try Products(at: fixture.root)
+    let digest = products.manifest.files[0].sha256
+    let busy = APIError(.limitReached, limit: .uploads)
+    let result = try await upload(
+      products, answers: [busy, missing([digest]), nil], fileAnswers: [busy, busy, nil])
+    #expect(result.files.count == 3)
+    for (answers, fileAnswers) in [([busy], [nil]), ([missing([digest])], [busy])] {
+      await #expect(throws: ClientFailure.refused(busy)) {
+        try await upload(products, answers: answers, fileAnswers: fileAnswers)
+      }
+    }
+    // Waiting does not help here.
+    let full = APIError(.limitReached, limit: .space)
+    await #expect(throws: ClientFailure.refused(full)) {
+      try await upload(products, answers: [full, nil])
     }
   }
 }

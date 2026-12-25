@@ -16,12 +16,15 @@ func prepareStreams() {
 ///
 /// Ends the command if that is not possible. A script would otherwise take a missing result for an
 /// empty one.
-func show(_ text: String) {
+///
+/// - Parameter message: What the user must know even then.
+func show(_ text: String, otherwise message: String? = nil) {
   guard let error = write(text + "\n", to: STDOUT_FILENO) else { return }
   // Nothing is wrong if a reader such as `head` has seen enough, but the result is not complete.
   if error != EPIPE {
     warn("Error: The output cannot be written. \(String(cString: strerror(error)))")
   }
+  if let message { warn(message) }
   exit(CommandStatus.internalError)
 }
 
@@ -67,4 +70,6 @@ func readInput() throws -> [UInt8] {
 private func wait(for stream: Int32, _ events: Int16) {
   var descriptor = pollfd(fd: stream, events: events, revents: 0)
   poll(&descriptor, 1, -1)
+  // Some systems cannot wait for a terminal and return at once.
+  if descriptor.revents & Int16(POLLNVAL) != 0 { usleep(10_000) }
 }

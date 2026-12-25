@@ -14,7 +14,8 @@ public struct RandomID<Subject>: Hashable, Sendable, Codable, CustomStringConver
 
   public func encode(to encoder: any Encoder) throws {
     var container = encoder.singleValueContainer()
-    try container.encode(uuid)
+    // The same spelling as in a text, so that a script can compare them.
+    try container.encode(description)
   }
 
   public var description: String { uuid.uuidString.lowercased() }

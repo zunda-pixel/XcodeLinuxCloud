@@ -87,10 +87,12 @@ public struct XCTestRunFile: Hashable, Sendable {
     skippedTests = strings("SkipTestIdentifiers")
     arguments = strings("CommandLineArguments")
     // go-ios merges both, and the second wins. It sets what Xcode adds to unit tests by itself.
-    environment =
+    let merged =
       isUITest
       ? variables("EnvironmentVariables")
         .merging(variables("TestingEnvironmentVariables")) { $1 } : [:]
+    // The rest belongs to Xcode's own diagnostics. go-ios would let some of it replace its values.
+    environment = merged.filter { Self.canPassOn($0.key, $0.value) }
     targetName = target["BlueprintName"]?.string
     self.isUITest = isUITest
     testHost = host
@@ -179,11 +181,15 @@ public struct XCTestRunFile: Hashable, Sendable {
       for configuration in configurations {
         guard let content = configuration.dictionary, let targets = content["TestTargets"]?.array
         else { throw .malformed }
-        if let name = content.keys.sorted().first(where: { !["Name", "TestTargets"].contains($0) })
-        {
+        let known = ["IsEnabled", "Name", "TestTargets"]
+        if let name = content.keys.sorted().first(where: { !known.contains($0) }) {
           throw .unknownSetting(excerpt(name))
         }
-        found += targets
+        switch content["IsEnabled"] {
+        case nil, .boolean(true): found += targets
+        case .boolean(false): break
+        default: throw .invalidValue("IsEnabled")
+        }
       }
       targets = found
     default:
@@ -221,7 +227,7 @@ public struct XCTestRunFile: Hashable, Sendable {
       let isPassedOn = isUITest && name != "UITargetAppEnvironmentVariables"
       for (variable, content) in variables.sorted(by: { $0.key < $1.key }) {
         let content = content.string ?? ""
-        guard isPassedOn ? canPassOn(variable, content) : isSetByXcode(variable, content) else {
+        guard isSetByXcode(variable, content) || isPassedOn && canPassOn(variable, content) else {
           throw .unsupportedSetting("\(name).\(excerpt(variable))")
         }
       }
@@ -232,14 +238,16 @@ public struct XCTestRunFile: Hashable, Sendable {
       "DefaultTestExecutionTimeAllowance", "DependentProductPaths", "DiagnosticCollectionPolicy",
       "IsAppHostedTestBundle", "IsXCTRunnerHostedTestBundle", "MaximumTestExecutionTimeAllowance",
       "ParallelizationEnabled", "PreferredScreenCaptureFormat",
-      "SystemAttachmentLifetime", "TestHostPath", "ToolchainsSettingValue",
-      "UserAttachmentLifetime":
+      "ProcessNamesForCrashReportCollection", "SystemAttachmentLifetime", "TestHostPath",
+      "ToolchainsSettingValue", "UITargetAppMainThreadCheckerEnabled",
+      "UITargetAppPerformanceAntipatternCheckerEnabled", "UserAttachmentLifetime":
       break
 
     // Dropping these is harmless only while they have their default value.
     case "TestLanguage", "TestRegion", "UITargetAppCommandLineArguments":
       guard value.isEmpty else { throw .unsupportedSetting(name) }
-    case "TestTimeoutsEnabled":
+    case "IsMemoryTaggingAddressSanitizerEnabled", "TestTimeoutsEnabled",
+      "UseUITargetAppProvidedByTests":
       guard value == .boolean(false) else { throw .unsupportedSetting(name) }
     case "RunOrder":
       guard value == .integer(0) else { throw .unsupportedSetting(name) }
@@ -251,9 +259,9 @@ public struct XCTestRunFile: Hashable, Sendable {
 
   /// Whether go-ios can give this variable to the runner of a UI test without breaking it.
   private static func canPassOn(_ name: String, _ value: String) -> Bool {
-    // go-ios lets these replace its own values, without which the runner cannot start.
+    // go-ios lets the first three replace its own values, without which the runner cannot start.
     guard !["DYLD_", "XCTest", "XCInject"].contains(where: name.hasPrefix) else { return false }
-    return !hasPlaceholder(value)
+    return !hasPlaceholder(value) && !performanceCheckerVariables.contains(name)
   }
 
   /// Whether the value refers to a directory on the Mac. go-ios passes it on without replacing it.
@@ -262,18 +270,33 @@ public struct XCTestRunFile: Hashable, Sendable {
       .contains(where: value.contains)
   }
 
-  /// Whether Xcode adds this variable to every test by itself.
+  /// Settings of `libRPAC.dylib`, which have no meaning without that library.
+  private static let performanceCheckerVariables: Set = [
+    "PERFC_ENABLE_EXTENDED_DIAGNOSTIC_FORMAT", "PERFC_ENABLE_PROFILE_MODE",
+    "PERFC_RESET_INSERT_LIBRARIES", "PERFC_SUPPRESS_SYSTEM_REPORTS",
+  ]
+
+  /// Libraries that Xcode adds by itself. The last two only report problems and are on by default.
+  /// Any other library, such as a sanitizer, changes how the tests run.
+  private static let librariesOfXcode: Set = [
+    "__TESTHOST__/Frameworks/libXCTestBundleInject.dylib", "/usr/lib/libMainThreadChecker.dylib",
+    "/usr/lib/libRPAC.dylib",
+  ]
+
+  /// Whether Xcode adds this variable to every test by itself, and dropping it is harmless.
   private static func isSetByXcode(_ name: String, _ value: String) -> Bool {
     switch name {
     case "APP_DISTRIBUTOR_ID_OVERRIDE": value == "com.apple.AppStore"
+    case "IDE_CHOSEN_LOGGING_METHOD": value == "1"
     case "OS_ACTIVITY_DT_MODE": value == "YES"
     case "SQLITE_ENABLE_THREAD_ASSERTIONS": value == "1"
     case "TERM": value == "dumb"
     case "XCInjectBundleInto": value == "unused"
-    // Any other library, such as a sanitizer, changes how the tests run.
+    case "XCODE_SCHEME_NAME", "XCODE_TEST_PLAN_NAME": true
     case "DYLD_INSERT_LIBRARIES":
-      value == "__TESTHOST__/Frameworks/libXCTestBundleInject.dylib"
-    default: false
+      value.split(separator: ":", omittingEmptySubsequences: false)
+        .allSatisfy { librariesOfXcode.contains(String($0)) }
+    default: performanceCheckerVariables.contains(name) && value == "1"
     }
   }
 

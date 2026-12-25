@@ -1,5 +1,6 @@
 import Foundation
 import NIOCore
+import NIOHTTP1
 import NIOPosix
 import NIOSSL
 import Testing
@@ -116,7 +117,7 @@ struct ClientTests {
   }
 
   @Test("Only failed tests end with 1")
-  func exitCodes() {
+  func exitCodes() throws {
     #expect(JobOutcome.allCases.filter { CommandStatus.code(for: $0) == 0 } == [.passed])
     #expect(JobOutcome.allCases.filter { CommandStatus.code(for: $0) == 1 } == [.testsFailed])
     let coordinator = PairedCoordinator(
@@ -131,11 +132,14 @@ struct ClientTests {
       .pairing(.pairingDeclined),
     ] { #expect(CommandStatus.code(for: failure) == 70) }
     #expect(CommandStatus.code(for: CancellationError()) == 130)
+    let path = try RelativePath("a")
+    #expect(CommandStatus.code(for: ProductsProblem.changed(path)) == 69)
+    #expect(CommandStatus.code(for: ProductsProblem.missing(path)) == 70)
     #expect(CommandStatus.code(for: PairingStoreError.keychain(1)) == 70)
   }
 }
 
-/// Answers every connection with the same bytes and then says nothing more.
+/// Has the pinned certificate, but answers whatever a test wants.
 struct FakeCoordinator {
   let root = FileManager.default.temporaryDirectory.appending(path: "fake-\(UUID())")
   let coordinator: PairedCoordinator
@@ -161,12 +165,57 @@ struct FakeCoordinator {
     }
   }
 
-  /// - Parameters:
-  ///   - lines: The beginning of an answer that has no end.
-  ///   - status: Makes the answer complete, with this status.
+  /// Answers every connection with the same lines, whose answer never ends.
   init(
-    lines: [String], hostName: String = PairingText.hostName, maximumTLS: TLSVersion? = nil,
-    completeWith status: String? = nil
+    lines: [String], hostName: String = PairingText.hostName, maximumTLS: TLSVersion? = nil
+  ) async throws {
+    let body = lines.map { $0 + "\n" }.joined()
+    let text = "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n" + body
+    try await self.init(hostName: hostName, maximumTLS: maximumTLS) {
+      try $0.addHandler(Answer(text))
+    }
+  }
+
+  typealias Reply = (status: HTTPResponseStatus, body: Data)
+
+  /// Answers every complete request.
+  init(reply: @escaping @Sendable (_ path: String) -> Reply) async throws {
+    try await self.init {
+      try $0.configureHTTPServerPipeline()
+      try $0.addHandler(Requests(reply))
+    }
+  }
+
+  private final class Requests: ChannelInboundHandler {
+    typealias InboundIn = HTTPServerRequestPart
+    typealias OutboundOut = HTTPServerResponsePart
+    private let reply: @Sendable (String) -> Reply
+    private var path = ""
+
+    init(_ reply: @escaping @Sendable (String) -> Reply) { self.reply = reply }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+      switch unwrapInboundIn(data) {
+      case .head(let head): path = head.uri
+      case .body: break
+      case .end:
+        let (status, body) = reply(path)
+        let headers = HTTPHeaders([("Content-Length", "\(body.count)")])
+        let head = HTTPResponseHead(version: .http1_1, status: status, headers: headers)
+        context.write(wrapOutboundOut(.head(head)), promise: nil)
+        context.write(wrapOutboundOut(.body(.byteBuffer(ByteBuffer(bytes: body)))), promise: nil)
+        context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
+      }
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
+      context.close(promise: nil)
+    }
+  }
+
+  private init(
+    hostName: String = PairingText.hostName, maximumTLS: TLSVersion? = nil,
+    addHandlers: @escaping @Sendable (ChannelPipeline.SynchronousOperations) throws -> Void
   ) async throws {
     let identity = try CoordinatorIdentity.create(in: root, now: Date(), hostName: hostName)
     var tls = TLSConfiguration.makeServerConfiguration(
@@ -177,15 +226,11 @@ struct FakeCoordinator {
         try NIOSSLPrivateKey(bytes: Array(identity.privateKey.utf8), format: .pem)))
     tls.maximumTLSVersion = maximumTLS
     let context = try NIOSSLContext(configuration: tls)
-    let body = lines.map { $0 + "\n" }.joined()
-    let length = status == nil ? 1_000_000 : body.utf8.count
-    let text = "HTTP/1.1 \(status ?? "200 OK")\r\nContent-Length: \(length)\r\n\r\n" + body
     channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
       .childChannelInitializer { channel in
         channel.eventLoop.makeCompletedFuture {
-          try channel.pipeline.syncOperations.addHandlers([
-            NIOSSLServerHandler(context: context), Answer(text),
-          ])
+          try channel.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: context))
+          try addHandlers(channel.pipeline.syncOperations)
         }
       }
       .bind(host: "127.0.0.1", port: 0).get()

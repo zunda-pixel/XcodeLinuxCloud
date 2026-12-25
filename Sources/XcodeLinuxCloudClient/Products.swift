@@ -16,7 +16,7 @@ public struct Products: Sendable {
     let (root, name) = try Self.findTestRun(at: url)
     self.root = root
     let xctestrun = try Self.path(name)
-    let settings = try Self.read(root + "/" + name)
+    let settings = try Self.naming(xctestrun) { try Self.read(root + "/" + name) }
     let bundlePaths: [RelativePath]
     do { bundlePaths = try XCTestRunFile.bundlePaths(in: settings, at: xctestrun) } catch {
       throw ProductsProblem.settings(error)
@@ -48,19 +48,31 @@ public struct Products: Sendable {
 
   private static func findTestRun(at url: URL) throws -> (root: String, name: String) {
     let suffix = ".xctestrun"
-    guard try FileDescriptor.exists(url.path(percentEncoded: false)) else {
-      throw ProductsProblem.notFound
+    // The user may choose a link. Only the products themselves must not contain one.
+    let url = url.absoluteURL.resolvingSymlinksInPath()
+    let path = url.path(percentEncoded: false)
+    guard try FileDescriptor.exists(path) else { throw ProductsProblem.notFound }
+    if try FileDescriptor.kind(of: path) != .directory {
+      guard url.lastPathComponent.hasSuffix(suffix) else {
+        throw ProductsProblem.notExactlyOneTestRun(0)
+      }
+      return (url.deletingLastPathComponent().path(percentEncoded: false), url.lastPathComponent)
     }
-    if url.lastPathComponent.hasSuffix(suffix) {
-      let root = url.deletingLastPathComponent().path(percentEncoded: false)
-      return (root, url.lastPathComponent)
-    }
-    let root = url.path(percentEncoded: false)
-    let names = try FileDescriptor.names(in: root).filter { $0.hasSuffix(suffix) }
+    let names = try FileDescriptor.names(in: path).filter { $0.hasSuffix(suffix) }
     guard let name = names.first, names.count == 1 else {
       throw ProductsProblem.notExactlyOneTestRun(names.count)
     }
-    return (root, name)
+    return (path, name)
+  }
+
+  /// Adds the name of the file to an error of the system.
+  fileprivate static func naming<Result>(
+    _ path: RelativePath, _ operation: () throws -> Result
+  ) throws -> Result {
+    do { return try operation() } catch let error as SystemError {
+      throw error.code == ENOENT
+        ? ProductsProblem.missing(path) : ProductsProblem.unreadable(path, reason: "\(error)")
+    }
   }
 
   fileprivate static func path(_ string: String) throws -> RelativePath {
@@ -86,8 +98,15 @@ public struct Products: Sendable {
     let sdkVersion: String?
 
     init(_ path: RelativePath, root: String) throws {
-      let data = try Products.read("\(root)/\(path.string)/Info.plist")
+      let infoPlist = try Products.path("\(path.string)/Info.plist")
+      let data: Data
+      do {
+        data = try Products.naming(infoPlist) { try Products.read(root + "/" + infoPlist.string) }
+      } catch ProductsProblem.missing { throw ProductsProblem.notForDevice(path) }
       let content = try? PropertyListValue(untrusted: data).dictionary
+      if let platform = content?["DTPlatformName"]?.string, platform != "iphoneos" {
+        throw ProductsProblem.notForDevice(path)
+      }
       guard
         let identifier = content?["CFBundleIdentifier"]?.string.flatMap(BundleIdentifier.init)
       else { throw ProductsProblem.unreadableApp(path) }
@@ -103,13 +122,18 @@ public struct Products: Sendable {
     let root: String
     let limits: ArtifactManifest.Limits
     private(set) var files: [ArtifactManifest.File] = []
+    private var remainingBytes: Int64
 
     init(root: String, limits: ArtifactManifest.Limits) {
       self.root = root
       self.limits = limits
+      remainingBytes = limits.totalBytes
     }
 
     mutating func addBundle(_ path: RelativePath) throws {
+      guard path.hasName(endingIn: ".app") else {
+        throw ProductsProblem.contents(.notAnAppBundle(path))
+      }
       // A link in front of the bundle would lead somewhere else, too.
       var directory: RelativePath? = path
       while let current = directory {
@@ -120,7 +144,10 @@ public struct Products: Sendable {
     }
 
     private mutating func addContents(of directory: RelativePath) throws {
-      for name in try FileDescriptor.names(in: root + "/" + directory.string) {
+      let names = try Products.naming(directory) {
+        try FileDescriptor.names(in: root + "/" + directory.string)
+      }
+      for name in names {
         let path = try Products.path("\(directory.string)/\(name)")
         switch try kind(of: path) {
         case .file: try addFile(path)
@@ -131,27 +158,38 @@ public struct Products: Sendable {
     }
 
     private func kind(of path: RelativePath) throws -> FileDescriptor.Kind {
-      do { return try FileDescriptor.kind(of: root + "/" + path.string) } catch let error
-        as SystemError where error.code == ENOENT
-      { throw ProductsProblem.missing(path) }
+      try Products.naming(path) { try FileDescriptor.kind(of: root + "/" + path.string) }
     }
 
     mutating func addFile(_ path: RelativePath) throws {
       guard files.count < limits.fileCount else { throw ProductsProblem.contents(.tooManyFiles) }
+      let file = try Products.naming(path) { try measure(path) }
+      remainingBytes -= file.size
+      files.append(file)
+    }
+
+    private func measure(_ path: RelativePath) throws -> ArtifactManifest.File {
       let file = try FileDescriptor.openForReading(root + "/" + path.string)
-      let isExecutable = try file.status().st_mode & 0o100 != 0
+      let status = try file.status()
+      func check(_ size: Int64) throws {
+        guard size <= limits.fileBytes else { throw ProductsProblem.contents(.invalidSize(path)) }
+        guard size <= remainingBytes else { throw ProductsProblem.contents(.totalTooLarge) }
+      }
+      // Before the file is read, because that can take long.
+      try check(Int64(status.st_size))
       var hash = SHA256()
       var size: Int64 = 0
       while true {
         let part = try file.read(upTo: 1 << 18)
         if part.isEmpty { break }
         size += Int64(part.count)
+        // The file could be growing.
+        try check(size)
         hash.update(data: part)
       }
-      files.append(
-        .init(
-          path: path, size: size, sha256: ContentDigest(hash.finalize()),
-          isExecutable: isExecutable))
+      return .init(
+        path: path, size: size, sha256: ContentDigest(hash.finalize()),
+        isExecutable: status.st_mode & 0o100 != 0)
     }
   }
 }
@@ -166,6 +204,9 @@ public enum ProductsProblem: Error, Hashable, Sendable, CustomStringConvertible 
   /// The entry is neither a file nor a directory. A manifest cannot describe a link.
   case link(RelativePath)
   case missing(RelativePath)
+  case unreadable(RelativePath, reason: String)
+  /// The app is for a simulator, for a Mac, or incomplete.
+  case notForDevice(RelativePath)
   case unusableName(RelativePath.Problem)
   case unreadableApp(RelativePath)
   /// The file changed after the manifest was created, probably because of another build.
@@ -185,7 +226,10 @@ public enum ProductsProblem: Error, Hashable, Sendable, CustomStringConvertible 
     case .contents(let rejection): Self.description(of: rejection)
     case .link(let path):
       "\(path) is a link or a special file. Only files and directories can be sent."
-    case .missing(let path): "The .xctestrun file needs \(path), which does not exist."
+    case .missing(let path): "\(path) does not exist, but the tests need it."
+    case .unreadable(let path, let reason): "\(path) cannot be read. \(reason)."
+    case .notForDevice(let path):
+      "\(path) is not an app for an iPhone. Build for \"generic/platform=iOS\", not for a simulator."
     case .unusableName(let problem): "The products contain a name that cannot be sent (\(problem))."
     case .unreadableApp(let path):
       "The Info.plist of \(path) cannot be used. It needs a bundle identifier and a minimum version."
@@ -199,14 +243,26 @@ public enum ProductsProblem: Error, Hashable, Sendable, CustomStringConvertible 
     case .unsupportedFormatVersion(let version):
       "The .xctestrun file has the format \(version), which this version does not know."
     case .notExactlyOneTarget(let count):
-      "The .xctestrun file has \(count) test targets. A job runs exactly one."
+      """
+      The .xctestrun file has \(count) enabled test targets, but a job runs exactly one. Build with \
+      a scheme or a test plan that contains one test target and one configuration.
+      """
+    case .unsupportedSetting("ProductModuleName"):
+      """
+      The module of the UI tests has another name than their target, and it is unknown whether such \
+      tests run on the PC. Use a target name with only letters, digits, and underscores.
+      """
     case .unsupportedSetting(let name):
       """
-      The tests use the setting \(name), which has no effect on the PC. They could behave \
-      differently there. Remove it from the scheme or the test plan.
+      The setting \(name) has no effect on the PC, so the tests could behave differently there. If \
+      it is from your scheme or test plan, remove it. If Xcode added it by itself, this version does \
+      not support your Xcode yet.
       """
     case .unknownSetting(let name):
-      "The .xctestrun file has the setting \(name), which this version does not know."
+      """
+      The .xctestrun file has the setting \(name), which this version does not know. Your Xcode may \
+      be newer than this version supports.
+      """
     case .invalidValue(let name):
       "The value of \(name) in the .xctestrun file cannot be used."
     case .notInArtifact(let name):
@@ -221,7 +277,7 @@ public enum ProductsProblem: Error, Hashable, Sendable, CustomStringConvertible 
     case .conflictingPaths(let first, let second):
       "The names \(first) and \(second) are the same on some file systems."
     case .duplicateBundle(let path): "\(path) has the same bundle identifier as another app."
-    case .notAnAppBundle(let path): "\(path) is not an app for a device."
+    case .notAnAppBundle(let path): "\(path) is not an app."
     case .digestMismatch, .malformed, .unknownFormatVersion, .unsafePath, .missingXCTestRun,
       .noBundles:
       "The products cannot be described (\(rejection))."

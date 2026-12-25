@@ -78,10 +78,10 @@ go-ios ignores most settings, and Xcode writes many of them into every file. The
 | Group | Examples | Action |
 | --- | --- | --- |
 | Used | Test selection, arguments, and the environment of the runner of a UI test | Accept, unless go-ios needs the variable itself, or an argument or variable contains one of Xcode's placeholders |
-| Known to be harmless if ignored | Attachment lifetime, Xcode's own environment variables such as `OS_ACTIVITY_DT_MODE` | Accept |
+| Known to be harmless if ignored | Attachment lifetime, Xcode's own environment variables such as `OS_ACTIVITY_DT_MODE`, and the checkers for the main thread and for performance that it turns on by default | Accept. Leave out the libraries and variables of the checkers in the file for go-ios |
 | Changes what the test does | Environment variables that the user set for unit tests, arguments or environment variables for the app under a UI test, a module name of a UI test that differs from the file name of its bundle, another language or region | Refuse, and name the setting |
 
-A setting in none of the groups is refused, so a new Xcode version cannot change a run silently. Issue #5 confirms the groups with real Xcode output.
+A setting in none of the groups is refused, so a new Xcode version cannot change a run silently. The groups cover what Xcode 26.2 to 26.4 wrote into files for devices that are public on GitHub. Issue #5 confirms them with Xcode 27.
 
 Until issue #5 shows that go-ios reports them, tests written with Swift Testing are not supported. Without that check, a run could count as `passed` although some of its tests never appeared.
 

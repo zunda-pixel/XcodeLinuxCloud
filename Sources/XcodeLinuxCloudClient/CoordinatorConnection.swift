@@ -16,10 +16,13 @@ public struct CoordinatorConnection: Sendable {
     var pairing = Duration.seconds(11 * 60)
     /// For an answer after its beginning.
     var answer = Duration.seconds(60)
+    /// For other commands of this machine that upload at the same time.
+    var otherUploads = Duration.seconds(10 * 60)
+    var pauseBetweenAttempts = Duration.seconds(1)
   }
 
   private let coordinator: PairedCoordinator
-  private let limits: TimeLimits
+  let limits: TimeLimits
   private let http: HTTPClient
 
   /// Runs the operation with a connection and closes it afterwards.
@@ -37,7 +40,8 @@ public struct CoordinatorConnection: Sendable {
     let connection = try CoordinatorConnection(coordinator, limits: limits)
     do {
       let result = try await operation(connection)
-      try await connection.http.shutdown()
+      // An error here would hide the result, although the coordinator has already acted on it.
+      try? await connection.http.shutdown()
       return result
     } catch {
       try? await connection.http.shutdown()
@@ -156,8 +160,8 @@ public struct CoordinatorConnection: Sendable {
     try Self.decode(type, from: try await collect(response))
   }
 
-  /// The time limit covers sending the request and the beginning of the answer. That of a pairing goes on while the
-  /// owner decides.
+  /// The time limit covers sending the request and the beginning of the answer. That of a pairing
+  /// goes on while the owner decides.
   func execute(
     _ method: HTTPMethod, _ path: String, token: Secret?, body: HTTPClientRequest.Body?,
     timeout: TimeAmount = .seconds(30)
@@ -169,6 +173,9 @@ public struct CoordinatorConnection: Sendable {
     request.body = body
     do {
       return try await http.execute(request, timeout: timeout)
+    } catch let problem as ProductsProblem {
+      // From reading the file that is the body.
+      throw problem
     } catch {
       try Task.checkCancellation()
       throw unreachable(error)

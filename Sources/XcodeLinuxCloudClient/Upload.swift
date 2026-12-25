@@ -13,6 +13,9 @@ public struct UploadPart: Hashable, Sendable {
 extension CoordinatorConnection {
   /// The coordinator allows four for one client. This leaves one for another command.
   private static let uploadsAtOnce = 3
+  /// The coordinator measures the speed of every file. Large ones that share a slow network could
+  /// all be too slow, so they travel alone.
+  private static let largeFile: Int64 = 1 << 20
 
   /// Sends everything that the coordinator does not have yet, and returns the ID of the artifact.
   ///
@@ -30,57 +33,79 @@ extension CoordinatorConnection {
     let files = Dictionary(products.manifest.files.map { ($0.sha256, $0) }) { first, _ in first }
     var sent: Set<ContentDigest> = []
     while let missing = try await offer(manifest, id: id, token: token) {
-      let part = missing.compactMap { files[$0] }
-      // Without this check, a coordinator could keep the client busy forever.
+      let part = Set(missing).compactMap { files[$0] }
+      // Without this check, a coordinator could keep the client busy forever, or make it send one
+      // file many times.
       guard !part.isEmpty, part.count == missing.count, sent.isDisjoint(with: missing) else {
         throw ClientFailure.unexpectedAnswer
       }
       onPart(UploadPart(files: part.count, bytes: part.reduce(0) { $0 + $1.size }))
       try await withThrowingTaskGroup(of: Void.self) { group in
-        for (index, file) in part.enumerated() {
+        for (index, file) in part.filter({ $0.size < Self.largeFile }).enumerated() {
           if index >= Self.uploadsAtOnce { try await group.next() }
           group.addTask { try await send(file, from: products, token: token) }
         }
         try await group.waitForAll()
+      }
+      for file in part where file.size >= Self.largeFile {
+        try await send(file, from: products, token: token)
       }
       sent.formUnion(missing)
     }
     return id
   }
 
+  /// Repeats the operation while other commands of this machine use all places for uploads.
+  private func waitingForPlace<Result: Sendable>(
+    _ operation: () async throws -> Result
+  ) async throws -> Result {
+    let end = ContinuousClock.now + limits.otherUploads
+    while true {
+      do { return try await operation() } catch ClientFailure.refused(let error)
+        where error.limit == .uploads && ContinuousClock.now < end
+      { try await Task.sleep(for: limits.pauseBetweenAttempts) }
+    }
+  }
+
   /// Returns the files that the coordinator needs first, or `nil` if it accepted the manifest.
   private func offer(
     _ manifest: Data, id: ContentDigest, token: Secret
   ) async throws -> [ContentDigest]? {
-    let response = try await execute(
-      .PUT, "v1/artifacts/\(id)", token: token, body: .bytes(manifest),
-      timeout: Self.uploadTime(for: Int64(manifest.count)))
-    if (200..<300).contains(response.status.code) { return nil }
-    let error = try await error(response)
-    guard error.code == .missingFiles, let missing = error.missingFiles else {
-      throw ClientFailure.refused(error)
+    try await waitingForPlace {
+      let response = try await execute(
+        .PUT, "v1/artifacts/\(id)", token: token, body: .bytes(manifest),
+        timeout: Self.uploadTime(for: Int64(manifest.count)))
+      if (200..<300).contains(response.status.code) { return nil }
+      let error = try await error(response)
+      guard error.code == .missingFiles, let missing = error.missingFiles else {
+        throw ClientFailure.refused(error)
+      }
+      return missing
     }
-    return missing
   }
 
   private func send(
     _ file: ArtifactManifest.File, from products: Products, token: Secret
   ) async throws {
-    let content = try FileContent(products.localPath(of: file.path))
-    let response: HTTPClientResponse
-    do {
-      response = try await execute(
-        .PUT, "v1/files/\(file.sha256)", token: token,
-        body: .stream(content, length: .known(file.size)), timeout: Self.uploadTime(for: file.size))
-    } catch {
-      if content.hasOtherSize(than: file.size) { throw ProductsProblem.changed(file.path) }
-      throw error
-    }
-    if (200..<300).contains(response.status.code) { return }
-    let error = try await error(response)
-    switch error.code {
-    case .digestMismatch, .sizeMismatch: throw ProductsProblem.changed(file.path)
-    default: throw ClientFailure.refused(error)
+    try await waitingForPlace {
+      // Again for every attempt, because an attempt reads the file.
+      let content = try FileContent(of: file.path, in: products)
+      let response: HTTPClientResponse
+      do {
+        response = try await execute(
+          .PUT, "v1/files/\(file.sha256)", token: token,
+          body: .stream(content, length: .known(file.size)),
+          timeout: Self.uploadTime(for: file.size))
+      } catch {
+        if content.hasOtherSize(than: file.size) { throw ProductsProblem.changed(file.path) }
+        throw error
+      }
+      if (200..<300).contains(response.status.code) { return }
+      let error = try await error(response)
+      switch error.code {
+      case .digestMismatch, .sizeMismatch: throw ProductsProblem.changed(file.path)
+      default: throw ClientFailure.refused(error)
+      }
     }
   }
 
@@ -108,14 +133,25 @@ private struct FileContent: AsyncSequence, Sendable {
     // A module that NIO exports has a type of the same name.
     let descriptor: XcodeLinuxCloudFiles.FileDescriptor
 
-    init(_ path: String) throws {
-      descriptor = try XcodeLinuxCloudFiles.FileDescriptor.openForReading(path)
+    let path: RelativePath
+
+    init(_ path: RelativePath, in products: Products) throws {
+      self.path = path
+      do {
+        descriptor = try XcodeLinuxCloudFiles.FileDescriptor.openForReading(
+          products.localPath(of: path))
+      } catch let error as SystemError where error.code == ENOENT {
+        // Probably another build, or somebody cleaned the products.
+        throw ProductsProblem.changed(path)
+      } catch { throw ProductsProblem.unreadable(path, reason: "\(error)") }
     }
   }
 
   private let file: OpenFile
 
-  init(_ path: String) throws { file = try OpenFile(path) }
+  init(of path: RelativePath, in products: Products) throws {
+    file = try OpenFile(path, in: products)
+  }
 
   func hasOtherSize(than size: Int64) -> Bool {
     (try? file.descriptor.status().st_size).map { Int64($0) != size } ?? false
@@ -127,7 +163,10 @@ private struct FileContent: AsyncSequence, Sendable {
     fileprivate init(_ content: FileContent) { file = content.file }
 
     mutating func next() async throws -> ByteBuffer? {
-      let part = try file.descriptor.read(upTo: 1 << 18)
+      let part: [UInt8]
+      do { part = try file.descriptor.read(upTo: 1 << 18) } catch {
+        throw ProductsProblem.unreadable(file.path, reason: "\(error)")
+      }
       return part.isEmpty ? nil : ByteBuffer(bytes: part)
     }
   }
