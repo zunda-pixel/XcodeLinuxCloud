@@ -6,9 +6,11 @@ let package = Package(
   name: "XcodeLinuxCloud",
   platforms: [.macOS(.v14)],
   products: [
-    .library(name: "XcodeLinuxCloudCore", targets: ["XcodeLinuxCloudCore"])
+    .executable(name: "xlc-coordinator", targets: ["xlc-coordinator"]),
+    .library(name: "XcodeLinuxCloudCore", targets: ["XcodeLinuxCloudCore"]),
   ],
   dependencies: [
+    .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.2"),
     .package(url: "https://github.com/apple/swift-certificates.git", from: "1.23.1"),
     .package(url: "https://github.com/apple/swift-crypto.git", from: "5.4.0"),
     .package(url: "https://github.com/apple/swift-http-types.git", from: "1.9.0"),
@@ -29,10 +31,20 @@ let package = Package(
       name: "XcodeLinuxCloudCoreTests",
       dependencies: ["XcodeLinuxCloudCore"]
     ),
+    .executableTarget(
+      name: "xlc-coordinator",
+      dependencies: [
+        "XcodeLinuxCloudCoordinator",
+        "XcodeLinuxCloudCore",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+        .product(name: "Logging", package: "swift-log"),
+      ]
+    ),
     .target(
       name: "XcodeLinuxCloudCoordinator",
       dependencies: [
         "XcodeLinuxCloudCore",
+        .product(name: "AsyncHTTPClient", package: "async-http-client"),
         .product(name: "Crypto", package: "swift-crypto"),
         .product(name: "HTTPTypes", package: "swift-http-types"),
         .product(name: "Hummingbird", package: "hummingbird"),
@@ -44,6 +56,7 @@ let package = Package(
         .product(name: "NIOFoundationCompat", package: "swift-nio"),
         .product(name: "NIOHTTP1", package: "swift-nio"),
         .product(name: "NIOHTTPTypes", package: "swift-nio-extras"),
+        .product(name: "NIOPosix", package: "swift-nio"),
         .product(name: "NIOSSL", package: "swift-nio-ssl"),
         .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
         .product(name: "X509", package: "swift-certificates"),

@@ -23,12 +23,21 @@ public struct CoordinatorIdentity: Sendable {
     let privateKey: String
   }
 
-  public enum Failure: Error, Hashable, Sendable {
+  public enum Failure: Error, Hashable, Sendable, CustomStringConvertible {
     /// Creating another identity would lock out every paired client.
     case alreadyExists
     /// The coordinator has not been set up yet.
     case missing
     case damaged(String)
+
+    public var description: String {
+      switch self {
+      case .alreadyExists:
+        "There is a certificate already. Another one would lock out every client."
+      case .missing: "There is no certificate yet. Run the setup first."
+      case .damaged(let reason): "The certificate is damaged. \(reason)."
+      }
+    }
   }
 
   /// Creates a certificate and stores it. This is a step of the installation, never of the start.
@@ -39,8 +48,11 @@ public struct CoordinatorIdentity: Sendable {
   static func create(in directory: URL, now: Date) throws -> CoordinatorIdentity {
     // Two commands at once could otherwise both find nothing, and the second would replace the
     // identity of the first.
-    let (lock, directory) = try open(directory)
+    // Opening a directory deletes the temporary files in it. They could belong to another command,
+    // so the lock comes first. It is in the parent directory, which has no temporary files.
+    let lock = try DirectoryLock(in: StorageDirectory(directory))
     defer { withExtendedLifetime(lock) {} }
+    let directory = try StorageDirectory(directory.appending(path: "identity"))
     guard try !directory.names().contains(fileName) else { throw Failure.alreadyExists }
     let key = P256.Signing.PrivateKey()
     let name = try DistinguishedName { CommonName("XcodeLinuxCloud coordinator") }
@@ -70,8 +82,11 @@ public struct CoordinatorIdentity: Sendable {
   }
 
   public static func load(from directory: URL) throws -> CoordinatorIdentity {
-    let (lock, directory) = try open(directory)
-    defer { withExtendedLifetime(lock) {} }
+    // Needs no lock, because it deletes nothing, and the file appears completely or not at all. So
+    // it does not matter whether another command loads the identity at the same time.
+    let url = directory.appending(path: "identity")
+    guard try FileDescriptor.exists(url.path(percentEncoded: false)) else { throw Failure.missing }
+    let directory = try StorageDirectory(url, cleansUp: false)
     guard try directory.names().contains(fileName) else { throw Failure.missing }
     let data = try directory.read(fileName)
     // The errors of the decoder could quote the content, which includes the key.
@@ -79,13 +94,6 @@ public struct CoordinatorIdentity: Sendable {
       content.formatVersion == formatVersion
     else { throw Failure.damaged("The file has an unknown format") }
     return try CoordinatorIdentity(content)
-  }
-
-  /// Opening a directory deletes the temporary files in it. They could belong to another command, so
-  /// the lock comes first. It is in the parent directory, which has no temporary files.
-  private static func open(_ url: URL) throws -> (DirectoryLock, StorageDirectory) {
-    let lock = try DirectoryLock(in: StorageDirectory(url))
-    return (lock, try StorageDirectory(url.appending(path: "identity")))
   }
 
   private init(_ content: Content) throws {

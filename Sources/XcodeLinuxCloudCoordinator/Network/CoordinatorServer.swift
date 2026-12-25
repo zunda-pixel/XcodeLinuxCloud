@@ -10,7 +10,7 @@ import XcodeLinuxCloudCore
 /// The service for clients in the home network: HTTP/1.1 over TLS 1.3 (ADR-0007).
 public struct CoordinatorServer: Sendable {
   public struct Configuration: Sendable {
-    public var address: ListenAddress
+    public var address: PrivateAddress
     /// 0 lets the system choose.
     public var port: Int
     public var limits: StoreLimits
@@ -61,7 +61,7 @@ public struct CoordinatorServer: Sendable {
     }
 
     public init(
-      address: ListenAddress, port: Int, limits: StoreLimits,
+      address: PrivateAddress, port: Int, limits: StoreLimits,
       uploadTime: UploadTime = UploadTime(base: .seconds(30), bytesPerSecond: 1_000_000),
       connections: Connections = Connections(), failures: Failures = Failures(),
       idleTime: Duration = .seconds(30), timeToUseToken: Duration = .seconds(60)
@@ -99,7 +99,13 @@ public struct CoordinatorServer: Sendable {
   /// Serves until the task is cancelled or the process gets a signal to end.
   ///
   /// - Parameter onRunning: Called with the port as soon as clients can connect.
-  public func run(onRunning: @escaping @Sendable (Int) async -> Void = { _ in }) async throws {
+  func run(onRunning: @escaping @Sendable (Int) async -> Void = { _ in }) async throws {
+    try await application(onRunning: onRunning).runService()
+  }
+
+  func application(
+    onRunning: @escaping @Sendable (Int) async -> Void
+  ) async throws -> some ApplicationProtocol {
     // Workaround: creating this type for the first time on several threads at once can crash the Swift
     // runtime. https://github.com/zunda-pixel/XcodeLinuxCloud/issues/33
     _ = ByteToMessageHandler(HTTPRequestDecoder())
@@ -113,7 +119,7 @@ public struct CoordinatorServer: Sendable {
       idleTimeout: TimeAmount(configuration.idleTime),
       httpDecoderConfiguration: .init(
         maxHeaderFieldSize: 8 * 1024, maxHeaderListSize: 16 * 1024, maxHeaderFieldCount: 50))
-    let application = Application(
+    return Application(
       router: router(connections: connections),
       server: HTTPServerBuilder { responder in
         LimitedChannel(
@@ -127,7 +133,6 @@ public struct CoordinatorServer: Sendable {
           configuration.connections.total)),
       onServerRunning: { channel in await onRunning(channel.localAddress?.port ?? 0) },
       logger: logger)
-    try await application.runService()
   }
 
   private func router(connections: ConnectionLimits) -> Router<CoordinatorRequestContext> {

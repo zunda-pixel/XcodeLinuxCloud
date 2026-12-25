@@ -2,7 +2,7 @@ import Foundation
 import XcodeLinuxCloudCore
 
 /// Why a pairing did not succeed.
-public enum PairingError: Error, Hashable, Sendable {
+public enum PairingError: String, Error, Hashable, Sendable, Codable {
   /// Another command is pairing a client at the moment.
   case alreadyOpen
   /// The secret is wrong, or its pairing is over.
@@ -154,7 +154,10 @@ public actor PairingDesk {
     return credential
   }
 
-  public func decline(_ offer: Offer) {
+  /// Throws the reason if the pairing has ended already. The owner should hear of it, for example if
+  /// somebody else knows the secret.
+  public func decline(_ offer: Offer) throws(PairingError) {
+    try check(offer)
     end(offer.id, .declined)
   }
 

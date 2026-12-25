@@ -65,7 +65,7 @@ A person with root access to the Linux PC or with access to the owner's Mac acco
 ## What remains
 
 - A client with a valid token can run any app that the owner's certificate and iPhone accept. A token is as valuable as access to that iPhone.
-- A compromised coordinator can read artifacts, forge results, choose which valid artifact runs, and attack the owner's clients over the network.
+- A compromised coordinator can read artifacts, forge results, choose which valid artifact runs, and attack the owner's clients over the network. It can also lie to the owner's commands, for example that all tokens are revoked. After a suspected compromise, stop the service and delete the files of the tokens.
 - A compromised runner controls the iPhone and can use the iPhone's network connection.
 - The app under test can use the network connection of the iPhone.
 - A flaw in `usbmuxd`, go-ios, or the kernel can defeat the isolation.

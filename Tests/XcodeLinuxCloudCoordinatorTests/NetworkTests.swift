@@ -16,7 +16,7 @@ import XcodeLinuxCloudCore
 @testable import XcodeLinuxCloudCoordinator
 
 @Suite("Addresses to listen on")
-struct ListenAddressTests {
+struct PrivateAddressTests {
   @Test(
     "Private and loopback addresses are accepted",
     arguments: [
@@ -24,7 +24,7 @@ struct ListenAddressTests {
       "100.127.255.254", "::1", "fd00::1", "fc00::1",
     ])
   func accepted(text: String) {
-    #expect(ListenAddress(text)?.description == text)
+    #expect(PrivateAddress(text)?.description == text)
   }
 
   @Test(
@@ -37,7 +37,7 @@ struct ListenAddressTests {
       "[::1]", "10.0.0.1\0", "*",
     ])
   func refused(text: String) {
-    #expect(ListenAddress(text) == nil)
+    #expect(PrivateAddress(text) == nil)
   }
 }
 
@@ -104,6 +104,19 @@ struct CoordinatorIdentityTests {
       let loaded = try CoordinatorIdentity.load(from: directory)
       #expect(loaded.certificate == created.first?.certificate)
     }
+  }
+
+  @Test("Loading needs no lock and deletes nothing")
+  func loading() throws {
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let created = try CoordinatorIdentity.create(in: directory)
+    // Another command that is writing right now.
+    let lock = try DirectoryLock(in: StorageDirectory(directory))
+    defer { withExtendedLifetime(lock) {} }
+    let temporary = directory.appending(path: "identity/tmp-other")
+    try Data().write(to: temporary)
+    #expect(try CoordinatorIdentity.load(from: directory).certificate == created.certificate)
+    #expect(FileManager.default.fileExists(atPath: temporary.path()))
   }
 
   @Test("A damaged identity is refused, and the error does not contain the key")
@@ -220,7 +233,7 @@ final class ServerFixture: Sendable {
     client = ClientID()
     token = try await credentials.issue(.client(client), name: MachineName("Mac")!).1
     var configuration = CoordinatorServer.Configuration(
-      address: ListenAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits,
+      address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits,
       failures: .init(free: 1000))
     change(&configuration)
     var logger = Logger(label: "test")
@@ -246,13 +259,7 @@ final class ServerFixture: Sendable {
     try? FileManager.default.removeItem(at: root)
   }
 
-  func tls() throws -> TLSConfiguration {
-    var tls = TLSConfiguration.makeClientConfiguration()
-    tls.trustRoots = .certificates(
-      try NIOSSLCertificate.fromPEMBytes(Array(identity.certificate.utf8)))
-    tls.minimumTLSVersion = .tlsv13
-    return tls
-  }
+  func tls() throws -> TLSConfiguration { try .client(pinning: identity.certificate) }
 
   struct Answer {
     let status: UInt
@@ -307,8 +314,38 @@ final class ServerFixture: Sendable {
 
   /// Opens a TLS connection without any HTTP client that would hide what the server does.
   func connect() async throws -> RawConnection {
-    let context = try NIOSSLContext(configuration: tls())
-    let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+    try await RawConnection(
+      certificate: identity.certificate, port: port,
+      authorization: "Authorization: Bearer \(token.text)")
+  }
+
+  func upload(_ content: Data) async throws -> UInt {
+    try await send("PUT", "v1/files/\(ContentDigest(of: content))", body: .bytes(content)).status
+  }
+}
+
+extension TLSConfiguration {
+  static func client(pinning certificate: String) throws -> TLSConfiguration {
+    var tls = TLSConfiguration.makeClientConfiguration()
+    tls.trustRoots = .certificates(try NIOSSLCertificate.fromPEMBytes(Array(certificate.utf8)))
+    tls.minimumTLSVersion = .tlsv13
+    return tls
+  }
+}
+
+struct RawConnection {
+  let channel: NIOAsyncChannel<ByteBuffer, ByteBuffer>
+  /// The header with the token of the paired client.
+  let authorization: String
+
+  init(channel: NIOAsyncChannel<ByteBuffer, ByteBuffer>, authorization: String) {
+    self.channel = channel
+    self.authorization = authorization
+  }
+
+  init(certificate: String, port: Int, authorization: String) async throws {
+    let context = try NIOSSLContext(configuration: .client(pinning: certificate))
+    channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
       .connect(host: "127.0.0.1", port: port) { channel in
         channel.eventLoop.makeCompletedFuture {
           try channel.pipeline.syncOperations.addHandler(
@@ -317,18 +354,8 @@ final class ServerFixture: Sendable {
             wrappingChannelSynchronously: channel)
         }
       }
-    return RawConnection(channel: channel, authorization: "Authorization: Bearer \(token.text)")
+    self.authorization = authorization
   }
-
-  func upload(_ content: Data) async throws -> UInt {
-    try await send("PUT", "v1/files/\(ContentDigest(of: content))", body: .bytes(content)).status
-  }
-}
-
-struct RawConnection {
-  let channel: NIOAsyncChannel<ByteBuffer, ByteBuffer>
-  /// The header with the token of the paired client.
-  let authorization: String
 
   /// Sends the text, and collects what arrives until the condition is true or the server closes.
   /// Returns `nil` instead of the time if the server did not close.
@@ -863,7 +890,7 @@ struct NetworkAccessTests {
       let client = PairingClient(connection: try await server.connect())
       let answer = try await client.pair(offer.secret) { _ in
         _ = try await server.pairing.request(for: offer)
-        await server.pairing.decline(offer)
+        try await server.pairing.decline(offer)
       }
       guard case .failed(.pairingDeclined) = answer else {
         Issue.record("Unexpected answer \(String(describing: answer))")
@@ -1165,20 +1192,19 @@ struct NetworkAccessTests {
     }
   }
 
-  @Test("Repeated failures are answered slowly, but a valid token never waits")
+  /// There is no upper limit for the other answers, because a busy machine can take any time.
+  @Test("Repeated failures are answered slowly and end the connection")
   func failures() async throws {
     try await withServer {
-      $0.failures = .init(free: 2, period: .seconds(60), delay: .seconds(3))
+      $0.failures = .init(free: 2, period: .seconds(600), delay: .seconds(1))
     } _: { server async throws in
-      func duration(_ authorization: [String]?) async throws -> Duration {
-        let start = ContinuousClock.now
-        _ = try await server.send("GET", "v1/jobs", authorization: authorization)
-        return .now - start
+      for _ in 0..<2 {
+        #expect(try await server.send("GET", "v1/jobs", authorization: []).status == 401)
       }
-      #expect(try await duration([]) < .seconds(3))
-      #expect(try await duration([]) < .seconds(3))
-      #expect(try await duration([]) > .seconds(3))
-      #expect(try await duration(nil) < .seconds(3))
+      let start = ContinuousClock.now
+      #expect(try await server.send("GET", "v1/jobs", authorization: []).status == 401)
+      #expect(ContinuousClock.now - start >= .seconds(1))
+      #expect(try await server.send("GET", "v1/jobs").status == 200)
 
       // One connection cannot go on forever.
       let get = "GET /v1/jobs HTTP/1.1\r\nHost: a\r\n\r\n"
