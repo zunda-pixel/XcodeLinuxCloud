@@ -1160,16 +1160,25 @@ struct NetworkAccessTests {
   @Test("A client cannot keep the coordinator busy with many combining marks")
   func marks() async throws {
     try await withServer { server async throws in
-      // About as much as the limits of the fixture allow.
-      for (path, size) in [("v1/artifacts/", 90_000), ("v1/jobs", 1800)] {
-        let key = "a" + String(repeating: "\u{301}\u{323}", count: size / 4)
-        let data = Data(#"{"\#(key)":0}"#.utf8)
-        let isJob = path.hasSuffix("jobs")
-        let answer = try await server.send(
-          isJob ? "POST" : "PUT", isJob ? path : path + "\(ContentDigest(of: data))",
-          body: .bytes(data))
-        #expect(answer.error == (isJob ? .malformedRequest : .manifestRejected))
+      let (manifest, id) = try StoreFixture.manifest()
+      let work = JobRequest.Work.iOSDeviceTests(artifact: id, deviceRequirements: [:])
+      let job = try APICoding.encode(JobRequest(work: work))
+      // Valid except for one more key, which a decoder would ignore after a long time.
+      func send(marks: Int) async throws -> [APIError.Code?] {
+        var answers: [APIError.Code?] = []
+        for (path, json) in [("v1/artifacts/", manifest), ("v1/jobs", job)] {
+          let key = #","a"# + String(repeating: "\u{301}", count: marks) + #"":0}"#
+          let data = json.dropLast() + Data(key.utf8)
+          let isJob = path.hasSuffix("jobs")
+          let answer = try await server.send(
+            isJob ? "POST" : "PUT", isJob ? path : path + "\(ContentDigest(of: data))",
+            body: .bytes(data))
+          answers.append(answer.error)
+        }
+        return answers
       }
+      #expect(try await send(marks: 30) == [.missingFiles, .unknownArtifact])
+      #expect(try await send(marks: 31) == [.manifestRejected, .malformedRequest])
     }
   }
 

@@ -351,7 +351,8 @@ struct ProductsUploadTests {
   /// other. The last one repeats.
   private func upload(
     _ products: Products, answers: [APIError?], fileAnswers: [APIError?] = [nil],
-    files paths: NIOLockedValueBox<[String]> = .init([])
+    files paths: NIOLockedValueBox<[String]> = .init([]),
+    otherUploads: Duration = .seconds(50)
   ) async throws -> (parts: [UploadPart], files: [String]) {
     let manifests = NIOLockedValueBox(answers)
     let files = NIOLockedValueBox(fileAnswers)
@@ -368,7 +369,7 @@ struct ProductsUploadTests {
     var parts: [UploadPart] = []
     try await server.use { coordinator in
       var limits = CoordinatorConnection.TimeLimits()
-      limits.otherUploads = .milliseconds(500)
+      limits.otherUploads = otherUploads
       limits.pauseBetweenAttempts = .milliseconds(10)
       parts = try await CoordinatorConnection.withConnection(to: coordinator, limits: limits) {
         var parts: [UploadPart] = []
@@ -424,7 +425,8 @@ struct ProductsUploadTests {
     #expect(result.files.count == 3)
     for (answers, fileAnswers) in [([busy], [nil]), ([missing([digest])], [busy])] {
       await #expect(throws: ClientFailure.refused(busy)) {
-        try await upload(products, answers: answers, fileAnswers: fileAnswers)
+        try await upload(
+          products, answers: answers, fileAnswers: fileAnswers, otherUploads: .milliseconds(200))
       }
     }
     let attempts = NIOLockedValueBox(0)
@@ -435,7 +437,7 @@ struct ProductsUploadTests {
     }
     try await server.use { coordinator in
       var limits = CoordinatorConnection.TimeLimits()
-      limits.otherUploads = .milliseconds(200)
+      limits.otherUploads = .seconds(1)
       limits.pauseBetweenAttempts = .milliseconds(10)
       let request = JobRequest(work: .iOSDeviceTests(artifact: id, deviceRequirements: [:]))
       await #expect(throws: ClientFailure.refused(busy)) {

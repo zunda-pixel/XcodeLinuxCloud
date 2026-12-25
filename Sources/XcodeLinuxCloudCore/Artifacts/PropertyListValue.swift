@@ -21,6 +21,9 @@ package enum PropertyListValue: Hashable, Sendable {
 
   package static let maximumBytes = 4 << 20
   static let maximumDepth = 32
+  /// For one dictionary. Foundation looks only at parts of a long key when it chooses a place for it,
+  /// so many similar keys would take a time that grows with the square of their number.
+  static let maximumKeys = 2000
 
   /// Reads an XML or binary property list.
   ///

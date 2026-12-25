@@ -12,6 +12,11 @@ struct MarkRun {
 
   /// Returns `false` if the run is too long.
   mutating func accepts(_ scalar: Unicode.Scalar) -> Bool {
+    // Most text. Looking up the properties would take longer than decoding it.
+    if scalar.isASCII {
+      count = 0
+      return true
+    }
     let properties = scalar.properties
     // Some marks have the class 0 themselves, but consist of others.
     if properties.canonicalCombiningClass == .notReordered && !scalar.isMark {
@@ -42,7 +47,8 @@ extension JSONDecoder {
   }
 
   /// Checks the whole data as text, because marks are harmless outside of strings. It need not be
-  /// valid JSON.
+  /// valid JSON, and some data is refused that a decoder accepts, such as a broken escape in a value
+  /// that nobody reads.
   static func hasBoundedMarks(_ data: Data) -> Bool {
     // The decoder also reads UTF-16 and UTF-32, where the check would see other characters. JSON in
     // these encodings contains zero bytes or is not valid UTF-8.
@@ -65,7 +71,7 @@ extension JSONDecoder {
       }
       var unit: UInt32 = 0
       for _ in 0..<4 {
-        // The decoder refuses an incomplete escape.
+        // An incomplete escape is not JSON.
         guard let digit = scalars.next(), let value = Character(digit).hexDigitValue else {
           return false
         }
@@ -74,7 +80,7 @@ extension JSONDecoder {
       switch unit {
       case 0xD800..<0xDC00: highSurrogate = unit
       case 0xDC00..<0xE000:
-        // The decoder refuses one without the other.
+        // One without the other is not JSON. The first one alone is left to the decoder.
         guard let high = highSurrogate,
           let scalar = Unicode.Scalar((high - 0xD800) << 10 + (unit - 0xDC00) + 0x10000)
         else { return false }

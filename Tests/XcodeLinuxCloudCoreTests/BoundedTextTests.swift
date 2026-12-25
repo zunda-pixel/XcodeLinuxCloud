@@ -43,6 +43,14 @@ struct BoundedTextTests {
     }
   }
 
+  @Test("The JSON of the API is checked")
+  func api() throws {
+    for (count, isValid) in [(30, true), (31, false)] {
+      let data = Data((#"{"value":1,"a"# + Self.marks(count) + #"":0}"#).utf8)
+      #expect((try? APICoding.decode(Content.self, from: data).value) == (isValid ? 1 : nil))
+    }
+  }
+
   @Test("Other escapes in JSON are not taken for marks")
   func escapes() throws {
     let escapes = String(repeating: #"\\u0301\"\n\/\u0061"#, count: 40)
@@ -107,6 +115,31 @@ struct BoundedTextTests {
     for count in [31, 200_000] {
       #expect(throws: PropertyListValue.ReadingError.malformed) {
         try read("a" + Self.marks(count))
+      }
+    }
+  }
+
+  @Test("A path with too many marks is refused")
+  func path() {
+    #expect(throws: Never.self) { try RelativePath("a" + Self.marks(30)) }
+    #expect(throws: RelativePath.Problem.tooManyMarks) {
+      try RelativePath("a" + Self.marks(31))
+    }
+  }
+
+  @Test(
+    "A dictionary with too many keys is refused", arguments: PropertyListValueTests.formats)
+  func manyKeys(format: PropertyListSerialization.PropertyListFormat) throws {
+    for (count, isValid) in [(2000, true), (2001, false)] {
+      let content = Dictionary(uniqueKeysWithValues: (0..<count).map { ("key\($0)", true) })
+      let data = try PropertyListSerialization.data(
+        fromPropertyList: content, format: format, options: 0)
+      if isValid {
+        #expect(try PropertyListValue(untrusted: data).dictionary?.count == count)
+      } else {
+        #expect(throws: PropertyListValue.ReadingError.tooLarge) {
+          try PropertyListValue(untrusted: data)
+        }
       }
     }
   }

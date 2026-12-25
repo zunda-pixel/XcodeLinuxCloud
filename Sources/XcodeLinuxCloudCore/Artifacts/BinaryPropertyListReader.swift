@@ -139,6 +139,7 @@ struct BinaryPropertyListReader {
     case 0xD:
       guard remainingDepth > 0 else { throw .tooDeep }
       let (count, start) = try length(low, after: offset)
+      guard count <= PropertyListValue.maximumKeys else { throw .tooLarge }
       let keys = try references(at: start, count: count)
       let values = try references(at: start + count * referenceSize, count: count)
       var result: [String: PropertyListValue] = [:]
