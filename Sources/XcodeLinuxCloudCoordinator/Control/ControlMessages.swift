@@ -4,12 +4,15 @@ import XcodeLinuxCloudCore
 /// One line of the answer while the owner pairs a client.
 enum PairingEvent: Sendable, Codable {
   /// The text to carry to the client. It contains a secret.
-  case opened(text: String)
+  case opened(id: UUID, text: String)
   case requested(address: String, name: MachineName)
   case failed(PairingError)
 }
 
 struct PairingDecision: Sendable, Codable {
+  /// From ``PairingEvent/opened(id:text:)``. A command may answer after its pairing has ended and
+  /// another one has begun.
+  var id: UUID
   /// What the owner typed, or `nil` to decline.
   var code: String?
 }

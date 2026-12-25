@@ -4,11 +4,11 @@
   import Glibc
 #endif
 
-/// An address on which the coordinator may listen: a private one or a loopback one (ADR-0004).
+/// An address of a coordinator: a private one or a loopback one (ADR-0004).
 ///
 /// Everything else is refused, also what is merely unknown. A wildcard would include networks that
 /// the owner did not think of.
-public struct ListenAddress: Hashable, Sendable, CustomStringConvertible {
+public struct PrivateAddress: Hashable, Sendable, CustomStringConvertible {
   public let description: String
 
   /// - Parameter text: A numeric address. A name could change its meaning later.

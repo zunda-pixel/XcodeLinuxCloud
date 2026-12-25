@@ -16,7 +16,7 @@ import XcodeLinuxCloudCore
 @testable import XcodeLinuxCloudCoordinator
 
 @Suite("Addresses to listen on")
-struct ListenAddressTests {
+struct PrivateAddressTests {
   @Test(
     "Private and loopback addresses are accepted",
     arguments: [
@@ -24,7 +24,7 @@ struct ListenAddressTests {
       "100.127.255.254", "::1", "fd00::1", "fc00::1",
     ])
   func accepted(text: String) {
-    #expect(ListenAddress(text)?.description == text)
+    #expect(PrivateAddress(text)?.description == text)
   }
 
   @Test(
@@ -37,7 +37,7 @@ struct ListenAddressTests {
       "[::1]", "10.0.0.1\0", "*",
     ])
   func refused(text: String) {
-    #expect(ListenAddress(text) == nil)
+    #expect(PrivateAddress(text) == nil)
   }
 }
 
@@ -104,6 +104,19 @@ struct CoordinatorIdentityTests {
       let loaded = try CoordinatorIdentity.load(from: directory)
       #expect(loaded.certificate == created.first?.certificate)
     }
+  }
+
+  @Test("Loading needs no lock and deletes nothing")
+  func loading() throws {
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let created = try CoordinatorIdentity.create(in: directory)
+    // Another command that is writing right now.
+    let lock = try DirectoryLock(in: StorageDirectory(directory))
+    defer { withExtendedLifetime(lock) {} }
+    let temporary = directory.appending(path: "identity/tmp-other")
+    try Data().write(to: temporary)
+    #expect(try CoordinatorIdentity.load(from: directory).certificate == created.certificate)
+    #expect(FileManager.default.fileExists(atPath: temporary.path()))
   }
 
   @Test("A damaged identity is refused, and the error does not contain the key")
@@ -220,7 +233,7 @@ final class ServerFixture: Sendable {
     client = ClientID()
     token = try await credentials.issue(.client(client), name: MachineName("Mac")!).1
     var configuration = CoordinatorServer.Configuration(
-      address: ListenAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits,
+      address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits,
       failures: .init(free: 1000))
     change(&configuration)
     var logger = Logger(label: "test")
@@ -877,7 +890,7 @@ struct NetworkAccessTests {
       let client = PairingClient(connection: try await server.connect())
       let answer = try await client.pair(offer.secret) { _ in
         _ = try await server.pairing.request(for: offer)
-        await server.pairing.decline(offer)
+        try await server.pairing.decline(offer)
       }
       guard case .failed(.pairingDeclined) = answer else {
         Issue.record("Unexpected answer \(String(describing: answer))")

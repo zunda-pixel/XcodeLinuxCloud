@@ -13,11 +13,15 @@ struct Tokens: AsyncParsableCommand {
     @OptionGroup var control: ControlOptions
 
     func run() async throws {
-      for token in try await control.client.credentials() {
+      let tokens = try await control.client.credentials()
+      if tokens.isEmpty { FileHandle.standardError.write(Data("There are no tokens.\n".utf8)) }
+      for token in tokens {
         let date = token.issuedAt.formatted(.iso8601)
         let warning = token.isRevocationUnfinished ? "  REVOCATION NOT FINISHED, REPEAT IT" : ""
-        // The name comes last, because the other machine chose it.
-        print("\(token.id)  \(token.kind.rawValue)  \(date)\(warning)  \(token.name)")
+        print("\(token.id)  \(token.kind.rawValue)  \(date)\(warning)")
+        // On a line of its own, because the other machine chose it. A long line would wrap and could
+        // look like another token.
+        print("    \(token.name)")
       }
     }
   }

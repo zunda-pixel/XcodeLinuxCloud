@@ -49,6 +49,22 @@ struct FileDescriptor: ~Copyable {
     return false
   }
 
+  /// Returns the owner of a directory that nobody else can enter, and of the socket in it.
+  static func owner(
+    ofPrivateDirectory directory: String, containingSocket socket: String
+  ) throws -> uid_t {
+    let status = try openDirectory(directory).status()
+    guard status.st_mode & 0o077 == 0 else {
+      throw SystemError("Trusting a directory that others can enter", code: EPERM)
+    }
+    var socketStatus = stat()
+    guard lstat(socket, &socketStatus) == 0 else { throw SystemError("Looking for the socket") }
+    guard socketStatus.st_mode & S_IFMT == S_IFSOCK, socketStatus.st_uid == status.st_uid else {
+      throw SystemError("Trusting the socket", code: EPERM)
+    }
+    return status.st_uid
+  }
+
   static func openDirectory(_ path: String) throws -> FileDescriptor {
     try open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
   }

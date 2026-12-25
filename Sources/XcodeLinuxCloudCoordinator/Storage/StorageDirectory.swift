@@ -29,7 +29,7 @@ struct StorageDirectory: Sendable {
     self.url = url
     let path = url.path(percentEncoded: false)
     guard mkdir(path, 0o700) == 0 || errno == EEXIST else {
-      throw SystemError("Creating a directory")
+      throw SystemError("Creating the directory \(path)")
     }
     descriptor = try OpenDirectory(path)
     // Also for a directory that exists. The last run may have ended just before it did this, and

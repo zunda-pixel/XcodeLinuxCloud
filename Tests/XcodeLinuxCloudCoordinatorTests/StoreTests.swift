@@ -628,6 +628,11 @@ struct StoredJobTests {
     #expect(throws: StoreError.inconsistentLimits) { try fixture.open(limits: limits) }
   }
 
+  @Test("The standard limits are consistent")
+  func standardLimits() {
+    #expect(StoreLimits.standard.areConsistent)
+  }
+
   @Test("A large job request is refused")
   func largeRequest() async throws {
     let store = try fixture.open()

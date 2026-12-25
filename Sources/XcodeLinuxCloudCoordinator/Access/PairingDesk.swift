@@ -154,7 +154,10 @@ public actor PairingDesk {
     return credential
   }
 
-  public func decline(_ offer: Offer) {
+  /// Throws the reason if the pairing has ended already. The owner should hear of it, for example if
+  /// somebody else knows the secret.
+  public func decline(_ offer: Offer) throws(PairingError) {
+    try check(offer)
     end(offer.id, .declined)
   }
 

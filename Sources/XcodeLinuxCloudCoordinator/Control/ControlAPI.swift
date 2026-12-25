@@ -23,7 +23,7 @@ struct ControlRequestContext: RequestContext {
 /// socket, and both can do all of this anyway.
 actor ControlAPI {
   struct Endpoint: Sendable {
-    let address: String
+    let address: PrivateAddress
     let port: Int
     let certificate: String
   }
@@ -33,7 +33,7 @@ actor ControlAPI {
   private let desk: PairingDesk
   private let credentials: CredentialStore
   private let endpoint: Endpoint
-  private var offer: PairingDesk.Offer?
+  private var current: (id: UUID, offer: PairingDesk.Offer)?
 
   init(desk: PairingDesk, credentials: CredentialStore, endpoint: Endpoint) {
     self.desk = desk
@@ -60,7 +60,8 @@ actor ControlAPI {
     _ request: Request, _ context: ControlRequestContext
   ) async throws -> Response {
     let offer = try await desk.open()
-    self.offer = offer
+    let id = UUID()
+    current = (id, offer)
     let channel = context.channel
     channel.closeFuture.whenComplete { [desk] _ in
       Task { await desk.close(offer) }
@@ -73,7 +74,7 @@ actor ControlAPI {
       status: .ok, headers: [.contentType: "application/x-ndjson"],
       body: .init { [desk] writer in
         var writer = writer
-        try await writer.write(Self.line(.opened(text: text)))
+        try await writer.write(Self.line(.opened(id: id, text: text)))
         do {
           let request = try await withGracefulShutdownHandler {
             try await desk.request(for: offer)
@@ -99,12 +100,18 @@ actor ControlAPI {
   private func decide(
     _ request: Request, _ context: ControlRequestContext
   ) async throws -> Response {
-    let body = try await request.body.collect(upTo: Self.maximumSize)
+    // A request that never ends would keep the service from ending.
+    let body = try await withTimeout(.seconds(10)) {
+      try await request.body.collect(upTo: Self.maximumSize)
+    }
+    guard let body else { throw ControlFailure(message: "The request took too long") }
     let decision = try APICoding.decode(
       PairingDecision.self, from: Data(body.readableBytesView))
-    guard let offer else { throw PairingError.closed }
+    guard let offer = current?.offer, current?.id == decision.id else {
+      throw PairingError.closed
+    }
     guard let code = decision.code else {
-      await desk.decline(offer)
+      try await desk.decline(offer)
       return Response(status: .noContent)
     }
     let credential = try await desk.accept(offer, code: code)

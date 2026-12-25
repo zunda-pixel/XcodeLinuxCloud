@@ -3,7 +3,14 @@ import Foundation
 import NIOCore
 import NIOFoundationCompat
 import NIOHTTP1
+import NIOPosix
 import XcodeLinuxCloudCore
+
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
 
 /// Talks to the running coordinator on the same PC.
 public struct ControlClient: Sendable {
@@ -11,23 +18,48 @@ public struct ControlClient: Sendable {
     /// The coordinator does not run, or this user may not reach it.
     case unreachable(String)
     case refused(String)
+    /// This is not a coordinator, or one of another version.
+    case unexpected
 
     public var description: String {
       switch self {
       case .unreachable(let reason):
         "The coordinator cannot be reached. Is it running, and may this user control it? (\(reason))"
-      case .refused(let message): message
+      case .refused(let message):
+        // It could change what the terminal shows.
+        String(
+          String.UnicodeScalarView(
+            message.unicodeScalars.filter { $0.value >= 0x20 && !(0x7F...0x9F).contains($0.value) })
+        )
+      case .unexpected: "The answer is not one of a coordinator of this version."
       }
     }
   }
 
-  private let base: String
+  private let directory: URL
 
   /// - Parameter directory: The directory that contains the socket.
   public init(directory: URL) {
-    let path = Coordinator.controlSocket(in: directory)
+    self.directory = directory
+  }
+
+  /// The commands may run as root, so they must not trust a socket that anybody could have made.
+  private func base() throws -> String {
+    guard Coordinator.fitsSocketAddress(directory) else {
+      throw Failure.refused(Coordinator.Failure.controlPathTooLong.description)
+    }
+    let socket = Coordinator.controlSocket(in: directory)
+    do {
+      let owner = try FileDescriptor.owner(
+        ofPrivateDirectory: directory.path(percentEncoded: false), containingSocket: socket)
+      guard owner == geteuid() || geteuid() == 0 else {
+        throw SystemError("Opening the socket of another user", code: EACCES)
+      }
+    } catch {
+      throw Failure.unreachable(String(describing: error))
+    }
     // Everything in a URL that is not a letter or digit could have a meaning.
-    base = "http+unix://\(path.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)"
+    return "http+unix://\(socket.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)"
   }
 
   // MARK: Tokens
@@ -71,15 +103,22 @@ public struct ControlClient: Sendable {
     let response = try await execute(.POST, "pairing", body: nil)
     guard response.status == .ok else { throw try await failure(response) }
     var lines = response.body.lines.makeAsyncIterator()
-    while let line = try await lines.next() {
+    var id: UUID?
+    while let line = try? await lines.next() {
       switch try APICoding.decode(PairingEvent.self, from: Data(line.utf8)) {
-      case .opened(let text): handler.showText(text)
+      case .opened(let new, let text):
+        guard let pairing = PairingText(text: text) else { throw Failure.unexpected }
+        id = new
+        handler.showText(try pairing.text)
       case .failed(let error): throw Failure.refused(error.explanation)
       case .requested(let address, let name):
-        while true {
+        guard (try? SocketAddress(ipAddress: address, port: 0)) != nil else {
+          throw Failure.unexpected
+        }
+        while let id {
           let code = await handler.askForCode(address, name)
           let answer = try await execute(
-            .POST, "pairing/decision", body: APICoding.encode(PairingDecision(code: code)))
+            .POST, "pairing/decision", body: APICoding.encode(PairingDecision(id: id, code: code)))
           if answer.status == .noContent { return nil }
           let data = Data(try await answer.body.collect(upTo: Self.maximumSize).readableBytesView)
           if answer.status == .ok {
@@ -101,9 +140,14 @@ public struct ControlClient: Sendable {
   /// Never shut down, because it lasts as long as the command.
   private static let http: HTTPClient = {
     var configuration = HTTPClient.Configuration()
+    // Whoever answers must not be able to send this command to another place.
+    configuration.redirectConfiguration = .disallow
     // Otherwise it would try forever if the coordinator does not run.
     configuration.connectionPool.retryConnectionEstablishment = false
-    return HTTPClient(eventLoopGroupProvider: .singleton, configuration: configuration)
+    // Not the one that uses Network.framework on macOS. That would wait for a missing socket.
+    return HTTPClient(
+      eventLoopGroupProvider: .shared(MultiThreadedEventLoopGroup.singleton),
+      configuration: configuration)
   }()
 
   private func send(_ method: HTTPMethod, _ path: String) async throws -> Data {
@@ -115,12 +159,12 @@ public struct ControlClient: Sendable {
   private func execute(
     _ method: HTTPMethod, _ path: String, body: Data?
   ) async throws -> HTTPClientResponse {
-    var request = HTTPClientRequest(url: "\(base)/\(path)")
+    var request = HTTPClientRequest(url: "\(try base())/\(path)")
     request.method = method
     request.body = body.map { .bytes($0) }
     do {
-      // Waiting for a person has no time limit here. The coordinator has one.
-      return try await Self.http.execute(request, deadline: .distantFuture)
+      // Only until the answer begins. That of a pairing goes on while the owner decides.
+      return try await Self.http.execute(request, timeout: .seconds(10))
     } catch {
       throw Failure.unreachable(String(describing: error))
     }

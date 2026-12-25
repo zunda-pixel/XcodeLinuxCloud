@@ -38,6 +38,7 @@ struct CredentialStoreTests {
       #expect(await store.authenticate(tokens[0])?.role == client)
     }
     let store = try fixture.open()
+    #expect(await store.summaries().map(\.isRevocationUnfinished) == [false, false])
     #expect(await store.authenticate(tokens[0])?.role == client)
     #expect(await store.authenticate(tokens[1])?.role == runner)
     #expect(await store.authenticate(Secret()) == nil)
@@ -92,6 +93,8 @@ struct CredentialStoreTests {
       await #expect(throws: SystemError.self) { try await store.revokeAll() }
       #expect(await store.authenticate(token) == nil)
       #expect(await store.credentials() == [credential])
+      // The owner sees that they have to repeat it.
+      #expect(await store.summaries().map(\.isRevocationUnfinished) == [true])
     }
     // Once the problem is gone, the revocation can be repeated and lasts.
     try FileManager.default.removeItem(at: file)
@@ -220,7 +223,7 @@ struct PairingDeskTests {
     let client = try await connect(offer)
     _ = try await desk.request(for: offer)
     #expect(await credentials.credentials().isEmpty)
-    await desk.decline(offer)
+    try await desk.decline(offer)
     await #expect(throws: PairingError.declined) { try await client.grant.value }
     await #expect(throws: PairingError.declined) {
       try await desk.accept(offer, code: client.code)
@@ -290,7 +293,7 @@ struct PairingDeskTests {
     await #expect(throws: PairingError.closed) {
       try await desk.accept(old, code: client.code)
     }
-    await desk.decline(old)
+    await #expect(throws: PairingError.closed) { try await desk.decline(old) }
     _ = try await desk.accept(offer, code: client.code)
     _ = try await client.grant.value
   }
@@ -406,7 +409,7 @@ struct PairingDeskTests {
       }
       expected = .usedTwice
     case .declined:
-      await desk.decline(offer)
+      try await desk.decline(offer)
       expected = .declined
     case .closed:
       await desk.close(offer)

@@ -34,6 +34,8 @@ struct Pair: AsyncParsableCommand {
             Type the code shown on your Mac. If it shows none, press Return to decline.
             """)
           show("Code: ", terminator: "")
+          // What the owner typed while they waited must not decline.
+          if isatty(STDIN_FILENO) == 1 { tcflush(STDIN_FILENO, TCIFLUSH) }
           let line = await Task.detached { readLine() }.value
           guard let line, !line.allSatisfy(\.isWhitespace) else { return nil }
           return line

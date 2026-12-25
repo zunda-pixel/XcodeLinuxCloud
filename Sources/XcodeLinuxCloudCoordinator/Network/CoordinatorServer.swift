@@ -10,7 +10,7 @@ import XcodeLinuxCloudCore
 /// The service for clients in the home network: HTTP/1.1 over TLS 1.3 (ADR-0007).
 public struct CoordinatorServer: Sendable {
   public struct Configuration: Sendable {
-    public var address: ListenAddress
+    public var address: PrivateAddress
     /// 0 lets the system choose.
     public var port: Int
     public var limits: StoreLimits
@@ -61,7 +61,7 @@ public struct CoordinatorServer: Sendable {
     }
 
     public init(
-      address: ListenAddress, port: Int, limits: StoreLimits,
+      address: PrivateAddress, port: Int, limits: StoreLimits,
       uploadTime: UploadTime = UploadTime(base: .seconds(30), bytesPerSecond: 1_000_000),
       connections: Connections = Connections(), failures: Failures = Failures(),
       idleTime: Duration = .seconds(30), timeToUseToken: Duration = .seconds(60)

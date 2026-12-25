@@ -1,5 +1,7 @@
 import Foundation
+import Hummingbird
 import Logging
+import ServiceLifecycleTestKit
 import Testing
 import XcodeLinuxCloudCore
 
@@ -23,7 +25,7 @@ final class CoordinatorFixture: Sendable {
     let coordinator = try Coordinator(
       directories: directories, controlDirectory: control,
       configuration: .init(
-        address: ListenAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
+        address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
       logger: logger)
     let (running, continuation) = AsyncStream<Void>.makeStream()
     service = Task {
@@ -33,10 +35,24 @@ final class CoordinatorFixture: Sendable {
     for await _ in running {}
   }
 
+  func waitForEnd() async throws { try await service.value }
+
   func stop() async {
     service.cancel()
     _ = await service.result
     try? FileManager.default.removeItem(at: root)
+  }
+
+  /// Presents the secret and does not wait for the owner.
+  static func present(_ text: String) async throws -> String {
+    let pairing = try #require(PairingText(text: text))
+    let request = try APICoding.encode(
+      PairingRequest(secret: pairing.secret, nonce: PairingNonce(), name: MachineName("Late")!))
+    return try await RawConnection(
+      certificate: pairing.certificate, port: pairing.port, authorization: ""
+    ).exchange([PairingClient.request(String(decoding: request, as: UTF8.self))]) {
+      $0.contains("\r\n\r\n")
+    }.received
   }
 
   /// What `xlc pair` does. Returns the last answer of the coordinator.
@@ -44,7 +60,7 @@ final class CoordinatorFixture: Sendable {
     _ text: String, onCode: @escaping @Sendable (String) -> Void
   ) async throws -> PairingAnswer? {
     let pairing = try #require(PairingText(text: text))
-    #expect(pairing.address == "127.0.0.1")
+    #expect(pairing.address.description == "127.0.0.1")
     let connection = try await RawConnection(
       certificate: pairing.certificate, port: pairing.port, authorization: "")
     return try await PairingClient(connection: connection).pair(pairing.secret) { onCode($0) }
@@ -176,18 +192,52 @@ struct ControlTests {
         }
       }
       _ = try #require(await iterator.next())
-      let pairing = try #require(PairingText(text: old))
-      let request = try APICoding.encode(
-        PairingRequest(
-          secret: pairing.secret, nonce: PairingNonce(), name: MachineName("Late")!))
-      let answer = try await RawConnection(
-        certificate: pairing.certificate, port: pairing.port, authorization: ""
-      ).exchange([PairingClient.request(String(decoding: request, as: UTF8.self))]) {
-        $0.contains("\r\n\r\n")
-      }
-      #expect(answer.received.hasPrefix("HTTP/1.1 401"))
+      #expect(try await CoordinatorFixture.present(old).hasPrefix("HTTP/1.1 401"))
       second.cancel()
       _ = await second.result
+    }
+  }
+
+  @Test("A command that answers too late does not decide about a newer pairing")
+  func lateDecision() async throws {
+    try await withCoordinator { coordinator async throws in
+      let control = coordinator.client
+      let (texts, text) = AsyncStream<String>.makeStream()
+      let (asked, ask) = AsyncStream<Void>.makeStream()
+      let (answered, answer) = AsyncStream<Void>.makeStream()
+      let old = Task {
+        try await control.pair(
+          .init(
+            showText: { text.yield($0) },
+            askForCode: { _, _ in
+              ask.finish()
+              for await _ in answered {}
+              return nil
+            }, reportWrongCode: {}))
+      }
+      var iterator = texts.makeAsyncIterator()
+      let pairing = try #require(await iterator.next())
+      let client = Task { try await CoordinatorFixture.pair(pairing) { _ in } }
+      for await _ in asked {}
+      // The client gives up while the owner still looks at the question.
+      client.cancel()
+      _ = await client.result
+
+      let new = Task { () -> CredentialSummary? in
+        while true {
+          do { return try await pair(control) { [$0] }.summary } catch ControlClient.Failure
+            .refused(PairingError.alreadyOpen.explanation)
+          {
+            try await Task.sleep(for: .milliseconds(10))
+          }
+        }
+      }
+      _ = try await new.value
+      answer.finish()
+      await #expect(throws: ControlClient.Failure.refused(PairingError.closed.explanation)) {
+        try await old.value
+      }
+      #expect(try await control.credentials().count == 1)
     }
   }
 
@@ -208,6 +258,184 @@ struct ControlTests {
         try await waiting.value
       }
       #expect(try await control.credentials().isEmpty)
+    }
+  }
+
+  @Test("The owner hears that the secret arrived twice, also when declining")
+  func usedTwice() async throws {
+    try await withCoordinator { coordinator async throws in
+      let (texts, text) = AsyncStream<String>.makeStream()
+      let command = Task {
+        try await coordinator.client.pair(
+          .init(
+            showText: { text.yield($0) },
+            askForCode: { _, _ in
+              // The second machine arrives while the owner looks at the question.
+              for await text in texts {
+                _ = try? await CoordinatorFixture.present(text)
+                break
+              }
+              return nil
+            }, reportWrongCode: {}))
+      }
+      var iterator = texts.makeAsyncIterator()
+      let pairing = try #require(await iterator.next())
+      let first = Task { try await CoordinatorFixture.pair(pairing) { _ in text.yield(pairing) } }
+      await #expect(throws: ControlClient.Failure.refused(PairingError.usedTwice.explanation)) {
+        try await command.value
+      }
+      _ = await first.result
+    }
+  }
+
+  @Test("A pairing does not keep the service from ending", arguments: [false, true])
+  func gracefulEnd(hasClient: Bool) async throws {
+    try await testGracefulShutdown { trigger in
+      let coordinator = try await CoordinatorFixture()
+      let (texts, text) = AsyncStream<String>.makeStream()
+      let command = Task {
+        try await coordinator.client.pair(
+          .init(
+            showText: { text.yield($0) },
+            askForCode: { _, _ in
+              // The owner decides after the service has ended.
+              trigger.triggerGracefulShutdown()
+              try? await coordinator.waitForEnd()
+              return nil
+            }, reportWrongCode: {}))
+      }
+      var iterator = texts.makeAsyncIterator()
+      let pairing = try #require(await iterator.next())
+      if hasClient {
+        _ = try? await CoordinatorFixture.pair(pairing) { _ in }
+      } else {
+        trigger.triggerGracefulShutdown()
+      }
+      try await coordinator.waitForEnd()
+      await #expect(throws: ControlClient.Failure.self) { try await command.value }
+      await coordinator.stop()
+    }
+  }
+
+  @Test("A path that is too long for a socket is refused before a port is open")
+  func longPath() async throws {
+    let url = URL(filePath: "/tmp").appending(path: String(repeating: "x", count: 100))
+    await #expect(
+      throws: ControlClient.Failure.refused(Coordinator.Failure.controlPathTooLong.description)
+    ) {
+      try await ControlClient(directory: url).credentials()
+    }
+    try await withCoordinator { coordinator async throws in
+      let directories = try Coordinator.Directories(
+        root: coordinator.root.appending(path: "other"))
+      _ = try Coordinator.setUp(directories)
+      #expect(throws: Coordinator.Failure.controlPathTooLong) {
+        try Coordinator(
+          directories: directories, controlDirectory: url,
+          configuration: .init(
+            address: PrivateAddress("127.0.0.1")!, port: 0, limits: .standard),
+          logger: Logger(label: "test"))
+      }
+    }
+  }
+
+  @Test("A second coordinator cannot take over the control socket")
+  func secondCoordinator() async throws {
+    try await withCoordinator { coordinator async throws in
+      let directories = try Coordinator.Directories(
+        root: coordinator.root.appending(path: "other"))
+      _ = try Coordinator.setUp(directories)
+      #expect(throws: StoreError.alreadyInUse) {
+        try Coordinator(
+          directories: directories, controlDirectory: coordinator.root.appending(path: "control"),
+          configuration: .init(
+            address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
+          logger: Logger(label: "test"))
+      }
+      #expect(try await coordinator.client.credentials().isEmpty)
+    }
+  }
+
+  /// Something else that answers on the socket.
+  func withImpostor(
+    _ respond: @escaping @Sendable (Request) -> Response,
+    _ test: (URL) async throws -> Void
+  ) async throws {
+    let root = URL(filePath: "/tmp").appending(path: "xlc-\(UUID().uuidString.prefix(8))")
+    _ = try StorageDirectory(root)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let router = Router()
+    router.get("**") { request, _ in respond(request) }
+    router.delete("**") { request, _ in respond(request) }
+    let (running, continuation) = AsyncStream<Void>.makeStream()
+    var logger = Logger(label: "test")
+    logger.logLevel = .critical
+    let application = Application(
+      router: router,
+      configuration: .init(address: .unixDomainSocket(path: Coordinator.controlSocket(in: root))),
+      onServerRunning: { _ in continuation.finish() }, logger: logger)
+    let server = Task { try await application.run() }
+    for await _ in running {}
+    do { try await test(root) } catch {
+      server.cancel()
+      _ = await server.result
+      throw error
+    }
+    server.cancel()
+    _ = await server.result
+  }
+
+  @Test("A command does not follow whoever answers to another place")
+  func redirect() async throws {
+    try await withCoordinator { coordinator async throws in
+      _ = try await pair(coordinator.client) { [$0] }
+      let socket = Coordinator.controlSocket(in: coordinator.root.appending(path: "control"))
+        .addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+      try await withImpostor { _ in
+        Response(
+          status: .temporaryRedirect, headers: [.location: "http+unix://\(socket)/credentials"])
+      } _: { root async throws in
+        let control = ControlClient(directory: root)
+        await #expect(throws: ControlClient.Failure.self) { try await control.revokeAll() }
+        await #expect(throws: ControlClient.Failure.self) { try await control.credentials() }
+      }
+      #expect(try await coordinator.client.credentials().count == 1)
+    }
+  }
+
+  @Test("A message cannot change what the terminal shows")
+  func hostileMessage() async throws {
+    try await withImpostor { _ in
+      let failure = ControlFailure(message: "a\u{1B}[2J\u{9B}b\r\nc")
+      return (try? .json(failure, status: .notFound)) ?? Response(status: .ok)
+    } _: { root async throws in
+      let error = await #expect(throws: ControlClient.Failure.self) {
+        try await ControlClient(directory: root).credentials()
+      }
+      #expect(error?.description == "a[2Jbc")
+    }
+  }
+
+  @Test("A command trusts only a socket in a directory that nobody else can enter")
+  func untrustedSocket() async throws {
+    try await withImpostor { _ in
+      Response(status: .noContent)
+    } _: { root async throws in
+      let control = ControlClient(directory: root)
+      try await control.revokeAll()
+      try FileManager.default.setAttributes([.posixPermissions: 0o711], ofItemAtPath: root.path())
+      await #expect(throws: ControlClient.Failure.self) { try await control.revokeAll() }
+
+      let other = URL(filePath: root.path() + "-link")
+      _ = try StorageDirectory(other)
+      defer { try? FileManager.default.removeItem(at: other) }
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path())
+      try FileManager.default.createSymbolicLink(
+        atPath: Coordinator.controlSocket(in: other),
+        withDestinationPath: Coordinator.controlSocket(in: root))
+      await #expect(throws: ControlClient.Failure.self) {
+        try await ControlClient(directory: other).revokeAll()
+      }
     }
   }
 
@@ -238,7 +466,7 @@ struct ControlTests {
         try Coordinator(
           directories: directories, controlDirectory: url,
           configuration: .init(
-            address: ListenAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
+            address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
           logger: Logger(label: "test"))
       }
     }

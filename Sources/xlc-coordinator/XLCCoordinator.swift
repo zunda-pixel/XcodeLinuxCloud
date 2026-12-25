@@ -38,6 +38,7 @@ struct Setup: AsyncParsableCommand {
   @OptionGroup var data: DataOptions
 
   func run() async throws {
+    try refuseRoot()
     let identity = try Coordinator.setUp(try data.directories())
     print("Created the certificate. It is valid until \(identity.expiresAt.formatted(.iso8601)).")
   }
@@ -50,11 +51,12 @@ struct Serve: AsyncParsableCommand {
   @OptionGroup var data: DataOptions
   @OptionGroup var control: ControlOptions
   @Option(help: "A private address of this PC. There is no default, because this opens a port.")
-  var address: ListenAddress
+  var address: PrivateAddress
   @Option(help: "The port for clients.")
   var port: UInt16 = 7443
 
   func run() async throws {
+    try refuseRoot()
     LoggingSystem.bootstrap { StreamLogHandler.standardError(label: $0) }
     let logger = Logger(label: "xlc-coordinator")
     let coordinator = try Coordinator(
@@ -66,6 +68,15 @@ struct Serve: AsyncParsableCommand {
   }
 }
 
-extension ListenAddress: ExpressibleByArgument {
+/// As root, the service would have more rights than it needs, and its own user could not read what it
+/// has written.
+private func refuseRoot() throws {
+  guard geteuid() != 0 else {
+    throw ValidationError(
+      "Do not run this as root. Use the user of the service: sudo -u xlc-coordinator ...")
+  }
+}
+
+extension PrivateAddress: ExpressibleByArgument {
   public init?(argument: String) { self.init(argument) }
 }
