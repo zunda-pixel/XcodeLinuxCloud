@@ -269,6 +269,17 @@ struct PairingDeskTests {
     #expect(await credentials.credentials().count == 1)
   }
 
+  @Test("The reuse of a secret is reported once for each secret")
+  func reuseReport() async throws {
+    for _ in 0..<2 {
+      let offer = try await desk.open()
+      let claim = try await claim(offer.secret, at: desk)
+      await desk.leave(claim)
+      #expect(await desk.shouldReportReuse())
+      #expect(await !desk.shouldReportReuse())
+    }
+  }
+
   @Test("An old offer cannot decide about a new pairing")
   func oldOffer() async throws {
     let old = try await desk.open()
@@ -406,6 +417,20 @@ struct PairingDeskTests {
     await #expect(throws: expected == .usedTwice ? .alreadyUsed : expected) {
       try await client.grant.value
     }
+    #expect(await credentials.credentials().isEmpty)
+  }
+
+  @Test("Revoking all tokens also ends the open pairing")
+  func revokeAll() async throws {
+    let offer = try await desk.open()
+    let client = try await connect(offer)
+    _ = try await desk.request(for: offer)
+    _ = try await credentials.issue(.client(ClientID()), name: fixture.name)
+    try await desk.revokeAll()
+    await #expect(throws: PairingError.closed) {
+      try await desk.accept(offer, code: client.code)
+    }
+    await #expect(throws: PairingError.closed) { try await client.grant.value }
     #expect(await credentials.credentials().isEmpty)
   }
 

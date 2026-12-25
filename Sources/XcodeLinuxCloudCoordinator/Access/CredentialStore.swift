@@ -4,8 +4,11 @@ import XcodeLinuxCloudCore
 /// The tokens that the coordinator accepts (ADR-0007).
 public actor CredentialStore {
   private var directory: RecordDirectory<Credential>
+  /// Credentials whose token has arrived since the start.
+  private var used: Set<CredentialID> = []
   /// Credentials that are refused, but whose files could not be deleted yet.
   private var revoked: Set<CredentialID> = []
+  private var revocationHandlers: [@Sendable (CredentialID) -> Void] = []
   private let now: @Sendable () -> Date
   private let lock: DirectoryLock
 
@@ -39,15 +42,23 @@ public actor CredentialStore {
     return (credential, token)
   }
 
-  public func authenticate(_ token: Secret) -> Credential? {
+  /// - Parameter onSuccess: Runs before anything else can happen here. A revocation therefore comes
+  ///   either before, and the token is refused, or after, and finds what this has recorded.
+  public func authenticate(
+    _ token: Secret, onSuccess: @Sendable (Credential) -> Void = { _ in }
+  ) -> Credential? {
     var result: Credential?
     // Does not stop at the first match, so that the time does not tell where it was.
     for credential in directory.records.values where token.matches(credential.tokenDigest) {
       result = credential
     }
     guard let result, !revoked.contains(result.id) else { return nil }
+    used.insert(result.id)
+    onSuccess(result)
     return result
   }
+
+  func wasUsed(_ id: CredentialID) -> Bool { used.contains(id) }
 
   /// All credentials in the order in which they were issued. This includes those whose revocation
   /// failed, because the owner has to repeat it.
@@ -57,6 +68,11 @@ public actor CredentialStore {
     }
   }
 
+  /// Calls the handler as soon as a token is refused, even if its file cannot be deleted yet.
+  func onRevocation(_ handler: @escaping @Sendable (CredentialID) -> Void) {
+    revocationHandlers.append(handler)
+  }
+
   /// Refuses the token from now on, also after a restart. Returns `false` if there is none.
   ///
   /// If this fails, the token is refused only until the next restart. Repeat it until it succeeds.
@@ -64,13 +80,15 @@ public actor CredentialStore {
   public func revoke(_ id: CredentialID) throws -> Bool {
     guard directory.records[id] != nil else { return false }
     revoked.insert(id)
+    for handler in revocationHandlers { handler(id) }
     try directory.removeForGood(id)
     revoked.remove(id)
+    used.remove(id)
     return true
   }
 
-  /// Revokes every token, for example after somebody may have copied the key of the coordinator.
-  public func revokeAll() throws {
+  /// Use ``PairingDesk/revokeAll()``, or a pairing that is open could create a new token.
+  func revokeAll() throws {
     var firstError: (any Error)?
     for id in directory.records.keys {
       do { try revoke(id) } catch { firstError = firstError ?? error }

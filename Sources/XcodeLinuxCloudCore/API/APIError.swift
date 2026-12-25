@@ -20,6 +20,10 @@ public struct APIError: Error, Hashable, Sendable, Codable {
     case missingFiles
     case unknownArtifact
     case unknownJob
+    /// Another machine used the secret first, or it was used twice.
+    case pairingAlreadyUsed
+    case pairingDeclined
+    case pairingExpired
     /// The coordinator is ending. The same request can succeed later.
     case unavailable
     case internalError

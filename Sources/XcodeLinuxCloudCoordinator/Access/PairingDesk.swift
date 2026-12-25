@@ -71,6 +71,8 @@ public actor PairingDesk {
     var failure: PairingError?
   }
 
+  private static let noDigest = Secret().digest
+
   typealias Issue = @Sendable (MachineName) async throws -> (Credential, Secret)
 
   private let credentials: CredentialStore
@@ -80,6 +82,7 @@ public actor PairingDesk {
   private var lastFailure: (id: UUID, error: PairingError)?
   /// The last secret that a client used, to tell the next one why it is refused.
   private var spentDigest: ContentDigest?
+  private var isReuseReported = false
 
   public init(credentials: CredentialStore, validity: Duration = .seconds(600)) {
     self.init(credentials: credentials, validity: validity) {
@@ -160,6 +163,18 @@ public actor PairingDesk {
     end(offer.id, .closed)
   }
 
+  /// Ends whatever pairing is open, because the coordinator ends.
+  func closeAll() {
+    if let session { end(session.id, .closed) }
+  }
+
+  /// Ends the open pairing and revokes every token, for example after somebody may have copied the
+  /// key of the coordinator.
+  public func revokeAll() async throws {
+    closeAll()
+    try await credentials.revokeAll()
+  }
+
   private func check(_ offer: Offer) throws(PairingError) {
     endIfExpired()
     guard session?.id == offer.id else {
@@ -177,7 +192,9 @@ public actor PairingDesk {
     _ secret: Secret, nonce: PairingNonce, name: MachineName, address: String
   ) throws(PairingError) -> Claim {
     endIfExpired()
-    guard let current = session, secret.matches(current.secretDigest) else {
+    // Compares in any case, so that the time does not tell whether a pairing is open.
+    let isRight = secret.matches(session?.secretDigest ?? Self.noDigest)
+    guard let current = session, isRight else {
       let wasUsed = spentDigest.map(secret.matches) ?? false
       throw wasUsed ? .alreadyUsed : .refused
     }
@@ -187,6 +204,7 @@ public actor PairingDesk {
       throw .alreadyUsed
     }
     spentDigest = current.secretDigest
+    isReuseReported = false
     let claim = Claim(session: current.id)
     session?.request = Request(name: name, address: address)
     session?.code = PairingCode(
@@ -211,6 +229,13 @@ public actor PairingDesk {
     } onCancel: {
       Task { await end(claim.session, .clientLeft) }
     }
+  }
+
+  /// Whether to tell the owner that a secret arrived again. This is `true` once for each secret, so
+  /// that nobody can fill the log by repeating it.
+  func shouldReportReuse() -> Bool {
+    defer { isReuseReported = true }
+    return !isReuseReported
   }
 
   /// Ends the pairing, because the connection to the client is gone.

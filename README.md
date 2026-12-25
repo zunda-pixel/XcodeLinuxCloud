@@ -25,7 +25,7 @@ Out of scope for the MVP:
 | --- | --- | --- |
 | Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux |
 | CLI | Submit jobs and read their status, logs, and results | Not started |
-| Coordinator | Accept jobs and artifacts, queue jobs, and lease devices | Storage of jobs and artifacts, tokens, pairing, and an HTTP API for clients. It cannot be started yet |
+| Coordinator | Accept jobs and artifacts, queue jobs, and lease devices | Storage of jobs and artifacts, tokens, and an HTTP API for clients and for pairing. It cannot be started yet |
 | Runner | Run jobs on a host and report its capabilities | Not started |
 | Xcode backend | Build and sign tests on a Mac | Not started |
 | SwiftPM backend | Build and test Swift packages | Not started |
