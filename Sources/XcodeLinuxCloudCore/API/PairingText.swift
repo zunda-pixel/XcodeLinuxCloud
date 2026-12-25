@@ -4,6 +4,9 @@ import Foundation
 ///
 /// Whoever has it can present the secret in it once, so nobody else may see it.
 public struct PairingText: Sendable {
+  /// The name in every certificate of a coordinator. Clients verify it, whatever the address is.
+  public static let hostName = "xlc-coordinator.internal"
+
   public let address: PrivateAddress
   public let port: Int
   /// The certificate of the coordinator as PEM. The client trusts exactly this one.

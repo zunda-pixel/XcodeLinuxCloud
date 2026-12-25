@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 @testable import XcodeLinuxCloudCoordinator
 
@@ -845,7 +846,7 @@ struct StoredJobTests {
     do { _ = try fixture.open() }
     let url = path.isEmpty ? fixture.directory : fixture.url(path)
     try FileManager.default.setAttributes([.posixPermissions: 0o750], ofItemAtPath: url.path())
-    #expect(throws: StoreError.unsafeDirectory(url.path())) { try fixture.open() }
+    #expect(throws: StorageError.unsafeDirectory(url.path())) { try fixture.open() }
   }
 
   @Test("Temporary files of a crash are removed at the start")
@@ -868,7 +869,7 @@ struct StoredJobTests {
   func lock() throws {
     do {
       let store = try fixture.open()
-      #expect(throws: StoreError.alreadyInUse) { try fixture.open() }
+      #expect(throws: StorageError.alreadyInUse) { try fixture.open() }
       withExtendedLifetime(store) {}
     }
     #expect(throws: Never.self) { try fixture.open() }

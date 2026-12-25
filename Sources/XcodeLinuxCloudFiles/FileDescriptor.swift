@@ -6,22 +6,22 @@ import Foundation
   import Glibc
 #endif
 
-struct SystemError: Error, CustomStringConvertible {
-  let operation: String
-  let code: Int32
+package struct SystemError: Error, CustomStringConvertible {
+  package let operation: String
+  package let code: Int32
 
-  init(_ operation: String, code: Int32 = errno) {
+  package init(_ operation: String, code: Int32 = errno) {
     self.operation = operation
     self.code = code
   }
 
-  var description: String { "\(operation) failed: \(String(cString: strerror(code)))" }
+  package var description: String { "\(operation) failed: \(String(cString: strerror(code)))" }
 }
 
 /// An open file or directory that is closed when the value ends.
 ///
 /// `FileHandle` can neither create a file exclusively nor refuse to follow a link.
-struct FileDescriptor: ~Copyable {
+package struct FileDescriptor: ~Copyable {
   fileprivate let number: Int32
 
   deinit {
@@ -29,12 +29,12 @@ struct FileDescriptor: ~Copyable {
   }
 
   /// Creates a file that only this user can read. Fails if anything has that name already.
-  static func create(_ path: String) throws -> FileDescriptor {
+  package static func create(_ path: String) throws -> FileDescriptor {
     try open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)
   }
 
   /// Opens a regular file and nothing else. A pipe would block, and a link could lead anywhere.
-  static func openForReading(_ path: String) throws -> FileDescriptor {
+  package static func openForReading(_ path: String) throws -> FileDescriptor {
     let file = try open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     guard try file.status().st_mode & S_IFMT == S_IFREG else {
       throw SystemError("Opening a regular file", code: EINVAL)
@@ -42,7 +42,7 @@ struct FileDescriptor: ~Copyable {
     return file
   }
 
-  static func exists(_ path: String) throws -> Bool {
+  package static func exists(_ path: String) throws -> Bool {
     var status = stat()
     if lstat(path, &status) == 0 { return true }
     guard errno == ENOENT else { throw SystemError("Looking for a file") }
@@ -50,7 +50,7 @@ struct FileDescriptor: ~Copyable {
   }
 
   /// Returns the owner of a directory that nobody else can enter, and of the socket in it.
-  static func owner(
+  package static func owner(
     ofPrivateDirectory directory: String, containingSocket socket: String
   ) throws -> uid_t {
     let status = try openDirectory(directory).status()
@@ -65,13 +65,13 @@ struct FileDescriptor: ~Copyable {
     return status.st_uid
   }
 
-  static func openDirectory(_ path: String) throws -> FileDescriptor {
+  package static func openDirectory(_ path: String) throws -> FileDescriptor {
     try open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
   }
 
   /// Opens or creates the file and locks it until the value ends. Returns `nil` if another process
   /// holds the lock.
-  static func lock(_ path: String) throws -> FileDescriptor? {
+  package static func lock(_ path: String) throws -> FileDescriptor? {
     let file = try open(path, O_RDWR | O_CREAT | O_NOFOLLOW)
     if flock(file.number, LOCK_EX | LOCK_NB) == 0 { return file }
     guard errno == EWOULDBLOCK else { throw SystemError("Locking a file") }
@@ -88,13 +88,13 @@ struct FileDescriptor: ~Copyable {
     return FileDescriptor(number: number)
   }
 
-  borrowing func status() throws -> stat {
+  package borrowing func status() throws -> stat {
     var status = stat()
     guard fstat(number, &status) == 0 else { throw SystemError("Reading the status of a file") }
     return status
   }
 
-  borrowing func write(_ data: some DataProtocol) throws {
+  package borrowing func write(_ data: some DataProtocol) throws {
     for region in data.regions {
       try region.withUnsafeBytes { buffer in
         var rest = buffer[...]
@@ -116,7 +116,7 @@ struct FileDescriptor: ~Copyable {
   }
 
   /// Reads the next part of the file. Returns an empty value at the end.
-  borrowing func read(upTo size: Int) throws -> [UInt8] {
+  package borrowing func read(upTo size: Int) throws -> [UInt8] {
     try [UInt8](unsafeUninitializedCapacity: size) { buffer, initializedCount in
       while true {
         #if canImport(Darwin)
@@ -132,7 +132,7 @@ struct FileDescriptor: ~Copyable {
     }
   }
 
-  borrowing func setModificationDate(_ date: Date) throws {
+  package borrowing func setModificationDate(_ date: Date) throws {
     let seconds = date.timeIntervalSince1970.rounded(.down)
     let nanoseconds = (date.timeIntervalSince1970 - seconds) * 1_000_000_000
     let time = timespec(tv_sec: Int(seconds), tv_nsec: Int(nanoseconds))
@@ -140,12 +140,12 @@ struct FileDescriptor: ~Copyable {
   }
 
   /// Writes everything to the disk. For a directory, that means the names in it.
-  borrowing func synchronize() throws {
+  package borrowing func synchronize() throws {
     guard fsync(number) == 0 else { throw SystemError("Flushing a file") }
   }
 
   /// Gives up the descriptor to a `FileHandle`, which closes it.
-  consuming func takeHandle() -> FileHandle {
+  package consuming func takeHandle() -> FileHandle {
     let number = number
     discard self
     return FileHandle(fileDescriptor: number, closeOnDealloc: true)

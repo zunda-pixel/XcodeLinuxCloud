@@ -1,5 +1,6 @@
 import Foundation
 import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 /// Something that is kept as one JSON file.
 ///

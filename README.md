@@ -3,7 +3,7 @@
 A self-hosted system that offloads builds and tests for Apple platform apps to your own Linux PC and physical iPhone.
 
 > [!IMPORTANT]
-> This project is at the scaffold stage. It cannot build, transfer, or test an app yet. The only code is the shared types and the coordinator, which accepts jobs that nothing runs yet. Do not use it on a network: the [isolation](docs/adr/0007-authentication-and-isolation.md#isolation-on-the-pc) that it needs cannot be installed yet.
+> This project is at the scaffold stage. It cannot build, transfer, or test an app yet. The only code is the shared types, the coordinator, which accepts jobs that nothing runs yet, and the first commands of the client. Do not use it on a network: the [isolation](docs/adr/0007-authentication-and-isolation.md#isolation-on-the-pc) that it needs cannot be installed yet.
 
 ## Planned MVP
 
@@ -24,7 +24,7 @@ Out of scope for the MVP:
 | Component | Planned responsibility | Status |
 | --- | --- | --- |
 | Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux |
-| CLI | Submit jobs and read their status, logs, and results | Not started |
+| CLI | Submit jobs and read their status, logs, and results | `xlc` pairs a machine and lists, shows, and cancels jobs. It cannot submit one yet |
 | Coordinator | Accept jobs and artifacts, queue jobs, and lease devices | Storage of jobs and artifacts, an HTTP API for clients, pairing, and the command `xlc-coordinator`. No runner takes its jobs yet |
 | Runner | Run jobs on a host and report its capabilities | Not started |
 | Xcode backend | Build and sign tests on a Mac | Not started |

@@ -59,8 +59,7 @@ extension APIError {
 
   private init(from error: StoreError) {
     switch error {
-    case .inconsistentLimits, .alreadyInUse, .unsafeDirectory, .unreadableFile,
-      .unknownFormatVersion:
+    case .inconsistentLimits, .unreadableFile, .unknownFormatVersion:
       self.init(.internalError)
     case .limitReached(let limit): self.init(.limitReached, limit: Limit(limit))
     case .sizeMismatch: self.init(.sizeMismatch)

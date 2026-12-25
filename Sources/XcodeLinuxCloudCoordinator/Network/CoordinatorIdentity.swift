@@ -1,11 +1,12 @@
 import Crypto
 import Foundation
 import X509
+import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 /// The certificate by which clients recognize the coordinator, and its key (ADR-0007).
 public struct CoordinatorIdentity: Sendable {
-  /// Clients verify this name, whatever the address of the PC is.
-  public static let hostName = "xlc-coordinator.internal"
+  static let hostName = PairingText.hostName
 
   private static let fileName = "identity.json"
   private static let formatVersion = 1

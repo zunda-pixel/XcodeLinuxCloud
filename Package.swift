@@ -6,6 +6,7 @@ let package = Package(
   name: "XcodeLinuxCloud",
   platforms: [.macOS(.v14)],
   products: [
+    .executable(name: "xlc", targets: ["xlc"]),
     .executable(name: "xlc-coordinator", targets: ["xlc-coordinator"]),
     .library(name: "XcodeLinuxCloudCore", targets: ["XcodeLinuxCloudCore"]),
   ],
@@ -40,10 +41,33 @@ let package = Package(
         .product(name: "Logging", package: "swift-log"),
       ]
     ),
+    .target(name: "XcodeLinuxCloudFiles"),
+    .target(
+      name: "XcodeLinuxCloudClient",
+      dependencies: [
+        "XcodeLinuxCloudCore",
+        "XcodeLinuxCloudFiles",
+        .product(name: "AsyncHTTPClient", package: "async-http-client"),
+        .product(name: "NIOCore", package: "swift-nio"),
+        .product(name: "NIOFoundationCompat", package: "swift-nio"),
+        .product(name: "NIOHTTP1", package: "swift-nio"),
+        .product(name: "NIOPosix", package: "swift-nio"),
+        .product(name: "NIOSSL", package: "swift-nio-ssl"),
+      ]
+    ),
+    .executableTarget(
+      name: "xlc",
+      dependencies: [
+        "XcodeLinuxCloudClient",
+        "XcodeLinuxCloudCore",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+      ]
+    ),
     .target(
       name: "XcodeLinuxCloudCoordinator",
       dependencies: [
         "XcodeLinuxCloudCore",
+        "XcodeLinuxCloudFiles",
         .product(name: "AsyncHTTPClient", package: "async-http-client"),
         .product(name: "Crypto", package: "swift-crypto"),
         .product(name: "HTTPTypes", package: "swift-http-types"),
@@ -65,7 +89,9 @@ let package = Package(
     .testTarget(
       name: "XcodeLinuxCloudCoordinatorTests",
       dependencies: [
+        "XcodeLinuxCloudClient",
         "XcodeLinuxCloudCoordinator",
+        "XcodeLinuxCloudFiles",
         .product(name: "AsyncHTTPClient", package: "async-http-client"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "NIOCore", package: "swift-nio"),

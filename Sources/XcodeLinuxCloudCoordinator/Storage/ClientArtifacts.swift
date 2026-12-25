@@ -1,6 +1,7 @@
 import Crypto
 import Foundation
 import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 /// The files and manifests of one client.
 struct ClientArtifacts {

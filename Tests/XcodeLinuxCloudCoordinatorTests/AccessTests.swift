@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 @testable import XcodeLinuxCloudCoordinator
 
@@ -108,7 +109,7 @@ struct CredentialStoreTests {
   @Test("Two processes cannot use the same credentials")
   func locking() throws {
     let store = try fixture.open()
-    #expect(throws: StoreError.alreadyInUse) { try fixture.open() }
+    #expect(throws: StorageError.alreadyInUse) { try fixture.open() }
     withExtendedLifetime(store) {}
   }
 

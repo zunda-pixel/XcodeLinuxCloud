@@ -4,6 +4,7 @@ import Logging
 import ServiceLifecycleTestKit
 import Testing
 import XcodeLinuxCloudCore
+import XcodeLinuxCloudFiles
 
 @testable import XcodeLinuxCloudCoordinator
 
@@ -423,7 +424,7 @@ struct ControlTests {
       let error = await #expect(throws: ControlClient.Failure.self) {
         try await ControlClient(directory: root).credentials()
       }
-      #expect(error?.description == "a[2Jbc")
+      #expect(error?.description == "a[2Jb  c")
     }
   }
 
@@ -522,7 +523,7 @@ struct ControlTests {
       let root = coordinator.root.appending(path: "other")
       let directories = try Coordinator.Directories(root: root)
       _ = try Coordinator.setUp(directories)
-      #expect(throws: StoreError.self) {
+      #expect(throws: StorageError.unsafeDirectory(url.path())) {
         try Coordinator(
           directories: directories, controlDirectory: url,
           configuration: .init(
