@@ -78,31 +78,51 @@ struct Wait: AsyncParsableCommand {
   }
 }
 
-/// Waits for a job that this command has submitted. Ctrl-C cancels the job.
+/// Submits a job and waits for its end. From the submission on, Ctrl-C cancels the job.
 func follow(
-  _ id: JobID, _ connection: CoordinatorConnection, token: Secret
+  _ connection: CoordinatorConnection, token: Secret,
+  submission: @escaping @Sendable () async throws -> JobStatus
 ) async throws -> JobResult {
   let (signals, signal) = AsyncStream<Void>.makeStream()
   return try await withSignals([SIGINT, SIGTERM]) {
     signal.yield()
   } during: {
+    let submission = Task { try await submission().job.id }
     let cancellation = Task {
-      var isFirst = true
+      var isCancelling = false
       for await _ in signals {
-        guard isFirst else {
-          warn("The job may still be running. Check with \"xlc status \(id)\".")
+        guard !isCancelling else {
+          warn("The job may still be running. Check with \"xlc jobs\".")
           exit(CommandStatus.cancelled)
         }
-        isFirst = false
+        isCancelling = true
         warn("Cancelling the job. Press Ctrl-C again to stop waiting for the end.")
-        do { _ = try await connection.cancel(id, token: token) } catch {
-          warn("The job could not be cancelled: \(error)")
+        // In a task of its own, so that the next Ctrl-C works while the coordinator does not answer.
+        Task {
+          guard let id = try? await submission.value else { return }
+          await cancelJob(id, connection, token: token)
         }
       }
     }
     defer { cancellation.cancel() }
+    let id = try await submission.value
+    warn("Submitted the job \(id).")
     _ = try await connection.waitForEnd(of: id, token: token, onChange: showProgress)
     return try await JobResult(id, connection, token: token)
+  }
+}
+
+/// Tries again while the coordinator is away. Otherwise the user would believe that the job stops.
+private func cancelJob(
+  _ id: JobID, _ connection: CoordinatorConnection, token: Secret
+) async {
+  while true {
+    do {
+      _ = try await connection.cancel(id, token: token)
+      return
+    } catch let failure as ClientFailure where failure.isUnavailable {
+      try? await Task.sleep(for: .seconds(1))
+    } catch { return warn("The job could not be cancelled: \(error)") }
   }
 }
 

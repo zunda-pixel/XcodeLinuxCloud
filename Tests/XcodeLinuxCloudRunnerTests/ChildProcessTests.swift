@@ -5,8 +5,26 @@ import Testing
 
 @Suite("Programs that this process starts", .timeLimit(.minutes(1)))
 struct ChildProcessTests {
-  @Test("The end of a program is noticed while others that started at the same time still run")
-  func simultaneousStarts() async throws {
+  #if os(Linux)
+    /// See issue #57.
+    @Test("The files for the output of a program are closed when it has ended")
+    func openFiles() async throws {
+      let fake = try FakeGoIOS()
+      let goIOS = fake.goIOS()
+      for _ in 0..<20 { _ = try await goIOS.info(timeout: .seconds(20)) }
+      // Other tests have open files too.
+      let files = try FileManager.default.contentsOfDirectory(atPath: "/proc/self/fd").compactMap {
+        try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/fd/\($0)")
+      }
+      #expect(files.filter { $0.contains(fake.root.lastPathComponent) } == [])
+    }
+  #endif
+
+  /// See issue #56. The problem does not appear every time, so this repeats it.
+  @Test(
+    "The end of a program is noticed while others that started at the same time still run",
+    arguments: 0..<5)
+  func simultaneousStarts(round: Int) async throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "xlc-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }

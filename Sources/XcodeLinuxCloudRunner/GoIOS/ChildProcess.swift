@@ -33,9 +33,14 @@ struct ChildProcess: Sendable {
     process.environment = environment
     process.currentDirectoryURL = directory
     process.standardInput = FileHandle.nullDevice
-    process.standardOutput = try FileDescriptor.create(output.path(percentEncoded: false))
-      .takeHandle()
-    process.standardError = try FileDescriptor.create(log.path(percentEncoded: false)).takeHandle()
+    let outputFile = try FileDescriptor.create(output.path(percentEncoded: false)).takeHandle()
+    // Foundation on Linux keeps them open for good (issue #57). After some hundred programs, this
+    // process could open no more files.
+    defer { try? outputFile.close() }
+    let logFile = try FileDescriptor.create(log.path(percentEncoded: false)).takeHandle()
+    defer { try? logFile.close() }
+    process.standardOutput = outputFile
+    process.standardError = logFile
     try Task.checkCancellation()
     try Self.start(process)
 

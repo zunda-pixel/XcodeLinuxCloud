@@ -138,7 +138,10 @@ struct JobExecution: Sendable {
 
   /// Nobody may assume that the answer is yes. The job could run twice.
   private func mayStart() async throws -> Bool {
-    try await untilAnswered { try await connection.mayStart(attempt) }
+    let mayStart = try await untilAnswered { try await connection.mayStart(attempt) }
+    // The only reason for a no. The next instructions would say the same.
+    if !mayStart { stop(.cancelled) }
+    return mayStart
   }
 
   // MARK: Reports
@@ -224,12 +227,13 @@ struct JobExecution: Sendable {
     }
   }
 
+  /// Tries again while the coordinator is away or has just started. ``Runner`` announces this process.
   private func untilAnswered<Answer: Sendable>(
     _ request: @Sendable () async throws -> Answer
   ) async throws -> Answer {
     while true {
       do { return try await request() } catch let failure as RunnerConnection.Failure
-        where failure.isTemporary
+        where failure.isTemporary || failure.isBeforeGreeting
       { try await Task.sleep(for: pause) }
     }
   }

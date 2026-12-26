@@ -27,26 +27,17 @@ struct Submit: AsyncParsableCommand {
     // An unset variable in a script would otherwise mean the current directory.
     guard !path.isEmpty else { throw UsageError("The path of the products is empty.") }
     let url = URL(filePath: path)
-    // The pairing comes first, because reading the products can take a while.
-    let status = try await withCoordinator { connection, token in
-      let products = try Products(at: url)
-      var isFirst = true
-      let artifact = try await connection.upload(products, token: token) { part in
-        let size = part.bytes.formatted(.byteCount(style: .file))
-        warn("\(isFirst ? "Files" : "More files") to upload: \(part.files) (\(size)) ...")
-        isFirst = false
-      }
-      let work = JobRequest.Work.iOSDeviceTests(artifact: artifact, deviceRequirements: [:])
-      do { return try await connection.submit(JobRequest(work: work), token: token) } catch {
-        if case ClientFailure.refused = error { throw error }
-        warn("The coordinator may have the job already. Check with \"xlc jobs\".")
-        throw error
-      }
-    }
-    let id = status.job.id
     if wait {
-      warn("Submitted the job \(id).")
-      return try await withCoordinator { try await follow(id, $0, token: $1) }.end(json: json)
+      return try await withCoordinator { connection, token in
+        let request = try await upload(url, connection, token: token)
+        return try await follow(connection, token: token) {
+          try await submit(request, connection, token: token)
+        }
+      }.end(json: json)
+    }
+    let status = try await withCoordinator { connection, token in
+      try await submit(
+        try await upload(url, connection, token: token), connection, token: token)
     }
     // Without the message, a script could submit the same tests again.
     let message = "The job \(status.job.id) was submitted."
@@ -54,6 +45,29 @@ struct Submit: AsyncParsableCommand {
       try showJSON(JobSummary(status), otherwise: message)
     } else {
       show("\(status.job.id)", otherwise: message)
+    }
+  }
+
+  private func upload(
+    _ url: URL, _ connection: CoordinatorConnection, token: Secret
+  ) async throws -> JobRequest {
+    let products = try Products(at: url)
+    var isFirst = true
+    let artifact = try await connection.upload(products, token: token) { part in
+      let size = part.bytes.formatted(.byteCount(style: .file))
+      warn("\(isFirst ? "Files" : "More files") to upload: \(part.files) (\(size)) ...")
+      isFirst = false
+    }
+    return JobRequest(work: .iOSDeviceTests(artifact: artifact, deviceRequirements: [:]))
+  }
+
+  private func submit(
+    _ request: JobRequest, _ connection: CoordinatorConnection, token: Secret
+  ) async throws -> JobStatus {
+    do { return try await connection.submit(request, token: token) } catch {
+      if case ClientFailure.refused = error { throw error }
+      warn("The coordinator may have the job already. Check with \"xlc jobs\".")
+      throw error
     }
   }
 }

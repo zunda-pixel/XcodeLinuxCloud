@@ -18,6 +18,7 @@ public actor Runner {
     var recoveryLimit = Duration.seconds(60)
     var settlingTime = Duration.seconds(10)
     var patienceAtEnd = Duration.seconds(15)
+    var reportPause = Duration.seconds(1)
 
     public init(program: URL, directory: URL, leases: DeviceLeases) {
       self.program = program
@@ -209,6 +210,7 @@ public actor Runner {
       logger: logger)
     execution.settlingTime = configuration.settlingTime
     execution.patienceAtEnd = configuration.patienceAtEnd
+    execution.pause = configuration.reportPause
     let task = Task { [execution] in
       let problem = await execution.run()
       finish(attempt, on: udid, problem)

@@ -21,7 +21,7 @@ Each process of a runner chooses a random session. It announces the session with
 
 ### Questions
 
-`poll` is the only way to learn anything. It contains the capabilities and all active attempts, and says for each one whether the runner is already stopping it. The runner always has one question open, also while it works. That is its heartbeat.
+`poll` is the only way to learn anything. It contains the capabilities and all active attempts, and says for each one whether the runner is already stopping it. The runner keeps one question open, also while it works. That is its heartbeat. Only while it looks at its devices, which normally takes less than a second, there is none.
 
 The answer comes as soon as there is something to do, or empty after about 20 seconds. It contains:
 
@@ -59,7 +59,7 @@ If the coordinator has given the attempt up, `conclusion` is refused. `report` a
 
 ### Devices
 
-The runner looks at its devices before every question. A device is available only if it is connected, unlocked, has a developer disk image, and nothing of an earlier job is left on it. Otherwise the jobs wait in the queue. A device has a random name that changes when the runner restarts or the device is connected again.
+The runner looks at its devices before every question. A device is available only if it is connected, unlocked, has a developer disk image, and nothing of an earlier job is left on it. Otherwise the jobs wait in the queue. If a device changes while a question is open, a job can still go to it and fails ([issue #59](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/59)). A device has a random name that changes when the runner restarts or the device is connected again.
 
 If the coordinator does not answer, the runner goes on with a running job, and tries for ten minutes to deliver each report. If the runner has to end, it cleans up, and then all reports together get 15 seconds.
 
@@ -92,7 +92,7 @@ The socket accepts 32 connections and closes an idle one after a minute. When a 
 
 ## Consequences
 
-- A cancellation reaches the runner within a fraction of a second.
+- A cancellation normally reaches the runner within a second. A device that does not answer can delay it ([issue #59](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/59)).
 - The coordinator looks at its jobs several times a second while a runner waits. This is fine for hundreds of jobs in memory.
 - One runner can have several devices, and gets one job for each.
 - A runner on another PC needs a network connection and another ADR.

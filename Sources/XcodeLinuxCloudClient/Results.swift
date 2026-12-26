@@ -36,7 +36,8 @@ extension CoordinatorConnection {
     pause: Duration = .seconds(1), onChange: @Sendable (Progress) -> Void
   ) async throws -> JobStatus {
     var last: Progress?
-    var lastAnswer = ContinuousClock.now
+    // The time that this machine sleeps does not count.
+    var lastAnswer = SuspendingClock.now
     while true {
       let progress: Progress
       do {
@@ -45,7 +46,7 @@ extension CoordinatorConnection {
         if case .finished = status.job.state { return status }
         progress = .phase(JobSummary(status).phase)
       } catch let failure as ClientFailure where failure.isUnavailable {
-        guard ContinuousClock.now - lastAnswer < patience else { throw failure }
+        guard SuspendingClock.now - lastAnswer < patience else { throw failure }
         progress = .noAnswer
       }
       if progress != last { onChange(progress) }

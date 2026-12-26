@@ -129,7 +129,9 @@ final class WholeSystem: Sendable {
     }
   }
 
-  func runner(_ token: Secret) throws -> Runner {
+  func runner(
+    _ token: Secret, _ change: (inout Runner.Configuration) -> Void = { _ in }
+  ) throws -> Runner {
     let directory = fake.root.appending(path: "runner-\(UUID())")
     try FileManager.default.createDirectory(
       at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -140,6 +142,7 @@ final class WholeSystem: Sendable {
     configuration.recoveryLimit = .seconds(3)
     configuration.settlingTime = .milliseconds(200)
     configuration.patienceAtEnd = .seconds(1)
+    change(&configuration)
     return Runner(
       connection: RunnerConnection(directory: root.appending(path: "runners"), token: token),
       configuration: configuration, logger: logger)
@@ -147,9 +150,10 @@ final class WholeSystem: Sendable {
 
   /// Runs a runner during the operation.
   func withRunner<Result: Sendable>(
-    _ token: Secret, _ operation: () async throws -> Result
+    _ token: Secret, _ change: (inout Runner.Configuration) -> Void = { _ in },
+    _ operation: () async throws -> Result
   ) async throws -> Result {
-    let runner = try runner(token)
+    let runner = try runner(token, change)
     let task = Task { try await runner.run() }
     do {
       let result = try await operation()
@@ -283,6 +287,28 @@ struct RunnerServiceTests {
     }
   }
 
+  /// Either the answer to `start` or the next instructions tell the runner about it first.
+  @Test("A job that is cancelled just before its start counts as cancelled", arguments: 0..<4)
+  func cancellationBeforeStart(round: Int) async throws {
+    try system.fake.before(
+      "apps", "echo > \"$S/started\"; while [ ! -f \"$S/go\" ]; do sleep 0.01; done")
+    try await system.withCoordinator { _ in
+      let (coordinator, client) = try await system.pair()
+      let token = try await system.control.addRunner(named: MachineName("PC")!)
+      try await system.withRunner(token) { () async throws in
+        let job = try await system.submit(coordinator, client)
+        try await system.waitUntilStarted()
+        _ = try await CoordinatorConnection.withConnection(to: coordinator) {
+          try await $0.cancel(job, token: client)
+        }
+        try system.fake.write("go", "")
+        let ending = try await system.ending(of: job, coordinator, client)
+        #expect(ending.conclusion == JobConclusion(.cancelled))
+        #expect(!system.fake.calls.contains("install"))
+      }
+    }
+  }
+
   @Test("If the runner is stopped, it cleans up and says so")
   func shutdown() async throws {
     try system.fake.before("runxctest", "echo > \"$S/started\"; exec sleep 60")
@@ -309,8 +335,13 @@ struct RunnerServiceTests {
     let token = try await system.withCoordinator { _ in
       try await system.control.addRunner(named: MachineName("PC")!)
     }
+    // The results arrive before the runner has announced itself to the new coordinator.
+    let slowGreeting: (inout Runner.Configuration) -> Void = {
+      $0.pause = .seconds(2)
+      $0.reportPause = .milliseconds(20)
+    }
     // The coordinator and its port change in between, so the runner spans both.
-    try await system.withRunner(token) { () async throws in
+    try await system.withRunner(token, slowGreeting) { () async throws in
       let (paired, client, job) = try await system.withCoordinator { _ in
         let (coordinator, client) = try await system.pair()
         let job = try await system.submit(coordinator, client)
