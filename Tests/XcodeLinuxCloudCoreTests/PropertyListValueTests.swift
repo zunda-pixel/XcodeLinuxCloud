@@ -7,8 +7,10 @@ import Testing
 struct PropertyListValueTests {
   static let formats: [PropertyListSerialization.PropertyListFormat] = [.xml, .binary]
 
-  /// Builds arrays in which each one refers to the next `fanout` times.
-  static func nested(_ count: Int, fanout: Int = 1, isCyclic: Bool = false) -> Data {
+  /// Builds arrays in which each one refers to the next `fanout` times, and the last one to `leaf`.
+  static func nested(
+    _ count: Int, fanout: Int = 1, isCyclic: Bool = false, leaf: Data = Data([0x09])
+  ) -> Data {
     var data = BinaryPropertyListReader.header
     var offsets: [Int] = []
     func append(_ value: Int, size: Int) {
@@ -23,7 +25,7 @@ struct PropertyListValueTests {
       for _ in 0..<fanout { append(next, size: 3) }
     }
     offsets.append(data.count)
-    data.append(0x09)
+    data.append(leaf)
     let table = data.count
     for offset in offsets { append(offset, size: 4) }
     data.append(contentsOf: [0, 0, 0, 0, 0, 0, 4, 3])
@@ -74,6 +76,20 @@ struct PropertyListValueTests {
       #expect(throws: PropertyListValue.ReadingError.self) {
         try PropertyListValue(untrusted: xml(depth))
       }
+    }
+  }
+
+  @Test("Data that many objects share counts each time")
+  func sharedData() throws {
+    let size = 200_000
+    let leaf =
+      Data([0x4F, 0x12, 0, UInt8(size >> 16), UInt8(size >> 8 & 0xFF), UInt8(size & 0xFF)])
+      + Data(count: size)
+    #expect(
+      try PropertyListValue(untrusted: Self.nested(1, fanout: 4, leaf: leaf))
+        == .array([.other, .other, .other, .other]))
+    #expect(throws: PropertyListValue.ReadingError.tooLarge) {
+      try PropertyListValue(untrusted: Self.nested(1, fanout: 14, leaf: leaf))
     }
   }
 

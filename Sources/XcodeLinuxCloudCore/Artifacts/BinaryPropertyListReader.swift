@@ -11,7 +11,7 @@ import Foundation
 struct BinaryPropertyListReader {
   static let header = Data("bplist00".utf8)
   static let trailerSize = 32
-  /// Limits the objects and the bytes of strings in the result.
+  /// Limits the objects and the bytes of strings and data in the result.
   static let maximumResultSize = 1 << 20
 
   private let bytes: [UInt8]
@@ -111,7 +111,12 @@ struct BinaryPropertyListReader {
           Double(bitPattern: try Self.unsignedInteger(bytes, at: offset + 1, size: 8)))
       default: throw .malformed
       }
-    case 0x3, 0x4:
+    case 0x3:
+      return .other
+    case 0x4:
+      // Nobody needs the content, but Foundation copies it for every reference.
+      let (count, start) = try length(low, after: offset)
+      _ = try slice(at: start, count: count, elementSize: 1)
       return .other
     case 0x5:
       let (count, start) = try length(low, after: offset)

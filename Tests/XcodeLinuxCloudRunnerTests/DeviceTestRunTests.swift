@@ -411,10 +411,12 @@ struct DeviceTestRunTests {
     #expect(result.deviceProblem?.contains("still running") == true)
   }
 
-  @Test("An app that makes the list of apps unreadable is removed")
-  func unreadableList() async throws {
+  @Test(
+    "An app that makes the list of apps unreadable or too large is removed",
+    arguments: ["echo 'json: NaN'", "head -c 2000000 /dev/zero; sleep 1"])
+  func unreadableList(script: String) async throws {
     try fake.before(
-      "apps", "if grep -q com.example.App \"$S/installed\"; then echo 'json: NaN'; exit; fi")
+      "apps", "if grep -q com.example.App \"$S/installed\"; then \(script); exit; fi")
     let result = await (try run()).run()
     #expect(result.conclusion.outcome == .infrastructureError)
     try expectClean(result)

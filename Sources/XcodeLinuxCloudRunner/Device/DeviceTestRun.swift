@@ -132,8 +132,15 @@ public struct DeviceTestRun: Sendable {
     }
     var apps: [ArtifactManifest.AppNames] = []
     var uiTargetAppName: String?
+    // go-ios lists the content of all of them. The list must not become too large to be read.
+    guard manifest.bundles.count <= 50 else { throw Refusal("The job has more than 50 apps") }
+    var size = 0
     for bundle in manifest.bundles {
       let infoPlist = try read(bundle.path.appending("Info.plist"))
+      size += infoPlist.count
+      guard size <= 4 << 20 else {
+        throw Refusal("The Info.plist files of the apps have more than 4 MB")
+      }
       let names = try manifest.appNames(infoPlist: infoPlist, of: bundle)
       if let name = names.bundleName, apps.contains(where: { $0.bundleName == name }) {
         throw Refusal("Two apps of the job have the name \(name.neutralizedForTerminal)")
@@ -264,18 +271,22 @@ public struct DeviceTestRun: Sendable {
     guard !lease.bundles.isEmpty else { return }
     try await deadline.retry {
       let installed: [GoIOS.App]
-      do { installed = try await goIOS.apps(timeout: try deadline.remaining()) } catch {
+      do {
+        installed = try await goIOS.apps(timeout: min(try deadline.remaining(), .seconds(15)))
+      } catch {
         // One of the apps can be the reason, so nobody could ever remove it.
-        if case GoIOS.Problem.unreadable = error {
+        switch error {
+        case GoIOS.Problem.unreadable, GoIOS.Problem.tooMuchOutput, GoIOS.Problem.timedOut:
           for bundle in lease.bundles {
             try await goIOS.uninstall(bundle, timeout: try deadline.remaining())
           }
+        default: break
         }
         throw error
       }
       // An app of the owner that has replaced one of the job is somewhere else.
       let own = installed.filter { app in
-        !lease.isInstalled || app.path.map(lease.paths.contains) ?? true
+        !lease.isInstalled || lease.paths.isEmpty || app.path.map(lease.paths.contains) ?? true
       }
       let left = lease.bundles.filter { bundle in own.contains { $0.identifier == bundle.string } }
       guard !left.isEmpty else { return }
