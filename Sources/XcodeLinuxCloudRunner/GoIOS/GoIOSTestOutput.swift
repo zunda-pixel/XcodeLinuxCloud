@@ -17,11 +17,11 @@ public struct GoIOSTestOutput: Sendable {
   /// What Swift Testing printed after the tests of XCTest. `nil` if the test bundle does not use it.
   var swiftTesting: SwiftTestingResult?
 
-  enum SwiftTestingResult: Hashable {
+  enum SwiftTestingResult {
     case found(SwiftTestingOutput)
     case missing
-    /// These tests ran, although the test bundle does not seem to use them.
-    case unexpected
+    /// XCTest started Swift Testing, although the test bundle does not seem to use it.
+    case unexpected(SwiftTestingOutput)
   }
 
   public init(
@@ -106,7 +106,11 @@ public struct GoIOSTestOutput: Sendable {
     switch result {
     case .found(let found): output = found
     case .missing: return Self.withoutSwiftTesting(report)
-    case .unexpected:
+    case .unexpected(let found):
+      // Then there was nothing to run.
+      if found.isComplete, found.cases.isEmpty, found.errorsOutsideTests == 0 {
+        return .complete(report)
+      }
       return .unusable(
         reason: """
           Tests of Swift Testing ran that are not in the test bundle itself, such as in a framework. \
@@ -154,7 +158,8 @@ public struct GoIOSTestOutput: Sendable {
     var failed: Set<String> = []
     for test in others {
       switch test.status {
-      // Without a result, or one that nobody knows.
+      // go-ios can lose the end of a test after a nested suite. The output is complete by now.
+      case .unknown(""): break
       case .unknown, .stalled, .crashed: return false
       case .failed:
         if names.contains(test.methodName), !failedNames.contains(test.methodName) { return false }

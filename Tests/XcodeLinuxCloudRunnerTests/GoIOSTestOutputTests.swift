@@ -395,6 +395,28 @@ struct GoIOSTestOutputTests {
     #expect(conclusion == JobConclusion(.passed))
     // go-ios lists this one too, but it counts once.
     #expect(report.cases.map(\.methodName) == ["testA", "a()"])
+    // It does not always know how a test ended.
+    #expect(
+      Self.readSwiftTesting(Self.passedRun, goIOS: [Self.test("a()", "")]).0
+        == JobConclusion(.passed))
+  }
+
+  @Test("A bundle without Swift Testing can have a run of it without tests, but none with tests")
+  func unexpectedSwiftTesting() {
+    let end = "✔ Test run with 0 tests in 0 suites passed after 0.001 seconds."
+    for (lines, outcome) in [
+      (end, JobOutcome.passed), (Self.passedRun, .infrastructureError),
+      ("◇ Suite A started.", .infrastructureError),
+    ] {
+      var output = SwiftTestingOutput(module: "")
+      for line in lines.split(separator: "\n") { output.read(line.utf8) }
+      var result = GoIOSTestOutput(
+        exitCode: 0,
+        standardOutput: Data(Self.suites(Self.test("testA", "passed")).utf8),
+        log: Data(Self.log.utf8), testLog: Data(Self.summary(1).utf8), udid: Self.udid)
+      result.swiftTesting = .unexpected(output)
+      #expect(result.read().conclusion(staysConnected: true).0.outcome == outcome)
+    }
   }
 
   @Test("An issue that belongs to no test of Swift Testing fails the job")
@@ -413,7 +435,7 @@ struct GoIOSTestOutputTests {
   @Test(
     "What go-ios knows about the tests of Swift Testing has to fit",
     arguments: [
-      [test("a()", "failed")], [test("Inner", "failed")], [test("a()", "")],
+      [test("a()", "failed")], [test("Inner", "failed")], [test("a()", "new")],
       [test("b()", "stalled")], [test("a()", "passed"), test("a()", "failed")],
     ])
   func contradiction(tests: [String]) {

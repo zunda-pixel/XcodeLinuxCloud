@@ -246,8 +246,9 @@ public struct GoIOS: Sendable {
       ]
     }
     arguments.append("--log-output=\(testLog.path(percentEncoded: false))")
-    let deadline = ContinuousClock.now + timeout
     let result = try await run(process, arguments, timeout: timeout)
+    // The run has ended in time, so its result counts. Reading takes some seconds at most.
+    let deadline = ContinuousClock.now + .seconds(60)
     let found = try await swiftTestingOutput(
       in: testLog, module: swiftTesting?.testBundleName ?? "", deadline)
     var output = GoIOSTestOutput(
@@ -258,7 +259,7 @@ public struct GoIOS: Sendable {
       case (true, let found?): .found(found.output)
       case (true, nil): .missing
       // Such as tests in a framework, which nobody has looked for.
-      case (false, .some): .unexpected
+      case (false, let found?): .unexpected(found.output)
       case (false, nil): nil
       }
     return output

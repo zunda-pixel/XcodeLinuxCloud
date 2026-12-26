@@ -10,7 +10,7 @@ import XcodeLinuxCloudCore
 ///
 /// The output is untrusted. This works on bytes, looks at each of them only a few times, and has
 /// limits for everything that it keeps. A regular expression could take hours for a single line.
-struct SwiftTestingOutput: Hashable {
+struct SwiftTestingOutput {
   /// In the order in which they ended. A function with arguments is one case.
   private(set) var cases: [TestReport.Case] = []
   /// The tests that have started and not ended.
@@ -31,7 +31,9 @@ struct SwiftTestingOutput: Hashable {
 
   /// Stands for the suite of a function that belongs to none.
   private let module: String
-  private var openSuites: [Bytes] = []
+  private var openSuites: [(name: Bytes, text: String)] = []
+  /// The names of all open suites. Very many tests can need it, so it changes only with them.
+  private var suite: String
   /// The names of ``running``, before anything shortened them.
   private var runningNames: [Bytes] = []
   private var suiteCount = 0
@@ -43,7 +45,10 @@ struct SwiftTestingOutput: Hashable {
 
   fileprivate typealias Bytes = ArraySlice<UInt8>
 
-  init(module: String) { self.module = module }
+  init(module: String) {
+    self.module = module
+    suite = module
+  }
 
   /// Whether every test has a result, and all numbers agree.
   var isComplete: Bool {
@@ -70,29 +75,38 @@ struct SwiftTestingOutput: Hashable {
     if line.last == UInt8(ascii: "\r") { line.removeLast() }
     // XCTest puts a marker and invisible characters before a message.
     while line.removePrefix(Mark.barrier) || line.removePrefix(Mark.invisible) {}
-    if line.removePrefix(Mark.detail) { return readDetail(line) }
+    if line.starts(with: Mark.detail) {
+      let detailed = detailed
+      if !readEnd(of: line) { readDetail(line.dropFirst(Mark.detail.count), of: detailed) }
+      return
+    }
     if let mark = Mark.at(line) {
       detailed = nil
-      readMessage(mark, line.dropFirst(mark.bytes.count))
+      // A test can also print one of the symbols, and the message then follows in the same line.
+      if !readMessage(mark, line.dropFirst(mark.bytes.count)) { readEnd(of: line) }
     } else {
       readEnd(of: line)
     }
   }
 
   /// A test can print something without a line break. The next message is then in the same line.
-  private mutating func readEnd(of line: Bytes) {
+  @discardableResult
+  private mutating func readEnd(of line: Bytes) -> Bool {
     for word in [Mark.anyTest, Mark.anySuite] {
       for range in line.lastRanges(of: word, limit: 5) {
         // One of the symbols has to stand before it. Each of them has three bytes here.
         let symbol = range.lowerBound - 3
         guard symbol >= line.startIndex, let mark = Mark.at(line[symbol...]) else { continue }
-        detailed = nil
-        if readMessage(mark, line[(range.lowerBound + 1)...]) { return }
+        if readMessage(mark, line[(range.lowerBound + 1)...]) {
+          detailed = nil
+          return true
+        }
       }
     }
+    return false
   }
 
-  private mutating func readDetail(_ text: Bytes) {
+  private mutating func readDetail(_ text: Bytes, of detailed: Int?) {
     guard let detailed, running.indices.contains(detailed),
       let message = running[detailed].failure?.message, message.utf8.count < 10_000
     else { return }
@@ -102,9 +116,9 @@ struct SwiftTestingOutput: Hashable {
 
   /// Returns whether the message makes sense. Each kind of message has its own symbols. Its text alone
   /// is not enough, because the text of an error can end in ` started.`, for example.
-  @discardableResult
   private mutating func readMessage(_ mark: Mark, _ text: Bytes) -> Bool {
-    if let summary = Self.summary(text) {
+    // While a test runs, it can only be a text of that test.
+    if running.isEmpty, let summary = Self.summary(text) {
       // One of them comes from a test.
       if self.summary != nil { isUnclear = true }
       self.summary = summary
@@ -125,7 +139,9 @@ struct SwiftTestingOutput: Hashable {
     switch mark {
     case .start:
       guard text.hasSuffix(Word.started) else { return false }
-      openSuites.append(text.dropLast(Word.started.count))
+      let name = text.dropLast(Word.started.count)
+      openSuites.append((name, Self.text(name, 200)))
+      updateSuite()
       suiteCount += 1
       if openSuites.count > Self.maximumSuites { isUnclear = true }
       return true
@@ -138,9 +154,10 @@ struct SwiftTestingOutput: Hashable {
       return true
     case .pass, .fail, .known:
       guard let (name, _) = Self.ending(text),
-        let index = openSuites.lastIndex(where: { $0.elementsEqual(name) })
+        let index = openSuites.lastIndex(where: { $0.name.elementsEqual(name) })
       else { return false }
       openSuites.remove(at: index)
+      updateSuite()
       return true
     case .other: return false
     }
@@ -162,9 +179,15 @@ struct SwiftTestingOutput: Hashable {
     return true
   }
 
-  private var suite: String {
-    guard !openSuites.isEmpty else { return module }
-    return openSuites.map { Self.text($0, 200) }.joined(separator: "/").bounded(to: 1000)
+  private mutating func updateSuite() {
+    suite = openSuites.first?.text ?? module
+    for next in openSuites.dropFirst() {
+      guard suite.utf8.count < 1000 else {
+        suite += "/…"
+        return
+      }
+      suite += "/" + next.text
+    }
   }
 
   private mutating func readEnd(_ text: Bytes) -> Bool {

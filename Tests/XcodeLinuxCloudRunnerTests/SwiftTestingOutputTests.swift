@@ -219,6 +219,18 @@ struct SwiftTestingOutputTests {
     #expect(ContinuousClock.now - start < .seconds(30))
   }
 
+  @Test("Many tests in many open suites with long names are read quickly")
+  func manySuites() async throws {
+    let name = String(repeating: "a", count: 600)
+    let suites = (0..<100).map { "◇ Suite \(name)\($0) started.\n" }.joined()
+    let tests = String(repeating: "➜ Test a skipped.\n", count: 20_000)
+    let start = ContinuousClock.now
+    let output = try #require(try await read("◇ Test run started.\n" + suites + tests))
+    #expect(ContinuousClock.now - start < .seconds(20))
+    #expect(!output.isComplete)
+    #expect(output.cases.allSatisfy { $0.className.utf8.count < 1300 })
+  }
+
   @Test(
     "Numbers that are too large are no numbers",
     arguments: [
@@ -287,14 +299,19 @@ struct SwiftTestingOutputTests {
         ✔ Test data loaded
         ➜ next
         ✘ Suite of numbers
+        ✔ Test run with 9 tests in 9 suites passed after 1 seconds.
           ━━━━ 50 %
         \(String(repeating: "x", count: 200_000))✔ Test a() passed after 0.5 seconds.
-        ✔ Test run with 1 test in 0 suites passed after 0.5 seconds.
+        ◇ Test b() started.
+        ✔ step one ✔ Test b() passed after 0.5 seconds.
+        ◇ Test c() started.
+        ↳ x✔ Test c() passed after 0.5 seconds.
+        ✔ Test run with 3 tests in 0 suites passed after 0.5 seconds.
         ➜ bye
 
         """))
     #expect(output.isComplete)
-    #expect(output.cases.map(\.methodName) == ["a()"])
+    #expect(output.cases.map(\.methodName) == ["a()", "b()", "c()"])
   }
 
   @Test("Lines that contradict each other make the result unclear")
@@ -305,7 +322,9 @@ struct SwiftTestingOutputTests {
     let start = "◇ Test run started.\n◇ Test a() started.\n"
     #expect(try await read(start + passed + end)?.isComplete == true)
     #expect(try await read(start + issue + passed + end)?.isComplete == false)
-    #expect(try await read(start + end + passed + end)?.isComplete == false)
+    // A summary during a test comes from that test. Afterwards, there can be only one.
+    #expect(try await read(start + end + passed + end)?.isComplete == true)
+    #expect(try await read(start + end + passed)?.isComplete == false)
     #expect(try await read(start + passed + end + end)?.isComplete == false)
     // The test has more issues than the whole run.
     let failed = "✘ Test a() failed after 0.5 seconds with 2 issues.\n"
