@@ -3,7 +3,7 @@
 A self-hosted system that offloads builds and tests for Apple platform apps to your own Linux PC and physical iPhone.
 
 > [!IMPORTANT]
-> This project is at the scaffold stage. It cannot build, transfer, or test an app yet. The only code is the shared types, the coordinator, which accepts jobs that nothing runs yet, and the first commands of the client. Do not use it on a network: the [isolation](docs/adr/0007-authentication-and-isolation.md#isolation-on-the-pc) that it needs cannot be installed yet.
+> This project is not ready for use. Tests that Xcode built on a Mac have run on an iPhone through a Linux PC, but only in a supervised trial. Do not leave it running on a network: the [isolation](docs/adr/0007-authentication-and-isolation.md#isolation-on-the-pc) that it needs cannot be installed yet.
 
 ## Planned MVP
 
@@ -12,7 +12,13 @@ A self-hosted system that offloads builds and tests for Apple platform apps to y
 3. The runner uses [go-ios](https://github.com/danielpaulus/go-ios) to install the products on a physical iPhone with iOS 18 or later and run the tests.
 4. The results and logs return to the Mac.
 
-Step 3 works by hand: on 2026-12-26, unit and UI tests that a Mac had built ran on an iPhone 15 Pro from Linux ([issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5)). The command `xlc-runner test` does this for tests that are already on the PC, and `xlc-runner serve` for jobs from the coordinator. Steps 1, 2, and 4 are implemented only in the parts that the table below names, and nobody has tried them between two machines. On one PC, `xlc` has sent such tests through the coordinator to the iPhone.
+On 2026-12-27, all four steps worked in a home network, with a Mac (macOS 27.4), a PC (Ubuntu 26.04.1), and an iPhone 15 Pro (iOS 18.5). `xlc submit --wait` on the Mac sent a sample with unit and UI tests and showed the right results, and Ctrl-C cancelled a job. Not everything is there yet:
+
+- Build with `xcodebuild` yourself. The `.xctestrun` file must contain exactly one test target.
+- Tests that use [Swift Testing](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/51) are refused. New Xcode projects use it by default.
+- The services on the PC have to be started by hand, without the isolation that they need ([issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18)).
+
+`xlc-runner test` runs tests that are already on the PC, without a coordinator.
 
 Out of scope for the MVP:
 

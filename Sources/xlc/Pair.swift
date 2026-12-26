@@ -91,8 +91,8 @@ struct Unpair: AsyncParsableCommand {
       .remove()
     show(
       """
-      This machine is no longer paired. The coordinator still accepts the old token. Revoke it on \
-      the PC with "xlc-coordinator tokens".
+      This machine is no longer paired. The coordinator accepts the old token until \
+      you revoke it on the PC with "xlc-coordinator tokens".
       """)
   }
 }
