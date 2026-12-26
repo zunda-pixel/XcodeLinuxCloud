@@ -20,6 +20,8 @@ public struct GoIOSTestOutput: Sendable {
   enum SwiftTestingResult: Hashable {
     case found(SwiftTestingOutput)
     case missing
+    /// These tests ran, although the test bundle does not seem to use them.
+    case unexpected
   }
 
   public init(
@@ -100,14 +102,23 @@ public struct GoIOSTestOutput: Sendable {
     _ result: SwiftTestingResult, _ others: ArraySlice<TestReport.Case>, to report: TestReport,
     _ ending: LogEnding
   ) -> Reading {
-    guard case .found(let output) = result else {
+    let output: SwiftTestingOutput
+    switch result {
+    case .found(let found): output = found
+    case .missing:
       return .unusable(
         reason: "The test bundle uses Swift Testing, but none of these tests ran", report)
+    case .unexpected:
+      return .unusable(
+        reason: """
+          Tests of Swift Testing ran that are not in the test bundle itself, such as in a framework. \
+          Their results were not checked
+          """, report)
     }
     var report = report
     report.cases += output.cases + output.running
     if ending == .lostConnection, output.summary == nil {
-      guard output.running.count == 1, !output.isContradictory else {
+      guard output.running.count == 1, !output.isUnclear else {
         return .unusable(
           reason: "The connection to the iPhone ended, and it is unclear which test was running",
           report)

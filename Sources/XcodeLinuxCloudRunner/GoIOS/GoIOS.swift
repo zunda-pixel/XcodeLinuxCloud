@@ -246,27 +246,32 @@ public struct GoIOS: Sendable {
       ]
     }
     arguments.append("--log-output=\(testLog.path(percentEncoded: false))")
+    let deadline = ContinuousClock.now + timeout
     let result = try await run(process, arguments, timeout: timeout)
+    let found = try await swiftTestingOutput(
+      in: testLog, module: swiftTesting?.testBundleName ?? "", deadline)
     var output = GoIOSTestOutput(
-      exitCode: result.exitCode, standardOutput: result.output, log: result.log, testLog: Data(),
-      udid: udid)
-    let found = try swiftTesting.flatMap { settings in
-      try swiftTestingOutput(in: testLog, module: settings.testBundleName)
-    }
-    output.testLog = try end(of: testLog, before: found?.start)
-    if swiftTesting != nil { output.swiftTesting = found.map { .found($0.output) } ?? .missing }
+      exitCode: result.exitCode, standardOutput: result.output, log: result.log,
+      testLog: try end(of: testLog, before: found?.start), udid: udid)
+    output.swiftTesting =
+      switch (swiftTesting != nil, found) {
+      case (true, let found?): .found(found.output)
+      case (true, nil): .missing
+      // Such as tests in a framework, which nobody has looked for.
+      case (false, .some): .unexpected
+      case (false, nil): nil
+      }
     return output
   }
 
   private func swiftTestingOutput(
-    in testLog: URL, module: String
-  ) throws -> (output: SwiftTestingOutput, start: UInt64)? {
+    in testLog: URL, module: String, _ deadline: ContinuousClock.Instant
+  ) async throws -> (output: SwiftTestingOutput, start: UInt64)? {
     let path = testLog.path(percentEncoded: false)
     guard try FileDescriptor.exists(path) else { return nil }
     let file = try FileDescriptor.openForReading(path).takeHandle()
-    let (lines, start) = try SwiftTestingOutput.relevantLines(in: file)
-    guard let start, let output = SwiftTestingOutput(lines, module: module) else { return nil }
-    return (output, start)
+    defer { try? file.close() }
+    return try await SwiftTestingOutput.read(file, module: module, deadline: deadline)
   }
 
   /// The file is missing if no test started.

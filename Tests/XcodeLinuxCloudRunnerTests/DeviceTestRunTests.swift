@@ -150,6 +150,15 @@ struct DeviceTestRunTests {
     try expectClean(result)
   }
 
+  @Test("If tests of Swift Testing ran in a bundle that does not seem to use it, that is unclear")
+  func unexpectedSwiftTesting() async throws {
+    try fake.write("tests", GoIOSTestOutputTests.summary(1) + SwiftTestingLog.sample)
+    let result = await (try run()).run()
+    #expect(result.conclusion.outcome == .infrastructureError)
+    #expect(result.conclusion.reason?.contains("in a framework") == true)
+    try expectClean(result)
+  }
+
   @Test("A crash in a test of Swift Testing is a failed test")
   func crashInSwiftTesting() async throws {
     let end = try #require(SwiftTestingLog.sample.range(of: "✔ Test sleeps() passed"))

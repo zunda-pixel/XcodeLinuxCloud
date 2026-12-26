@@ -6,21 +6,23 @@ import XcodeLinuxCloudCore
 
 @Suite("Results of Swift Testing")
 struct SwiftTestingOutputTests {
-  private func read(_ log: String) throws -> SwiftTestingOutput? {
+  private func read(
+    _ log: String, deadline: Duration = .seconds(50)
+  ) async throws -> SwiftTestingOutput? {
     let url = FileManager.default.temporaryDirectory.appending(path: "log-\(UUID())")
     try Data(log.utf8).write(to: url)
     defer { try? FileManager.default.removeItem(at: url) }
     let file = try FileHandle(forReadingFrom: url)
-    return SwiftTestingOutput(
-      try SwiftTestingOutput.relevantLines(in: file).lines, module: "Module")
+    return try await SwiftTestingOutput.read(file, module: "Module", deadline: .now + deadline)?
+      .output
   }
 
   @Test(
     "Every test of a run on an iPhone has the result that Xcode shows", arguments: ["\n", "\r\n"])
-  func sample(lineEnding: String) throws {
+  func sample(lineEnding: String) async throws {
     let log = SwiftTestingLog.sample.split(separator: "\n", omittingEmptySubsequences: false)
       .joined(separator: lineEnding)
-    let output = try #require(try read(log))
+    let output = try #require(try await read(log))
     #expect(output.isComplete)
     #expect(output.errorsOutsideTests == 0)
     let results = output.cases.map { "\($0.className)|\($0.methodName)|\($0.status)" }
@@ -52,7 +54,7 @@ struct SwiftTestingOutputTests {
   }
 
   @Test("A missing or changed line makes the result unclear")
-  func damaged() throws {
+  func damaged() async throws {
     let lines = SwiftTestingLog.sample.split(separator: "\n", omittingEmptySubsequences: false)
     var checked = 0
     for (index, line) in lines.enumerated()
@@ -62,7 +64,7 @@ struct SwiftTestingOutputTests {
     {
       var copy = lines
       copy.remove(at: index)
-      #expect(try read(copy.joined(separator: "\n"))?.isComplete == false, "\(line)")
+      #expect(try await read(copy.joined(separator: "\n"))?.isComplete == false, "\(line)")
       checked += 1
     }
     #expect(checked > 50)
@@ -79,16 +81,16 @@ struct SwiftTestingOutputTests {
     ] {
       let log = SwiftTestingLog.sample.replacing(old, with: new)
       #expect(log != SwiftTestingLog.sample)
-      let output = try #require(try read(log))
+      let output = try #require(try await read(log))
       #expect(!output.isComplete || output.errorsOutsideTests > 0, "\(new)")
     }
-    #expect(try read("Test run with 1 test in 0 suites passed after 0.1 seconds.") == nil)
+    #expect(try await read("Test run with 1 test in 0 suites passed after 0.1 seconds.") == nil)
   }
 
   @Test("Text of a test without a line break does not hide the end of the test")
-  func unfinishedLine() throws {
+  func unfinishedLine() async throws {
     let output = try #require(
-      try read(
+      try await read(
         """
         ◇ Test run started.
         ◇ Test a() started.
@@ -101,10 +103,10 @@ struct SwiftTestingOutputTests {
   }
 
   @Test("After a crash, the running test is known")
-  func crash() throws {
+  func crash() async throws {
     let log = SwiftTestingLog.sample
     let end = try #require(log.range(of: "✔ Test sleeps() passed"))
-    let output = try #require(try read(String(log[..<end.lowerBound])))
+    let output = try #require(try await read(String(log[..<end.lowerBound])))
     #expect(!output.isComplete)
     #expect(output.summary == nil)
     #expect(output.running.map(\.methodName) == ["sleeps()"])
@@ -120,10 +122,10 @@ struct SwiftTestingOutputTests {
       (" with 3 issues (including 2 known issues).", 1, true),
       (" with 9 issues (including 2 warnings and 3 known issues).", 4, true),
     ])
-  func counts(ending: String, errors: Int, hasFailed: Bool) throws {
+  func counts(ending: String, errors: Int, hasFailed: Bool) async throws {
     let word = hasFailed ? "failed" : "passed"
     let output = try #require(
-      try read(
+      try await read(
         """
         ◇ Test run started.
         ◇ Test a() started.
@@ -137,9 +139,9 @@ struct SwiftTestingOutputTests {
   }
 
   @Test("An issue that belongs to no test is counted")
-  func issueOutsideTests() throws {
+  func issueOutsideTests() async throws {
     let output = try #require(
-      try read(
+      try await read(
         """
         ◇ Test run started.
         ◇ Test a() started.
@@ -150,5 +152,105 @@ struct SwiftTestingOutputTests {
         """))
     #expect(output.errorsOutsideTests == 1)
     #expect(output.isComplete)
+  }
+
+  @Test("Unusual names, reasons, and lines are understood")
+  func unusual() async throws {
+    let output = try #require(
+      try await read(
+        """
+        ◇ Test run started.
+        ◇ Suite "a Suite b started." started.
+        ◇ Test "x started." started.
+        done➜ Test "a Test b" skipped: "because a() passed after 1 seconds.
+        of two lines"
+        ✔ Test "x started." passed after 0.5 seconds.
+        ◇ Test "parent ↳ child" started.
+        a ↳ b✔ Test "parent ↳ child" passed after 0.5 seconds.
+        ◇ Test c() started.
+        ➜ Test c() was cancelled after 0.5 seconds: "d() failed after 1 seconds with 1 issue."
+        ◇ Test e(at:) started.
+        ◇ Test case passing 1 argument at → " at a:1:2: b" to e(at:) started.
+        ✘ Test e(at:) recorded an issue with 1 argument at → " at a:b" at C.swift:3:4: Caught error: x
+        ↳ more
+        text✘ Test e(at:) with 1 test case failed after 0.5 seconds with 1 issue.
+        text✘ Suite "a Suite b started." failed after 0.5 seconds with 1 issue.
+        ✘ Test run with 5 tests in 1 suite failed after 0.5 seconds with 1 issue.
+
+        """))
+    #expect(output.isComplete)
+    #expect(output.cases.map(\.status) == [.skipped, .passed, .passed, .skipped, .failed])
+    #expect(
+      output.cases.map(\.methodName) == [
+        "\"a Test b\"", "\"x started.\"", "\"parent ↳ child\"", "c()", "e(at:)",
+      ])
+    #expect(
+      output.cases.last?.failure
+        == .init(message: "Caught error: x\nmore", file: "C.swift", line: 3))
+  }
+
+  @Test("A line that a crash has cut off does not matter")
+  func cutOff() async throws {
+    let output = try #require(
+      try await read("◇ Test run started.\n◇ Test a() started.\n✔ Test a() pas"))
+    #expect(!output.isUnclear)
+    #expect(output.running.map(\.methodName) == ["a()"])
+  }
+
+  /// Each of them took minutes or hours with a simple implementation, or ended the process.
+  @Test(
+    "Output that wants to do harm is read quickly",
+    arguments: [
+      "➜ Test a skipped: \"", "◇ Test a started.", "✔ Test a passed after ", " Test ",
+      "✘ Test b recorded ", " at a:1:", "✔ nothing at all\n", "◇ Test a started.\n",
+      "◇ Suite a started.\n", "➜ Test a skipped.\n", "x\n", "\u{200B}", "↳ \u{301}\n",
+      "x ◇ Test a started.\n", "\u{301}",
+    ])
+  func hostile(text: String) async throws {
+    let count = (1 << 20) / text.utf8.count
+    let log =
+      "◇ Test run started.\n◇ Test b started.\n✘ Test b recorded an issue at A:1:2: c\n"
+      + String(repeating: text, count: count) + "\n"
+      + String(repeating: text, count: 60_000 / text.utf8.count) + "\n"
+    let start = ContinuousClock.now
+    let output = try await read(log)
+    #expect(output?.isComplete == false)
+    // A debug build on a slow machine. Without limits, it would take far longer.
+    #expect(ContinuousClock.now - start < .seconds(30))
+  }
+
+  @Test(
+    "Numbers that are too large are no numbers",
+    arguments: [
+      "0 issues (including 9223372036854775807 warnings and 9223372036854775807 known issues)",
+      "1 issue (including 9 warnings)", "99999999 issues", "issues", "0 issues",
+    ])
+  func largeNumbers(issues: String) async throws {
+    let output = try #require(
+      try await read(
+        """
+        ◇ Test run started.
+        ◇ Test a() started.
+        ✔ Test a() passed after 1 seconds with \(issues).
+        ✘ Test a() failed after 1 seconds with \(issues).
+
+        """))
+    #expect(output.isUnclear)
+    let seconds = String(repeating: "9", count: 400)
+    let other = try await read(
+      "◇ Test run started.\n◇ Test a() started.\n✔ Test a() passed after \(seconds) seconds.\n")
+    #expect(other?.isUnclear == true)
+  }
+
+  @Test("Reading ends at the deadline and after a cancellation")
+  func deadline() async throws {
+    let log = SwiftTestingLog.sample
+    await #expect(throws: GoIOS.Problem.timedOut) { try await read(log, deadline: .zero) }
+    let task = Task {
+      try? await Task.sleep(for: .seconds(50))
+      return try await read(log)
+    }
+    task.cancel()
+    await #expect(throws: CancellationError.self) { try await task.value }
   }
 }
