@@ -116,7 +116,8 @@ struct DeviceTestRunTests {
       in: fake.root, unitTests: Data("@rpath/Testing.framework/Testing\0".utf8),
       settings: settings)
     var run = DeviceTestRun(
-      goIOS: fake.goIOS(), artifact: artifact.url, manifest: artifact.manifest,
+      goIOS: fake.goIOS(maximumBytes: 64 << 20), artifact: artifact.url,
+      manifest: artifact.manifest,
       directory: fake.root.appending(path: "run"), leases: leases,
       limits: TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 20))
     run.settlingTime = .milliseconds(500)
@@ -140,6 +141,19 @@ struct DeviceTestRunTests {
     #expect(call.contains(" --xctest-config=AppTests.xctest "))
     // Otherwise a failed assertion of XCTest would only be a warning.
     #expect(call.contains(" --env=SWIFT_TESTING_XCTEST_INTEROP_MODE=complete "))
+  }
+
+  @Test("The summary of XCTest is found before a long output of Swift Testing")
+  func longSwiftTesting() async throws {
+    let start = "◇ Test run started.\n"
+    let long = String(repeating: "text of a test\n", count: 400_000)
+    try fake.write(
+      "tests",
+      GoIOSTestOutputTests.summary(1)
+        + SwiftTestingLog.sample.replacing(start, with: start + long))
+    let result = try await runSwiftTesting()
+    #expect(result.conclusion == JobConclusion(.testsFailed))
+    #expect(result.report.cases.count == 25)
   }
 
   @Test("If tests of Swift Testing did not run, the job does not pass")

@@ -105,9 +105,7 @@ public struct GoIOSTestOutput: Sendable {
     let output: SwiftTestingOutput
     switch result {
     case .found(let found): output = found
-    case .missing:
-      return .unusable(
-        reason: "The test bundle uses Swift Testing, but none of these tests ran", report)
+    case .missing: return Self.withoutSwiftTesting(report)
     case .unexpected:
       return .unusable(
         reason: """
@@ -115,6 +113,7 @@ public struct GoIOSTestOutput: Sendable {
           Their results were not checked
           """, report)
     }
+    let xcTests = report.cases
     var report = report
     report.cases += output.cases + output.running
     if ending == .lostConnection, output.summary == nil {
@@ -129,14 +128,45 @@ public struct GoIOSTestOutput: Sendable {
       return .unusable(
         reason: "The output of Swift Testing is incomplete, so the results are not certain", report)
     }
-    report.failuresOutsideTests += output.errorsOutsideTests
-    // Both tell about the same tests, although go-ios knows only some of them.
-    let hasFailed = output.cases.contains { $0.status == .failed }
-    guard hasFailed || !others.contains(where: { $0.status == .failed }) else {
+    guard output.cases.count > 0 else { return Self.withoutSwiftTesting(report) }
+    guard Self.fits(output, others, xcTests: xcTests) else {
       return .unusable(
         reason: "The results of go-ios do not match the output of Swift Testing", report)
     }
+    report.failuresOutsideTests += output.errorsOutsideTests
     return .complete(report)
+  }
+
+  private static func withoutSwiftTesting(_ report: TestReport) -> Reading {
+    .unusable(reason: "The test bundle uses Swift Testing, but none of these tests ran", report)
+  }
+
+  /// Whether go-ios tells the same about the tests of Swift Testing as far as it knows them.
+  ///
+  /// go-ios does not know the display name of a test, leaves out functions without a suite, and names
+  /// the inner suite instead of the test in nested ones. For a test with arguments, it has a case for
+  /// each of them.
+  private static func fits(
+    _ output: SwiftTestingOutput, _ others: ArraySlice<TestReport.Case>, xcTests: [TestReport.Case]
+  ) -> Bool {
+    let names = Set(output.cases.map(\.methodName))
+    let failedNames = Set(output.cases.filter { $0.status == .failed }.map(\.methodName))
+    var failed: Set<String> = []
+    for test in others {
+      switch test.status {
+      // Without a result, or one that nobody knows.
+      case .unknown, .stalled, .crashed: return false
+      case .failed:
+        if names.contains(test.methodName), !failedNames.contains(test.methodName) { return false }
+        failed.insert("\(test.className)/\(test.methodName)")
+      case .passed, .skipped, .expectedFailure: break
+      }
+    }
+    // If go-ios had left out a test of XCTest, one of these would have taken its place.
+    let isMixedUp = xcTests.contains {
+      $0.methodName.hasSuffix(")") && names.contains($0.methodName)
+    }
+    return !isMixedUp && failed.count <= output.cases.count { $0.status == .failed }
   }
 
   // MARK: Log

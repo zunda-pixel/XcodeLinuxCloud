@@ -235,11 +235,12 @@ struct SwiftTestingOutputTests {
         ✘ Test a() failed after 1 seconds with \(issues).
 
         """))
-    #expect(output.isUnclear)
+    #expect(!output.isComplete)
+    #expect(output.running.count == 1)
     let seconds = String(repeating: "9", count: 400)
     let other = try await read(
       "◇ Test run started.\n◇ Test a() started.\n✔ Test a() passed after \(seconds) seconds.\n")
-    #expect(other?.isUnclear == true)
+    #expect(other?.running.count == 1)
   }
 
   @Test("Reading ends at the deadline and after a cancellation")
@@ -252,5 +253,63 @@ struct SwiftTestingOutputTests {
     }
     task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
+  }
+
+  @Test("The text of an error can end like another message")
+  func errorTexts() async throws {
+    let output = try #require(
+      try await read(
+        """
+        ◇ Test run started.
+        ◇ Test a() started.
+        ✘ Test a() recorded an issue at A.swift:1:2: Caught error: The server has not started.
+        ✘ Test a() failed after 0.5 seconds with 1 issue.
+        ◇ Test b() started.
+        ━ Test b() recorded a known issue at A.swift:3:4: Caught error: It has not started.
+        ━ Test b() passed after 0.5 seconds with 1 known issue.
+        ✘ Test a() recorded an issue at A.swift:5:6: Caught error: It was skipped.
+        ✘ Suite A recorded an issue at A.swift:7:8: Caught error: It has started.
+        ✘ Test run with 2 tests in 0 suites failed after 0.5 seconds with 4 issues (including 1 known issue).
+
+        """))
+    #expect(output.isComplete)
+    #expect(output.cases.map(\.status) == [.failed, .expectedFailure])
+    #expect(output.errorsOutsideTests == 2)
+  }
+
+  @Test("What a test prints does not disturb the results")
+  func printedText() async throws {
+    let output = try #require(
+      try await read(
+        """
+        ◇ Test run started.
+        ◇ Test a() started.
+        ✔ Test data loaded
+        ➜ next
+        ✘ Suite of numbers
+          ━━━━ 50 %
+        \(String(repeating: "x", count: 200_000))✔ Test a() passed after 0.5 seconds.
+        ✔ Test run with 1 test in 0 suites passed after 0.5 seconds.
+        ➜ bye
+
+        """))
+    #expect(output.isComplete)
+    #expect(output.cases.map(\.methodName) == ["a()"])
+  }
+
+  @Test("Lines that contradict each other make the result unclear")
+  func contradictions() async throws {
+    let issue = "✘ Test a() recorded an issue at A.swift:1:2: b\n"
+    let passed = "✔ Test a() passed after 0.5 seconds.\n"
+    let end = "✔ Test run with 1 test in 0 suites passed after 0.5 seconds.\n"
+    let start = "◇ Test run started.\n◇ Test a() started.\n"
+    #expect(try await read(start + passed + end)?.isComplete == true)
+    #expect(try await read(start + issue + passed + end)?.isComplete == false)
+    #expect(try await read(start + end + passed + end)?.isComplete == false)
+    #expect(try await read(start + passed + end + end)?.isComplete == false)
+    // The test has more issues than the whole run.
+    let failed = "✘ Test a() failed after 0.5 seconds with 2 issues.\n"
+    let failedEnd = "✘ Test run with 1 test in 0 suites failed after 0.5 seconds with 1 issue.\n"
+    #expect(try await read(start + failed + failedEnd)?.isComplete == false)
   }
 }

@@ -17,7 +17,8 @@ struct SwiftTestingOutput: Hashable {
   private(set) var running: [TestReport.Case] = []
   /// What Swift Testing says at the end. `nil` if the run did not come to its end.
   private(set) var summary: Summary?
-  /// Lines that make no sense, such as the end of a test that never started, or far too many of them.
+  /// Lines that contradict each other, or far too many of them. A line that only makes no sense does not
+  /// matter, because a test can print anything. If it was important, the numbers do not fit in the end.
   private(set) var isUnclear = false
 
   struct Summary: Hashable {
@@ -50,7 +51,6 @@ struct SwiftTestingOutput: Hashable {
     return !isUnclear && running.isEmpty && openSuites.isEmpty && cases.count == summary.tests
       && suiteCount == summary.suites && summary.hasFailed == (summary.errors > 0)
       && errorCount <= summary.errors
-      && cases.contains { $0.status == .failed } == (errorCount > 0)
   }
 
   /// Problems that belong to no test, such as one that a task records after the end of its test.
@@ -71,9 +71,9 @@ struct SwiftTestingOutput: Hashable {
     // XCTest puts a marker and invisible characters before a message.
     while line.removePrefix(Mark.barrier) || line.removePrefix(Mark.invisible) {}
     if line.removePrefix(Mark.detail) { return readDetail(line) }
-    if let mark = Mark.all.first(where: { line.starts(with: $0) }) {
+    if let mark = Mark.at(line) {
       detailed = nil
-      if !readMessage(line.dropFirst(mark.count)) { isUnclear = true }
+      readMessage(mark, line.dropFirst(mark.bytes.count))
     } else {
       readEnd(of: line)
     }
@@ -81,17 +81,13 @@ struct SwiftTestingOutput: Hashable {
 
   /// A test can print something without a line break. The next message is then in the same line.
   private mutating func readEnd(of line: Bytes) {
-    for (word, isTest) in [(Mark.anyTest, true), (Mark.anySuite, false)] {
+    for word in [Mark.anyTest, Mark.anySuite] {
       for range in line.lastRanges(of: word, limit: 5) {
         // One of the symbols has to stand before it. Each of them has three bytes here.
         let symbol = range.lowerBound - 3
-        guard symbol >= line.startIndex,
-          Mark.all.contains(where: { line[symbol...].starts(with: $0) })
-        else { continue }
-        let text = line[(range.lowerBound + 1)...]
+        guard symbol >= line.startIndex, let mark = Mark.at(line[symbol...]) else { continue }
         detailed = nil
-        // The text can also come from the test. Then it only counts if it fits.
-        if isTest ? readStart(text) || readEnd(text) || readSkip(text) : readSuite(text) { return }
+        if readMessage(mark, line[(range.lowerBound + 1)...]) { return }
       }
     }
   }
@@ -104,56 +100,65 @@ struct SwiftTestingOutput: Hashable {
     running[detailed].failure?.message = "\(message)\n\(text)"
   }
 
-  /// Returns whether the message makes sense.
-  private mutating func readMessage(_ text: Bytes) -> Bool {
-    // Nothing follows the summary.
-    guard summary == nil else { return false }
+  /// Returns whether the message makes sense. Each kind of message has its own symbols. Its text alone
+  /// is not enough, because the text of an error can end in ` started.`, for example.
+  @discardableResult
+  private mutating func readMessage(_ mark: Mark, _ text: Bytes) -> Bool {
     if let summary = Self.summary(text) {
+      // One of them comes from a test.
+      if self.summary != nil { isUnclear = true }
       self.summary = summary
       return true
     }
-    if text.starts(with: Word.suite) { return readSuite(text) }
-    guard text.starts(with: Word.test), !text.starts(with: Word.testCase) else {
-      // Such as an attachment. If it matters, the numbers do not fit in the end.
-      return true
+    if text.starts(with: Word.suite) { return readSuite(mark, text) }
+    guard text.starts(with: Word.test), !text.starts(with: Word.testCase) else { return false }
+    switch mark {
+    case .start: return readStart(text)
+    case .skip: return readCancellation(text) || readSkip(text)
+    case .pass, .fail, .known: return readEnd(text) || readIssue(text)
+    case .other: return false
     }
-    return readStart(text) || readEnd(text) || readIssue(text) || readSkip(text)
   }
 
-  private mutating func readSuite(_ text: Bytes) -> Bool {
+  private mutating func readSuite(_ mark: Mark, _ text: Bytes) -> Bool {
     let text = text.dropFirst(Word.suite.count)
-    if text.hasSuffix(Word.started) {
-      guard openSuites.count < Self.maximumSuites else { return false }
+    switch mark {
+    case .start:
+      guard text.hasSuffix(Word.started) else { return false }
       openSuites.append(text.dropLast(Word.started.count))
       suiteCount += 1
+      if openSuites.count > Self.maximumSuites { isUnclear = true }
       return true
-    }
-    if let (name, _) = Self.ending(text),
-      let index = openSuites.lastIndex(where: { $0.elementsEqual(name) })
-    {
-      openSuites.remove(at: index)
-      return true
-    }
-    if text.hasSuffix(Word.skipped) || text.firstRange(of: Word.skippedWithReason) != nil {
+    case .skip:
+      guard text.hasSuffix(Word.skipped) || text.firstRange(of: Word.skippedWithReason) != nil
+      else {
+        return false
+      }
       suiteCount += 1
       return true
+    case .pass, .fail, .known:
+      guard let (name, _) = Self.ending(text),
+        let index = openSuites.lastIndex(where: { $0.elementsEqual(name) })
+      else { return false }
+      openSuites.remove(at: index)
+      return true
+    case .other: return false
     }
-    return text.firstRange(of: Word.recorded) != nil
   }
 
   // MARK: Tests
 
   private mutating func readStart(_ text: Bytes) -> Bool {
-    let name = text.dropFirst(Word.test.count)
-    guard name.hasSuffix(Word.started), running.count < Self.maximumRunning else { return false }
+    let text = text.dropFirst(Word.test.count)
+    guard text.hasSuffix(Word.started) else { return false }
+    let name = text.dropLast(Word.started.count)
     // The tests run one after another here. Otherwise the innermost open suite could be the one of
     // another test.
     let suite = running.isEmpty ? self.suite : module
-    runningNames.append(name.dropLast(Word.started.count))
+    runningNames.append(name)
     running.append(
-      .init(
-        className: suite, methodName: Self.text(name.dropLast(Word.started.count), 1000),
-        status: .unknown(""), seconds: 0))
+      .init(className: suite, methodName: Self.text(name, 1000), status: .unknown(""), seconds: 0))
+    if running.count > Self.maximumRunning { isUnclear = true }
     return true
   }
 
@@ -163,33 +168,40 @@ struct SwiftTestingOutput: Hashable {
   }
 
   private mutating func readEnd(_ text: Bytes) -> Bool {
+    guard let (name, ending) = Self.ending(text.dropFirst(Word.test.count)),
+      let index = runningIndex(of: name)
+    else { return false }
+    end(index, ending)
+    return true
+  }
+
+  private mutating func readCancellation(_ text: Bytes) -> Bool {
     let text = text.dropFirst(Word.test.count)
-    var found: (index: Int, ending: Ending)?
-    if let (name, ending) = Self.ending(text), let index = runningIndex(of: name) {
-      found = (index, ending)
-    } else {
-      // The reason comes from the author of the test and can contain anything.
-      for range in text.ranges(of: Word.cancelled, limit: 5) {
-        guard let index = runningIndex(of: text[..<range.lowerBound]),
-          let seconds = Self.seconds(at: text[range.upperBound...])
-        else { continue }
-        found = (index, Ending(status: .skipped, seconds: seconds, errors: 0))
-        break
-      }
+    // The reason comes from the author of the test and can contain anything.
+    for range in text.ranges(of: Word.cancelled, limit: 5) {
+      guard let index = runningIndex(of: text[..<range.lowerBound]),
+        let seconds = Self.seconds(at: text[range.upperBound...])
+      else { continue }
+      end(index, Ending(status: .skipped, seconds: seconds, errors: 0))
+      return true
     }
-    guard let (index, ending) = found else { return false }
+    return false
+  }
+
+  private mutating func end(_ index: Int, _ ending: Ending) {
     var test = running.remove(at: index)
     runningNames.remove(at: index)
     test.status = ending.status
     test.seconds = ending.seconds
     errorCount += ending.errors
     if ending.status != .failed {
-      test.failure = nil
+      // Swift Testing lets no test pass that has recorded an issue.
+      if test.failure != nil { isUnclear = true }
     } else if test.failure == nil {
       // Otherwise the user would not know where to look.
       test.failure = .init(message: "The output of the tests contains the reason")
     }
-    return append(test)
+    append(test)
   }
 
   private mutating func readSkip(_ text: Bytes) -> Bool {
@@ -202,16 +214,18 @@ struct SwiftTestingOutput: Hashable {
     } else {
       return false
     }
-    return append(
-      .init(className: suite, methodName: Self.text(name, 1000), status: .skipped, seconds: 0))
+    append(.init(className: suite, methodName: Self.text(name, 1000), status: .skipped, seconds: 0))
+    return true
   }
 
-  private mutating func append(_ test: TestReport.Case) -> Bool {
+  private mutating func append(_ test: TestReport.Case) {
     size += test.className.utf8.count + test.methodName.utf8.count
     size += test.failure.map { $0.message.utf8.count + ($0.file?.utf8.count ?? 0) } ?? 0
-    guard cases.count < Self.maximumCases, size < Self.maximumSize else { return false }
+    guard cases.count < Self.maximumCases, size < Self.maximumSize else {
+      isUnclear = true
+      return
+    }
     cases.append(test)
-    return true
   }
 
   private func runningIndex(of name: Bytes) -> Int? {
@@ -230,7 +244,7 @@ struct SwiftTestingOutput: Hashable {
       return true
     }
     // An issue can also belong to no test, or to one that has ended. The summary counts it.
-    return text.firstRange(of: Word.recorded) != nil
+    return false
   }
 
   // MARK: Parts of a line
@@ -397,13 +411,39 @@ struct SwiftTestingOutput: Hashable {
     static let oneTestCase = Array(" test case".utf8)
   }
 
-  fileprivate enum Mark {
+  /// The symbol before a message.
+  private enum Mark {
+    case start, pass, fail, skip, known, other
+
+    var bytes: [UInt8] {
+      switch self {
+      case .start: Self.symbols[0]
+      case .pass: Self.symbols[1]
+      case .fail: Self.symbols[2]
+      case .skip: Self.symbols[3]
+      case .known: Self.symbols[4]
+      case .other: []
+      }
+    }
+
+    static func at(_ line: Bytes) -> Mark? {
+      switch symbols.firstIndex(where: { line.starts(with: $0) }) {
+      case 0: .start
+      case 1: .pass
+      case 2: .fail
+      case 3: .skip
+      case 4: .known
+      case nil: nil
+      default: .other
+      }
+    }
+
     static let barrier = Array("XCTestOutputBarrier".utf8)
     static let invisible = Array("\u{200B}".utf8)
     static let detail = Array("↳ ".utf8)
-    static let start = Array("◇ Test run started.".utf8)
+    static let runStarted = Array("◇ Test run started.".utf8)
     /// Every one with a space after it.
-    static let all = ["◇", "✔", "✘", "➜", "━", "⚠︎", "⎙", "±"].map { Array("\($0) ".utf8) }
+    static let symbols = ["◇", "✔", "✘", "➜", "━", "⚠︎", "⎙", "±"].map { Array("\($0) ".utf8) }
     static let anyTest = Array(" Test ".utf8)
     static let anySuite = Array(" Suite ".utf8)
   }
@@ -434,10 +474,10 @@ extension SwiftTestingOutput {
         let line = rest[rest.startIndex..<end]
         if output != nil {
           // Only one run belongs to a job.
-          if line.range(of: Data(Mark.start)) != nil { output?.isUnclear = true }
-          // No message is that long. A test that is missing for this reason makes the numbers wrong.
-          if line.count <= maximumLine { output?.read(line) }
-        } else if line.count <= maximumLine, line.range(of: Data(Mark.start)) != nil {
+          if line.range(of: Data(Mark.runStarted)) != nil { output?.isUnclear = true }
+          // No message is that long, but it can stand at the end of what a test has printed.
+          output?.read(line.suffix(maximumLine))
+        } else if line.range(of: Data(Mark.runStarted)) != nil {
           output = SwiftTestingOutput(module: module)
           start = offset
         }
@@ -446,8 +486,8 @@ extension SwiftTestingOutput {
       }
       rest = Data(rest)
       if rest.count > maximumLine {
-        offset += UInt64(rest.count)
-        rest = Data()
+        offset += UInt64(rest.count - maximumLine)
+        rest = Data(rest.suffix(maximumLine))
       }
     }
     // Every message ends its line. The rest is one that a crash has cut off.
