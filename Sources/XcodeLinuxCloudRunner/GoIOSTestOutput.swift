@@ -38,12 +38,13 @@ public struct GoIOSTestOutput: Sendable {
       .unusable(reason: reason, report ?? TestReport(cases: []))
     }
     guard exitCode == 0 else { return unusable("go-ios ended with exit code \(exitCode)") }
-    guard let report else { return unusable("go-ios printed no readable results") }
+    // The log first. If go-ios could not start the tests, only the log says why.
     let hasLostConnection: Bool
     switch checkLog() {
     case .success(let result): hasLostConnection = result
     case .failure(let problem): return unusable(problem.reason)
     }
+    guard let report else { return unusable("go-ios printed no readable results") }
     guard hasLostConnection else {
       let hasUnknown = report.cases.contains {
         if case .unknown = $0.status { true } else { false }
@@ -51,7 +52,8 @@ public struct GoIOSTestOutput: Sendable {
       return hasUnknown
         ? unusable("go-ios reported a test without a known result") : .complete(report)
     }
-    // Tests run one after another, so only the last one can be without a result.
+    // Tests run one after another, so the running one should be the last and the only one without a
+    // result. Anything else is unclear.
     guard report.cases.last?.status == .unknown(""),
       report.cases.dropLast().allSatisfy({ if case .unknown = $0.status { false } else { true } })
     else { return unusable("The connection to the iPhone ended while no test was running") }
@@ -68,23 +70,28 @@ public struct GoIOSTestOutput: Sendable {
     let level: String
     let msg: String
     let error: String?
+    /// The method that the iPhone called.
+    let sel: String?
 
     private enum CodingKeys: String, CodingKey {
-      case level, msg, error
+      case level, msg, error, sel
     }
 
     init(from decoder: any Decoder) throws {
       let container = try decoder.container(keyedBy: CodingKeys.self)
-      level = try container.decode(String.self, forKey: .level)
-      msg = try container.decode(String.self, forKey: .msg)
-      // Only some records use this key for a text.
-      error = try? container.decode(String.self, forKey: .error)
+      // Bounded before anything compares it, because part of it can come from a test.
+      level = try container.decode(String.self, forKey: .level).bounded(to: 100)
+      msg = try container.decode(String.self, forKey: .msg).bounded(to: 2000)
+      // Only some records use these keys for a text.
+      error = (try? container.decode(String.self, forKey: .error))?.bounded(to: 2000)
+      sel = (try? container.decode(String.self, forKey: .sel))?.bounded(to: 200)
     }
   }
 
   /// Returns whether the connection to the test was lost, or what else went wrong.
   private func checkLog() -> Result<Bool, LogProblem> {
     var hasLostConnection = false
+    var hasClosedConnection = false
     for line in log.split(separator: UInt8(ascii: "\n")) {
       guard let record = try? JSONDecoder().decode(LogRecord.self, from: line) else {
         return .failure(LogProblem(reason: "go-ios wrote an unreadable log"))
@@ -94,27 +101,44 @@ public struct GoIOSTestOutput: Sendable {
         guard record.error?.hasPrefix("Unarchive:") != true else {
           return .failure(
             LogProblem(
-              reason: "go-ios could not read a report of the tests, such as one with an attachment")
+              reason:
+                "go-ios could not read a report of the tests, such as an attachment or a failure")
           )
         }
         guard record.error?.hasPrefix("lost connection to testmanagerd") == true else {
           return .failure(LogProblem(reason: message("go-ios could not run the tests", record)))
         }
         hasLostConnection = true
-      } else if !["DEBUG", "INFO", "WARN"].contains(record.level),
-        !["conn1 closed unexpectedly", "conn2 closed unexpectedly"].contains(record.msg)
-      {
+      } else if record.msg == "device called local method" {
+        // go-ios ignores the call. It could report a failure, such as one of a whole test class
+        // (issue #48), so only calls that are known to be harmless are accepted.
+        guard let method = record.sel, Self.harmlessMethods.contains(method) else {
+          let method = record.sel ?? "unknown"
+          return .failure(LogProblem(reason: "go-ios ignored a report of the tests: \(method)"))
+        }
+      } else if ["conn1 closed unexpectedly", "conn2 closed unexpectedly"].contains(record.msg) {
+        hasClosedConnection = true
+      } else if !["DEBUG", "INFO", "WARN"].contains(record.level) {
         return .failure(LogProblem(reason: message("go-ios reported an error", record)))
       }
     }
+    guard hasLostConnection || !hasClosedConnection else {
+      return .failure(LogProblem(reason: "go-ios reported a closed connection and went on"))
+    }
     return .success(hasLostConnection)
   }
+
+  private static let harmlessMethods: Set = [
+    "_XCT_didFormPlanWithData:",
+    // The result has the status of the test, and only the message is lost.
+    "_XCT_testCaseWithIdentifier:wasSkippedWithMessage:sourceCodeContext:",
+  ]
 
   private func message(_ text: String, _ record: LogRecord) -> String {
     // The lines after the first one are a stack trace of go-ios.
     let error = record.error?.split(whereSeparator: \.isNewline).first.map(String.init)
     let details = [record.msg, error].compactMap(\.self).joined(separator: ": ")
-      .replacing(udid, with: "<iPhone>")
+      .hidingIdentifier(udid)
     return "\(text): \(details.bounded(to: 500))"
   }
 
@@ -172,24 +196,25 @@ public struct GoIOSTestOutput: Sendable {
   }
 
   private static func status(_ text: String) -> TestReport.Status {
-    switch text {
+    switch text.bounded(to: 100) {
     case "passed": .passed
     case "failed": .failed
     case "skipped": .skipped
     case "expected failure": .expectedFailure
     case "stalled": .stalled
-    default: .unknown(text.bounded(to: 100))
+    case let other: .unknown(other)
     }
   }
 
   private static func failure(_ problem: Problem) -> TestReport.Failure? {
     guard !problem.message.isEmpty || !problem.file.isEmpty else { return nil }
     // A path on the Mac that built the test.
-    let file = URL(string: problem.file)
-      .flatMap { $0.isFileURL ? $0.path(percentEncoded: false) : nil }
+    let path =
+      URL(string: problem.file)
+      .flatMap { $0.isFileURL ? $0.path(percentEncoded: false) : nil } ?? ""
     return TestReport.Failure(
       message: problem.message.bounded(to: 10_000),
-      file: problem.file.isEmpty ? nil : (file ?? problem.file).bounded(to: 4000),
+      file: problem.file.isEmpty ? nil : (path.isEmpty ? problem.file : path).bounded(to: 4000),
       line: problem.line == 0 ? nil : Int(exactly: problem.line))
   }
 }

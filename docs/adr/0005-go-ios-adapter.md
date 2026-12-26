@@ -60,6 +60,7 @@ A run is complete only if all of these are true:
 - go-ios ended by itself with exit code 0.
 - Standard output holds exactly one JSON value.
 - The log has no `Failed running Xctest` record and no record at level ERROR.
+- go-ios ignored no call of the iPhone, except two that are known to be harmless. It logs such a call as `device called local method`. One of them could be the failure of a whole test class ([issue #48](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/48)).
 - At least one test case passed or failed. If every test was skipped, the run has shown nothing.
 - Every test case has a known status.
 
@@ -74,11 +75,11 @@ A run is complete only if all of these are true:
 
 - The iPhone still answers through the same tunnel as before the run.
 - Only the last reported test has no status.
-- The log contains no other error.
+- The log contains no other error. Reports that go-ios could not read before the crash stay unnoticed, because the lost connection replaces that error. The run fails either way.
 
-A test process that something else ended, for example the owner on the iPhone, also counts as a crash. That is a failure that the user can look into, and never a pass. A crash while no test runs, such as one at the launch of the app, stays an `infrastructureError`, because go-ios says nothing about its cause.
+A test process that something else ended, for example the owner on the iPhone, also counts as a crash. That is a failure that the user can look into, and never a pass. A crash while no test runs stays an `infrastructureError`, because go-ios says nothing about its cause. From its source, go-ios may even wait forever if the app crashes at its launch. The job would then end as `timedOut`.
 
-**Attachments.** go-ios 1.3.2 cannot read some attachments. It continues, but reports the run as failed at the end. A report about a test could be missing, so such a run ends as `infrastructureError`. [Issue #41](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/41) tracks the fix, which no release contains yet.
+**Unreadable reports.** go-ios 1.3.2 cannot read some attachments. From its source, the same is true for a failure without a place in the code, for example after an uncaught exception. It continues, but reports the run as failed at the end. A report about a test could be missing, so such a run ends as `infrastructureError`. [Issue #41](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/41) tracks the fix, which no release contains yet.
 
 A job has exactly one test target. The results do not name the target, so one that reported nothing would go unnoticed among several.
 
@@ -171,3 +172,4 @@ The first UI test on an iPhone waits until somebody allows UI automation on it. 
 3. Whether a UI test runs if its module name differs from the file name of its bundle.
 4. Whether the disk image must be mounted again after the iPhone restarts, and whether UI automation stays allowed. Whether an image that the Mac mounted stays usable after the iPhone moves to the Linux PC.
 5. Whether the iPhone runs development builds without a connection to the internet.
+6. What a failure in `class func setUp()`, an expected failure, an uncaught exception, a crash at the launch of the app, and a crash of the app under a UI test look like.
