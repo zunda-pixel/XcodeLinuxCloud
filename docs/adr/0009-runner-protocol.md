@@ -33,39 +33,44 @@ The coordinator compares its own list with that of the runner:
 
 - **It gave an attempt that the runner does not list, and that has not started.** The answer got lost. It sends the same attempt again.
 - **It gave an attempt that the runner does not list, and that has started.** The runner has forgotten it, so it is lost.
-- **A device already has an active attempt.** It gets no other one, whatever the runner says about it.
+- **A device already has an active attempt, or the runner still lists one for it.** It gets no other one, whatever the runner says about the device.
+
+If several jobs fit, the clients take turns. For each client, the oldest job comes first.
 
 When the state of the runner changes, it asks again at once. An older question that is still open then gets an empty answer.
 
 ### Working on an attempt
 
-1. `manifest` and `files/{digest}` deliver the artifact. Only the runner with the current attempt can read it.
+1. `manifest` and `files/{digest}` deliver the artifact. Only the runner with the current attempt can read it, and only until the job has ended.
 2. `start` asks whether the runner may change the device. It can be repeated.
 3. `conclusion` says how the work ended. The runner sends it before it cleans up.
 4. `report` and `log` deliver the results and the output of the tests.
 5. `end` says that nothing is left on the device. It can be repeated.
 
-If the coordinator has given the attempt up, `conclusion` is refused. `report` and `log` still work until the first `end`, for a late report.
+If the coordinator has given the attempt up, `conclusion` is refused. `report` and `log` still work until the first `end`, but at most for an hour. Such a late report never replaces an earlier one. If the job went back to the queue instead, all of them are refused with `staleAttempt` or `unknownJob`, and the results so far are deleted, so that the next attempt starts with none.
 
 ### Time
 
-- A runner that has not asked for 60 seconds is lost. After a start of the coordinator, every runner has the same time to come back.
+- A runner that has not asked for 60 seconds is lost. The clock of the PC does not matter for this, because somebody can change it. After a start of the coordinator, every runner has the same time to come back.
 - The coordinator sends the time limits of the owner, shortened by the wishes of the job. The runner enforces them. If it takes 60 seconds longer than all of them together, the coordinator ends the job.
+- The time that a lost runner had the job does not count as waiting.
 - The most a job can get is 24 hours in the queue, 5 minutes to prepare, 1 hour to install and run, and 2 minutes to clean up.
 
 ### Results
 
-The report is JSON of up to 4 MB. The output of the tests has up to 16 MB, and the runner shortens a longer one. Both belong to the job, and only its client can read them. They are deleted with the job.
+The report is JSON of up to 4 MB. The output of the tests has up to 16 MB, and the runner shortens a longer one. Both belong to the job, and only its client can read them. They are deleted with the job. The output is kept only for the last 100 jobs of a client.
 
 ### Deleting old data
 
-Once an hour, the coordinator deletes jobs 30 days after their end, artifacts 7 days after their last use, and files that no artifact needs after a day. If a client reaches its limit of artifacts, a new one replaces the oldest one that no waiting or running job needs. The client can send it again.
+Once an hour, the coordinator deletes jobs 30 days after their end, artifacts 7 days after their last use, and files that no artifact needs after a day. If a client reaches its limit of 50 artifacts, a new one replaces the oldest one that no waiting or running job needs. The client can send it again. There is no such replacement for the limit of 20 GB. A client with very large apps can therefore have to wait until something expires.
 
 ### The token of the runner
 
 `xlc-coordinator add-runner` prints it, and refuses to do that in a terminal. The owner writes it to a file that only the user of the runner can read. The runner is on the same PC, so this needs no pairing.
 
-The directory of the socket belongs to the coordinator. Its group may enter it, but nobody else may change it. Both sides check that before they use it.
+The directory of the socket belongs to the coordinator. Its group may enter it, but nobody else may change it. The coordinator checks that at its start. Before every request, the runner checks that the directory and the socket belong to the user of the coordinator, and only then sends its token.
+
+The socket accepts 32 connections and closes an idle one after a minute. When a token is revoked, its connections are closed at once, and a waiting question gets no job.
 
 ## Alternatives
 

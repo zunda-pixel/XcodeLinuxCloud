@@ -9,10 +9,12 @@ import XcodeLinuxCloudCore
 struct RunnerRequestContext: ChildRequestContext {
   var coreContext: CoreRequestContextStorage
   let runner: RunnerID
+  let channel: any Channel
 
   init(context: CoordinatorRequestContext) throws {
     guard case .runner(let runner) = context.credential?.role else { throw APIError(.forbidden) }
     coreContext = context.coreContext
+    channel = context.channel
     self.runner = runner
   }
 }
@@ -56,8 +58,14 @@ struct RunnerAPI: Sendable {
     _ request: Request, _ context: RunnerRequestContext
   ) async throws -> Response {
     let poll = try await decode(RunnerPoll.self, from: request, upTo: Self.maximumPoll)
+    guard poll.active.count <= 100, poll.capabilities.devices.count <= 100 else {
+      throw APIError(.malformedRequest)
+    }
+    let channel = context.channel
     return try .json(
-      await desk.instructions(for: context.runner, session: try context.session(), poll: poll))
+      await desk.instructions(
+        for: context.runner, session: try context.session(), poll: poll,
+        isConnected: { channel.isActive }))
   }
 
   // MARK: Artifacts
@@ -169,8 +177,11 @@ struct RunnerAPI: Sendable {
     return AttemptReference(job: JobID(job), number: number)
   }
 
+  /// The artifact of an attempt that is still going on.
   private func job(_ context: RunnerRequestContext) async throws -> StoredJob {
-    try await store.job(try await attempt(context), of: context.runner)
+    let job = try await store.job(try await attempt(context), of: context.runner)
+    guard !job.isFinished else { throw APIError(.unknownJob) }
+    return job
   }
 
   private func decode<Value: Decodable & Sendable>(

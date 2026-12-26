@@ -2,6 +2,8 @@ import Foundation
 import Hummingbird
 import HummingbirdCore
 import Logging
+import NIOConcurrencyHelpers
+import NIOCore
 import ServiceLifecycle
 import XcodeLinuxCloudCore
 import XcodeLinuxCloudFiles
@@ -34,18 +36,25 @@ struct RunnerService: Service {
   }
 
   func run() async throws {
+    let connections = RunnerConnections()
+    await credentials.onRevocation { connections.close($0) }
     let router = Router(context: CoordinatorRequestContext.self)
     router.add(middleware: ErrorAnswers())
-    router.add(middleware: RunnerAuthentication(credentials: credentials))
+    router.add(
+      middleware: RunnerAuthentication(credentials: credentials, connections: connections))
     RunnerAPI(store: store, desk: desk, limits: limits)
       .addRoutes(to: router.group("v1", context: RunnerRequestContext.self))
     let path = Self.socket(in: directory)
     try await Application(
       router: router,
       server: .http1(
-        configuration: .init(additionalChannelHandlers: [ConnectionGuard(stallTime: .minutes(1))])
-      ),
-      configuration: .init(address: .unixDomainSocket(path: path)),
+        configuration: .init(
+          additionalChannelHandlers: [ConnectionGuard(stallTime: .minutes(1))],
+          idleTimeout: .minutes(1))),
+      // A runner needs a few. Without a limit, a hostile one could take all file descriptors.
+      configuration: .init(
+        address: .unixDomainSocket(path: path),
+        availableConnectionsDelegate: MaximumAvailableConnections(32)),
       onServerRunning: { [logger] _ in
         // Members of the group of the directory may connect. The token decides about the rest.
         if chmod(path, 0o660) != 0 {
@@ -56,9 +65,34 @@ struct RunnerService: Service {
   }
 }
 
-/// Like ``Authentication``, but without limits for strangers. Nobody else can enter the directory.
+/// The open connections of each token, so that a revocation can close them (ADR-0007).
+private final class RunnerConnections: Sendable {
+  private let channels = NIOLockedValueBox<[ObjectIdentifier: (any Channel, CredentialID)]>([:])
+
+  func add(_ channel: any Channel, _ credential: CredentialID) {
+    let id = ObjectIdentifier(channel)
+    let isNew = channels.withLockedValue {
+      $0.updateValue((channel, credential), forKey: id) == nil
+    }
+    guard isNew else { return }
+    channel.closeFuture.whenComplete { [channels] _ in
+      _ = channels.withLockedValue { $0.removeValue(forKey: id) }
+    }
+  }
+
+  func close(_ credential: CredentialID) {
+    for (channel, owner) in channels.withLockedValue({ Array($0.values) }) where owner == credential
+    {
+      channel.close(promise: nil)
+    }
+  }
+}
+
+/// Like ``Authentication``, but without limits for strangers. Only the group of the runner can enter
+/// the directory, and all connections share one limit.
 private struct RunnerAuthentication: RouterMiddleware {
   let credentials: CredentialStore
+  let connections: RunnerConnections
 
   func handle(
     _ request: Request, context: CoordinatorRequestContext,
@@ -67,7 +101,8 @@ private struct RunnerAuthentication: RouterMiddleware {
     let values = request.headers[values: .authorization]
     guard values.count == 1, let value = values.first, value.hasPrefix("Bearer "),
       let token = Secret(text: String(value.dropFirst("Bearer ".count))),
-      let credential = await credentials.authenticate(token)
+      let credential = await credentials.authenticate(
+        token, onSuccess: { [connections] in connections.add(context.channel, $0.id) })
     else { throw APIError(.unauthorized) }
     var context = context
     context.credential = credential

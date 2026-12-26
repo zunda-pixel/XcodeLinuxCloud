@@ -49,6 +49,17 @@ public struct Coordinator: Sendable {
     directories: Directories, controlDirectory: URL, runnerDirectory: URL,
     configuration: CoordinatorServer.Configuration, logger: Logger
   ) throws {
+    try self.init(
+      directories: directories, controlDirectory: controlDirectory,
+      runnerDirectory: runnerDirectory, configuration: configuration, runners: .init(),
+      logger: logger)
+  }
+
+  init(
+    directories: Directories, controlDirectory: URL, runnerDirectory: URL,
+    configuration: CoordinatorServer.Configuration, runners: RunnerDesk.Configuration,
+    logger: Logger
+  ) throws {
     identity = try CoordinatorIdentity.load(from: directories.identity)
     store = try Store(directory: directories.store, limits: configuration.limits)
     credentials = try CredentialStore(directory: directories.access)
@@ -65,8 +76,8 @@ public struct Coordinator: Sendable {
       runnerLock = try DirectoryLock(
         file: runnerDirectory.appending(path: "lock").path(percentEncoded: false))
     } catch StorageError.alreadyInUse { throw Failure.runnerDirectoryInUse }
-    desk = RunnerDesk(store: store, configuration: .init(), logger: logger)
-    runners = RunnerService(
+    desk = RunnerDesk(store: store, configuration: runners, logger: logger)
+    self.runners = RunnerService(
       directory: runnerDirectory, store: store, desk: desk, credentials: credentials,
       limits: configuration.limits, logger: logger)
     // Refuses a directory that others can enter. The socket itself is open to everybody.

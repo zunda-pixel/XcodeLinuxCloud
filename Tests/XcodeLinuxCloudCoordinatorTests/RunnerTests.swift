@@ -18,12 +18,13 @@ final class RunnerFixture: Sendable {
   let device = DeviceID()
   let artifact: ContentDigest
   private let clock: NIOLockedValueBox<Date>
+  private let uptimeClock: NIOLockedValueBox<ContinuousClock.Instant>
   private let service: Task<Void, any Error>
 
   static var configuration: RunnerDesk.Configuration {
     .init(
       limits: TimeLimits(queue: 1000, preparation: 100, run: 200, cleanup: 50), margin: 10,
-      patience: 60, waitingTime: .milliseconds(400), pause: .milliseconds(20))
+      patience: .seconds(60), waitingTime: .milliseconds(400), pause: .milliseconds(20))
   }
 
   init(
@@ -39,7 +40,11 @@ final class RunnerFixture: Sendable {
     credentials = try CredentialStore(directory: root.appending(path: "access"))
     var logger = Logger(label: "test")
     logger.logLevel = .critical
-    desk = RunnerDesk(store: store, configuration: configuration, logger: logger, now: now)
+    let uptimeClock = NIOLockedValueBox(ContinuousClock.now)
+    self.uptimeClock = uptimeClock
+    desk = RunnerDesk(
+      store: store, configuration: configuration, logger: logger, now: now,
+      uptime: { uptimeClock.withLockedValue { $0 } })
     let directory = root.appending(path: "runners")
     try RunnerService.prepare(directory)
     let service = RunnerService(
@@ -75,7 +80,17 @@ final class RunnerFixture: Sendable {
 
   var now: @Sendable () -> Date { { [clock] in clock.withLockedValue { $0 } } }
 
-  func advance(by seconds: TimeInterval) { clock.withLockedValue { $0 += seconds } }
+  var uptime: @Sendable () -> ContinuousClock.Instant {
+    { [uptimeClock] in uptimeClock.withLockedValue { $0 } }
+  }
+
+  func advance(by seconds: TimeInterval) {
+    changeDate(by: seconds)
+    uptimeClock.withLockedValue { $0 += .seconds(seconds) }
+  }
+
+  /// Somebody sets the clock of the PC.
+  func changeDate(by seconds: TimeInterval) { clock.withLockedValue { $0 += seconds } }
 
   func submit(
     model: String? = nil, limits: RequestedTimeLimits = .init()
@@ -361,7 +376,7 @@ struct RunnerTests {
       guard case .runner(let id) = credential.role else { return }
       let desk = RunnerDesk(
         store: fixture.store, configuration: RunnerFixture.configuration,
-        logger: Logger(label: "test"), now: fixture.now)
+        logger: Logger(label: "test"), now: fixture.now, uptime: fixture.uptime)
       await #expect(throws: APIError(.unknownSession)) {
         try await desk.instructions(for: id, session: runner.session, poll: fixture.poll())
       }
@@ -380,7 +395,7 @@ struct RunnerTests {
       // One that never comes back is lost.
       let third = RunnerDesk(
         store: fixture.store, configuration: RunnerFixture.configuration,
-        logger: Logger(label: "test"), now: fixture.now)
+        logger: Logger(label: "test"), now: fixture.now, uptime: fixture.uptime)
       fixture.advance(by: 61)
       await third.checkTimes()
       guard case .finished = try await fixture.state(job) else {
@@ -530,17 +545,22 @@ struct RunnerTests {
     try await withFixture { fixture in
       _ = try await fixture.submit()
       let runner = RunnerID()
+      let free = NIOLockedValueBox(Int64.max)
       let store = try Store(
         directory: fixture.root.appending(path: "small"), limits: StoreFixture.limits,
         now: fixture.now, freeBytes: { 1500 + StoreFixture.block * 4 })
       _ = try await RunnerFixture.upload(to: store, fixture.client)
-      let job = try await store.submit(
-        JobRequest(work: .iOSDeviceTests(artifact: fixture.artifact, deviceRequirements: [:])),
-        from: fixture.client)
-      _ = try await store.update(job.id) {
-        try $0.assign(to: runner, placement: .device(fixture.device))
+      var attempts: [AttemptReference] = []
+      for _ in 0..<2 {
+        let job = try await store.submit(
+          JobRequest(work: .iOSDeviceTests(artifact: fixture.artifact, deviceRequirements: [:])),
+          from: fixture.client)
+        _ = try await store.update(job.id) {
+          try $0.assign(to: runner, placement: .device(DeviceID()))
+        }
+        attempts.append(AttemptReference(job: job.id, number: 1))
       }
-      let attempt = AttemptReference(job: job.id, number: 1)
+      let (attempt, second) = (attempts[0], attempts[1])
       let size = StoreFixture.block * 3
       let (body, continuation) = AsyncStream<Data>.makeStream()
       let first = Task {
@@ -549,11 +569,360 @@ struct RunnerTests {
       try await Task.sleep(for: .milliseconds(100))
       await #expect(throws: StoreError.limitReached(.freeSpace)) {
         try await store.saveLog(
-          size: size, of: attempt, from: runner, body: AsyncStream<Data> { _ in })
+          size: size, of: second, from: runner, body: AsyncStream<Data> { _ in })
       }
       continuation.finish()
       await #expect(throws: StoreError.sizeMismatch) { try await first.value }
       try await store.saveReport(Self.report, of: attempt, from: runner)
+      let full = try Store(
+        directory: fixture.root.appending(path: "full"), limits: StoreFixture.limits,
+        now: fixture.now, freeBytes: { free.withLockedValue { $0 } })
+      _ = try await RunnerFixture.upload(to: full, fixture.client)
+      let other = try await full.submit(
+        JobRequest(work: .iOSDeviceTests(artifact: fixture.artifact, deviceRequirements: [:])),
+        from: fixture.client)
+      _ = try await full.update(other.id) {
+        try $0.assign(to: runner, placement: .device(fixture.device))
+      }
+      free.withLockedValue { $0 = 1000 }
+      await #expect(throws: StoreError.limitReached(.freeSpace)) {
+        try await full.saveReport(
+          Self.report, of: AttemptReference(job: other.id, number: 1), from: runner)
+      }
+    }
+  }
+
+  // MARK: Rules that a review found untested
+
+  @Test("A newer question ends an older one")
+  func newerQuestion() async throws {
+    try await withFixture { fixture in
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let start = ContinuousClock.now
+      async let old = runner.instructions(fixture.poll())
+      try await Task.sleep(for: .milliseconds(50))
+      async let new = runner.instructions(fixture.poll())
+      #expect(try await old.isEmpty)
+      #expect(ContinuousClock.now - start < .milliseconds(350))
+      #expect(try await new.isEmpty)
+      #expect(ContinuousClock.now - start > .milliseconds(400))
+    }
+  }
+
+  @Test("After the conclusion, a lost or cancelled job needs no instructions")
+  func afterConclusion() async throws {
+    try await withFixture { fixture in
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let first = try await fixture.submit()
+      let attempt = try #require(try await runner.instructions(fixture.poll()).assignment).attempt
+      let active = [RunnerPoll.ActiveAttempt(attempt, isStopping: false)]
+      _ = try await fixture.store.cancel(first, of: fixture.client)
+      try await runner.conclude(attempt, JobConclusion(.cancelled))
+      #expect(try await runner.instructions(fixture.poll(active, .leased)).isEmpty)
+      try await runner.end(attempt)
+      // The answer to `end` got lost, so the runner still lists it.
+      #expect(try await runner.instructions(fixture.poll(active, .leased)).isEmpty)
+
+      // It failed before the start, and then the runner forgot it.
+      let second = try await fixture.submit()
+      let failed = try #require(try await runner.instructions(fixture.poll()).assignment).attempt
+      try await runner.conclude(failed, JobConclusion(.infrastructureError, reason: "No space"))
+      _ = try await runner.instructions(fixture.poll([], .leased))
+      guard case .finished(let ending) = try await fixture.state(second) else {
+        Issue.record("The job is not finished")
+        return
+      }
+      #expect(ending.conclusion.reason == "No space")
+      #expect(ending.isAbandoned)
+    }
+  }
+
+  @Test("A job whose preparation takes too long ends")
+  func slowPreparation() async throws {
+    try await withFixture { fixture in
+      let job = try await fixture.submit()
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let attempt = try #require(try await runner.instructions(fixture.poll()).assignment).attempt
+      let active = [RunnerPoll.ActiveAttempt(attempt, isStopping: false)]
+      // 100 to prepare, 50 to clean up, and 10 more.
+      for (seconds, isActive) in [(55.0, true), (55, true), (49, true), (2, false)] {
+        fixture.advance(by: seconds)
+        _ = try await runner.instructions(fixture.poll(active, .leased))
+        await fixture.desk.checkTimes()
+        if case .assigned = try await fixture.state(job) {
+          #expect(isActive)
+        } else {
+          #expect(!isActive)
+        }
+      }
+    }
+  }
+
+  @Test("A device that still works on a job without a future gets no other one")
+  func busyWithAbandonedJob() async throws {
+    try await withFixture { fixture in
+      _ = try await fixture.submit()
+      let next = try await fixture.submit()
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let attempt = try await start(fixture, runner)
+      fixture.advance(by: 61)
+      await fixture.desk.checkTimes()
+      for isStopping in [false, true] {
+        let active = [RunnerPoll.ActiveAttempt(attempt, isStopping: isStopping)]
+        #expect(try await runner.instructions(fixture.poll(active)).assignment == nil)
+      }
+      #expect(try await runner.instructions(fixture.poll()).assignment?.attempt.job == next)
+    }
+  }
+
+  @Test("The time with a runner does not count as waiting")
+  func requeuedJob() async throws {
+    try await withFixture { fixture in
+      let job = try await fixture.submit(limits: .init(queue: 30))
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      _ = try await runner.instructions(fixture.poll())
+      fixture.advance(by: 61)
+      await fixture.desk.checkTimes()
+      #expect(try await fixture.state(job) == .queued)
+      fixture.advance(by: 29)
+      await fixture.desk.checkTimes()
+      #expect(try await fixture.state(job) == .queued)
+      fixture.advance(by: 2)
+      await fixture.desk.checkTimes()
+      guard case .finished = try await fixture.state(job) else {
+        Issue.record("The job still waits")
+        return
+      }
+    }
+  }
+
+  @Test("A new date on the PC does not change who is alive")
+  func changedDate() async throws {
+    try await withFixture { fixture in
+      let job = try await fixture.submit()
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      _ = try await start(fixture, runner)
+      fixture.changeDate(by: 100)
+      await fixture.desk.checkTimes()
+      guard case .running = try await fixture.state(job) else {
+        Issue.record("The job was lost")
+        return
+      }
+      fixture.changeDate(by: -3600)
+      fixture.advance(by: 61)
+      await fixture.desk.checkTimes()
+      guard case .finished = try await fixture.state(job) else {
+        Issue.record("The runner still counts as alive")
+        return
+      }
+    }
+  }
+
+  @Test("A runner whose token is revoked gets nothing more")
+  func revocation() async throws {
+    try await withFixture { fixture in
+      let (credential, token) = try await fixture.credentials.issue(
+        .runner(RunnerID()), name: MachineName("Runner")!)
+      let runner = fixture.connection(token)
+      try await runner.begin()
+      let poll = Task { try await runner.instructions(fixture.poll()) }
+      try await Task.sleep(for: .milliseconds(100))
+      let start = ContinuousClock.now
+      try await fixture.credentials.revoke(credential.id)
+      let job = try await fixture.submit()
+      await #expect(throws: RunnerConnection.Failure.self) { try await poll.value }
+      #expect(ContinuousClock.now - start < .milliseconds(250))
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(try await fixture.state(job) == .queued)
+    }
+  }
+
+  @Test("A late report never replaces an earlier one")
+  func lateReport() async throws {
+    try await withFixture { fixture in
+      let job = try await fixture.submit()
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let attempt = try await start(fixture, runner)
+      try await runner.send(Self.report, of: attempt)
+      try await runner.send(log: Data("early".utf8), of: attempt)
+      fixture.advance(by: 61)
+      await fixture.desk.checkTimes()
+      try await runner.send(TestReport(cases: []), of: attempt)
+      try await runner.send(log: Data("late".utf8), of: attempt)
+      let file = try await fixture.store.report(of: job, client: fixture.client)
+      let data = try #require(try file.handle.readToEnd())
+      #expect(try APICoding.decode(TestReport.self, from: data) == Self.report)
+      let log = try await fixture.store.log(of: job, client: fixture.client)
+      #expect(try log.handle.readToEnd() == Data("early".utf8))
+    }
+  }
+
+  @Test("A log that arrives after the end of its job is not kept")
+  func logAfterEnd() async throws {
+    try await withFixture { fixture in
+      let job = try await fixture.submit()
+      let (credential, token) = try await fixture.credentials.issue(
+        .runner(RunnerID()), name: MachineName("Runner")!)
+      guard case .runner(let id) = credential.role else { return }
+      let runner = fixture.connection(token)
+      try await runner.begin()
+      let attempt = try await start(fixture, runner)
+      let (body, continuation) = AsyncStream<Data>.makeStream()
+      let store = fixture.store
+      let upload = Task { try await store.saveLog(size: 4, of: attempt, from: id, body: body) }
+      try await Task.sleep(for: .milliseconds(50))
+      try await runner.conclude(attempt, JobConclusion(.passed))
+      try await runner.end(attempt)
+      continuation.yield(Data("text".utf8))
+      continuation.finish()
+      await #expect(throws: StoreError.unknownJob) { try await upload.value }
+      await #expect(throws: StoreError.noResults) {
+        try await store.log(of: job, client: fixture.client)
+      }
+    }
+  }
+
+  @Test("A damaged file of an artifact is noticed, and nothing of it stays")
+  func damagedFile() async throws {
+    try await withFixture { fixture in
+      _ = try await fixture.submit()
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let attempt = try await start(fixture, runner)
+      let file = try #require(
+        try await runner.manifest(attempt, id: fixture.artifact).files.first)
+      let stored = fixture.root.appending(
+        path: "store/clients/\(fixture.client)/files/\(file.sha256)")
+      let content = try Data(contentsOf: stored)
+      let url = fixture.root.appending(path: "download")
+      for damaged in [Data(content.reversed()), content.dropLast()] {
+        try damaged.write(to: stored)
+        await #expect(throws: (any Error).self) {
+          try await runner.download(file, of: attempt, to: url)
+        }
+        #expect(!FileManager.default.fileExists(atPath: url.path()))
+      }
+      try content.write(to: stored)
+      try await runner.download(file, of: attempt, to: url)
+    }
+  }
+
+  @Test("A runner sends its token only to the socket of the right user")
+  func socketOwner() async throws {
+    try await withFixture { fixture in
+      let directory = fixture.root.appending(path: "runners")
+      let other = RunnerConnection(directory: directory, token: Secret(), owner: geteuid() + 1)
+      await #expect(
+        throws: RunnerConnection.Failure.untrusted("It belongs to another user")
+      ) { try await other.begin() }
+      let runner = try await fixture.runner()
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o770], ofItemAtPath: directory.path())
+      let error = await #expect(throws: RunnerConnection.Failure.self) { try await runner.begin() }
+      guard case .untrusted = error else {
+        Issue.record("Unexpected \(String(describing: error))")
+        return
+      }
+      #expect(error?.isTemporary == false)
+    }
+  }
+
+  @Test("Clients take turns")
+  func turns() async throws {
+    try await withFixture { fixture in
+      var expected = [try await fixture.submit(), try await fixture.submit()]
+      let other = ClientID()
+      let artifact = try await RunnerFixture.upload(to: fixture.store, other)
+      fixture.advance(by: 1)
+      let job = try await fixture.store.submit(
+        JobRequest(work: .iOSDeviceTests(artifact: artifact, deviceRequirements: [:])), from: other)
+      expected.insert(job.id, at: 1)
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      for id in expected {
+        let attempt = try await start(fixture, runner)
+        #expect(attempt.job == id)
+        try await runner.conclude(attempt, JobConclusion(.passed))
+        try await runner.end(attempt)
+      }
+    }
+  }
+
+  @Test("The next attempt does not inherit the results of the last one")
+  func resultsOfLostAttempt() async throws {
+    try await withFixture { fixture in
+      let job = try await fixture.submit()
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let attempt = try #require(try await runner.instructions(fixture.poll()).assignment).attempt
+      try await runner.send(log: Data("first".utf8), of: attempt)
+      fixture.advance(by: 61)
+      await fixture.desk.checkTimes()
+      #expect(try await fixture.state(job) == .queued)
+      await #expect(throws: StoreError.noResults) {
+        try await fixture.store.log(of: job, client: fixture.client)
+      }
+    }
+  }
+
+  @Test("A runner that was given up can report for an hour, and reads nothing more")
+  func accessAfterEnd() async throws {
+    try await withFixture { fixture in
+      _ = try await fixture.submit()
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let attempt = try await start(fixture, runner)
+      fixture.advance(by: 61)
+      await fixture.desk.checkTimes()
+      await expectRefusal(.unknownJob) {
+        _ = try await runner.manifest(attempt, id: fixture.artifact)
+      }
+      fixture.advance(by: 59 * 60)
+      try await runner.send(Self.report, of: attempt)
+      fixture.advance(by: 2 * 60)
+      await expectRefusal(.unknownJob) { try await runner.send(log: Data(), of: attempt) }
+    }
+  }
+
+  @Test("Only the newest logs are kept, and one arrives at a time")
+  func logCount() async throws {
+    var limits = StoreFixture.limits
+    limits.client.logs = 2
+    try await withFixture(limits: limits) { fixture in
+      let (credential, token) = try await fixture.credentials.issue(
+        .runner(RunnerID()), name: MachineName("Runner")!)
+      guard case .runner(let id) = credential.role else { return }
+      let runner = fixture.connection(token)
+      try await runner.begin()
+      var jobs: [JobID] = []
+      for _ in 0..<3 {
+        jobs.append(try await fixture.submit())
+        let attempt = try await start(fixture, runner)
+        let waiting = Task { [store = fixture.store] in
+          try await store.saveLog(size: 1, of: attempt, from: id, body: AsyncStream<Data> { _ in })
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        await expectRefusal(.limitReached) { try await runner.send(log: Data(), of: attempt) }
+        waiting.cancel()
+        _ = await waiting.result
+        try await runner.send(log: Data("text".utf8), of: attempt)
+        try await runner.send(Self.report, of: attempt)
+        try await runner.conclude(attempt, JobConclusion(.passed))
+        try await runner.end(attempt)
+        fixture.advance(by: 1)
+      }
+      await #expect(throws: StoreError.noResults) {
+        try await fixture.store.log(of: jobs[0], client: fixture.client)
+      }
+      for job in jobs { _ = try await fixture.store.report(of: job, client: fixture.client) }
+      for job in jobs[1...] { _ = try await fixture.store.log(of: job, client: fixture.client) }
     }
   }
 

@@ -12,6 +12,8 @@ public struct StoredJob: Hashable, Sendable, Codable, DirectoryRecord {
   /// The client that submitted the job. No other client may learn that it exists.
   public let client: ClientID
   public let submittedAt: Date
+  /// When the job went back to the queue. Its time with a runner does not count as waiting.
+  public internal(set) var requeuedAt: Date?
   /// When the current attempt was assigned, to find runners that exceed their time limits.
   public internal(set) var assignedAt: Date?
   /// When the runner was allowed to start.
@@ -41,12 +43,15 @@ public struct StoredJob: Hashable, Sendable, Codable, DirectoryRecord {
     }
   }
 
-  /// Whether the runner of the attempt may still send its results.
-  var acceptsResults: Bool {
+  /// Whether the runner of the attempt may still send its results. After the coordinator has given it
+  /// up, it has an hour.
+  func acceptsResults(at date: Date) -> Bool {
     switch job.state {
     case .queued: false
     case .assigned, .running: true
-    case .finished(let ending): ending.isAbandoned && ending.lateReport == nil
+    case .finished(let ending):
+      ending.isAbandoned && ending.lateReport == nil
+        && date.timeIntervalSince(finishedAt ?? .distantPast) < 60 * 60
     }
   }
 
@@ -63,7 +68,7 @@ public struct StoredJob: Hashable, Sendable, Codable, DirectoryRecord {
     case (.queued, .assigned): (assignedAt, startedAt) = (date, nil)
     case (.queued, .running): (assignedAt, startedAt) = (date, date)
     case (.assigned, .running): startedAt = date
-    case (_, .queued): (assignedAt, startedAt) = (nil, nil)
+    case (_, .queued): (requeuedAt, assignedAt, startedAt) = (date, nil, nil)
     case (.finished, .finished): break
     case (_, .finished): finishedAt = date
     default: break

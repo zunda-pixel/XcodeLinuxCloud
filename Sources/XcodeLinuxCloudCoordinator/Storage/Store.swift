@@ -30,6 +30,8 @@ public actor Store {
   private let freeBytes: @Sendable () throws -> Int64
   private var jobDirectory: RecordDirectory<StoredJob>
   private let results: JobResults
+  /// One log for each job at a time, because each one needs space.
+  private var arrivingLogs: Set<JobID> = []
   private var clients: [ClientID: ClientArtifacts] = [:]
   private var runningUploads = 0
   /// Announced space that running uploads have not used yet, or only in part.
@@ -258,14 +260,15 @@ public actor Store {
     }
     // Needs no space, so it also works when a limit is reached.
     if try clients[client]?.renewManifest(id, at: now()) == true { return }
-    if artifacts(of: client).manifests.count >= limits.client.manifests {
-      // The client can send it again. Otherwise nothing could be uploaded until something expires.
-      guard try clients[client]?.removeOldestManifest(except: artifactsInUse(by: client)) == true
-      else { throw StoreError.limitReached(.manifests) }
-    }
     let cost = ClientArtifacts.cost(Int64(data.count))
+    // Before anything is deleted, because this can fail.
     try reserve(cost, for: client)
     do {
+      if artifacts(of: client).manifests.count >= limits.client.manifests {
+        // The client can send it again. Otherwise nothing could be uploaded until something expires.
+        guard try clients[client]?.removeOldestManifest(except: artifactsInUse(by: client)) == true
+        else { throw StoreError.limitReached(.manifests) }
+      }
       try clients[client]?.accept(content, data: data, id: id, at: now())
     } catch {
       clients[client]?.release(cost)
@@ -394,9 +397,11 @@ public actor Store {
     Self.sorted(jobDirectory.records.values.filter { $0.client == client })
   }
 
-  private static func sorted(_ jobs: some Sequence<StoredJob>) -> [StoredJob] {
+  static func sorted(_ jobs: some Sequence<StoredJob>) -> [StoredJob] {
     jobs.sorted {
-      ($0.submittedAt, $0.job.id.description) < ($1.submittedAt, $1.job.id.description)
+      // Two jobs seldom have the same date, and making the text takes longer than all the rest.
+      $0.submittedAt == $1.submittedAt
+        ? $0.id.description < $1.id.description : $0.submittedAt < $1.submittedAt
     }
   }
 
@@ -439,7 +444,7 @@ public actor Store {
   func job(_ reference: AttemptReference, of runner: RunnerID) throws(StoreError) -> StoredJob {
     guard let stored = jobDirectory.records[reference.job],
       let attempt = stored.attempt, attempt.number == reference.number, attempt.runner == runner,
-      stored.acceptsResults
+      stored.acceptsResults(at: now())
     else { throw .unknownJob }
     return stored
   }
@@ -450,6 +455,8 @@ public actor Store {
     let data = try APICoding.encode(report)
     guard data.count <= limits.reportBytes else { throw StoreError.limitReached(.resultSize) }
     let stored = try job(reference, of: runner)
+    // A late report never replaces earlier data (ADR-0002).
+    if stored.isFinished, try results.open(.report, of: stored.id) != nil { return }
     try reserveResults(Int64(data.count))
     try results.write(data, of: stored.id, at: now())
   }
@@ -459,7 +466,11 @@ public actor Store {
     size: Int64, of reference: AttemptReference, from runner: RunnerID, body: Body
   ) async throws where Body.Element: DataProtocol & Sendable {
     guard (0...limits.logBytes).contains(size) else { throw StoreError.limitReached(.resultSize) }
-    _ = try job(reference, of: runner)
+    let client = try job(reference, of: runner).client
+    guard arrivingLogs.insert(reference.job).inserted else {
+      throw StoreError.limitReached(.uploads)
+    }
+    defer { arrivingLogs.remove(reference.job) }
     try reserveResults(size)
     // Other uploads have to know about it before it arrives.
     reservedBytes += size
@@ -468,11 +479,27 @@ public actor Store {
     do {
       _ = try await Self.receive(body, digest: nil, size: size, path: temporary.path, now: now)
       // The job may have ended or disappeared in the meantime.
-      try results.publishLog(
-        temporaryName: temporary.name, of: try job(reference, of: runner).id)
+      let stored = try job(reference, of: runner)
+      if stored.isFinished, try results.open(.log, of: stored.id) != nil {
+        results.discard(temporaryName: temporary.name)
+        return
+      }
+      try results.publishLog(temporaryName: temporary.name, of: stored.id)
+      removeOldLogs(of: client, except: stored.id)
     } catch {
       results.discard(temporaryName: temporary.name)
       throw error
+    }
+  }
+
+  /// Keeps the space for the output of old tests small. The results themselves stay.
+  private func removeOldLogs(of client: ClientID, except job: JobID) {
+    let jobs = jobDirectory.records.values
+      .filter { $0.client == client && $0.isFinished && $0.id != job }
+      .sorted { ($0.finishedAt ?? .distantPast) > ($1.finishedAt ?? .distantPast) }
+    for old in jobs.dropFirst(limits.client.logs - 1) {
+      // The next log tries again.
+      try? results.remove(.log, of: old.id)
     }
   }
 
@@ -488,6 +515,11 @@ public actor Store {
   public func allJobs() -> [StoredJob] {
     Self.sorted(jobDirectory.records.values)
   }
+
+  /// The same without an order.
+  var records: some Collection<StoredJob> { jobDirectory.records.values }
+
+  func record(_ id: JobID) -> StoredJob? { jobDirectory.records[id] }
 
   /// Changes a job and stores the result before it returns.
   ///
@@ -506,6 +538,10 @@ public actor Store {
       // The user may want to submit the job again, so its artifact is not old yet. A failure only
       // shortens that time, and must not keep the job from ending.
       _ = try? clients[stored.client]?.renewManifest(stored.artifact.id, at: now)
+    }
+    if stored.job.state == .queued {
+      // The next attempt starts from the beginning. Its results must not mix with these.
+      try results.remove(id)
     }
     try jobDirectory.save(stored, at: now)
     return result

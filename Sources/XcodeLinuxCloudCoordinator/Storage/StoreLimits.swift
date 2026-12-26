@@ -13,13 +13,18 @@ public struct StoreLimits: Hashable, Sendable {
     public var jobs: Int
     /// Uploads at the same time.
     public var uploads: Int
+    /// Jobs whose output of the tests is kept. The oldest one goes first.
+    public var logs: Int
 
-    public init(bytes: Int64, files: Int, manifests: Int, jobs: Int, uploads: Int) {
+    public init(
+      bytes: Int64, files: Int, manifests: Int, jobs: Int, uploads: Int, logs: Int = 100
+    ) {
       self.bytes = bytes
       self.files = files
       self.manifests = manifests
       self.jobs = jobs
       self.uploads = uploads
+      self.logs = logs
     }
   }
 
@@ -68,6 +73,6 @@ public struct StoreLimits: Hashable, Sendable {
   var areConsistent: Bool {
     client.bytes < totalBytes && totalBytes <= 1 << 60 && manifest.fileBytes <= totalBytes
       && client.uploads < uploads && manifest.fileBytes >= 0 && attemptsPerJob >= 1
-      && reportBytes >= 0 && logBytes >= 0
+      && reportBytes >= 0 && logBytes >= 0 && client.logs >= 1
   }
 }

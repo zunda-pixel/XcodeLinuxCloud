@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import ServiceLifecycle
 import XcodeLinuxCloudCore
 
 /// Gives jobs to runners and notices when one of them is gone (ADR-0002, ADR-0009).
@@ -12,7 +13,7 @@ actor RunnerDesk {
     var margin: TimeInterval = 60
     /// A runner that did not ask for instructions for this long is lost. The same time passes after a
     /// start of the coordinator before the runner of an old job counts as lost.
-    var patience: TimeInterval = 60
+    var patience = Duration.seconds(60)
     /// How long an answer waits for something to happen.
     var waitingTime = Duration.seconds(20)
     var pause = Duration.milliseconds(200)
@@ -20,7 +21,7 @@ actor RunnerDesk {
 
   private struct Session {
     let id: RunnerSessionID
-    var lastPoll: Date
+    var lastPoll: ContinuousClock.Instant
     /// Counts the questions, so that an older one stops waiting when a newer one arrives.
     var polls = 0
   }
@@ -28,19 +29,27 @@ actor RunnerDesk {
   private let store: Store
   private let configuration: Configuration
   private let logger: Logger
+  /// For the times that survive a restart.
   private let now: @Sendable () -> Date
-  private let startedAt: Date
+  /// For everything else, because somebody can change the date.
+  private let uptime: @Sendable () -> ContinuousClock.Instant
+  private let startedAt: ContinuousClock.Instant
   private var sessions: [RunnerID: Session] = [:]
+  /// Counts the assignments, to find the client that has waited longest for one.
+  private var assignments = 0
+  private var lastAssignment: [ClientID: Int] = [:]
 
   init(
     store: Store, configuration: Configuration, logger: Logger,
-    now: @escaping @Sendable () -> Date = { Date() }
+    now: @escaping @Sendable () -> Date = { Date() },
+    uptime: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
   ) {
     self.store = store
     self.configuration = configuration
     self.logger = logger
     self.now = now
-    startedAt = now()
+    self.uptime = uptime
+    startedAt = uptime()
   }
 
   // MARK: Runners
@@ -49,7 +58,7 @@ actor RunnerDesk {
   func begin(_ session: RunnerSessionID, of runner: RunnerID, _ greeting: RunnerGreeting) async {
     // The same request sent again changes nothing.
     guard sessions[runner]?.id != session else { return }
-    sessions[runner] = Session(id: session, lastPoll: now())
+    sessions[runner] = Session(id: session, lastPoll: uptime())
     for (stored, attempt) in await store.activeJobs()
     where attempt.runner == runner
       && !greeting.active.contains(AttemptReference(stored, attempt))
@@ -59,23 +68,28 @@ actor RunnerDesk {
   }
 
   /// Waits until there is something to do, or until the runner should ask again.
+  ///
+  /// - Parameter isConnected: Whether somebody still waits for the answer. A job must not go to a
+  ///   runner that is gone or whose token was revoked.
   func instructions(
-    for runner: RunnerID, session: RunnerSessionID, poll: RunnerPoll
+    for runner: RunnerID, session: RunnerSessionID, poll: RunnerPoll,
+    isConnected: @Sendable () -> Bool = { true }
   ) async throws -> RunnerInstructions {
     try check(session, of: runner)
     sessions[runner]?.polls += 1
     let number = sessions[runner]?.polls
     let end = ContinuousClock.now + configuration.waitingTime
-    while true {
-      sessions[runner]?.lastPoll = now()
+    while isConnected() {
+      sessions[runner]?.lastPoll = uptime()
       let instructions = try await instructions(for: runner, poll)
       if !instructions.isEmpty || ContinuousClock.now >= end { return instructions }
       try await Task.sleep(for: configuration.pause)
       // The runner has asked again, or has started again. Nobody reads this answer.
-      guard sessions[runner]?.id == session, sessions[runner]?.polls == number else {
-        return RunnerInstructions()
-      }
+      guard sessions[runner]?.id == session, sessions[runner]?.polls == number else { break }
+      // The end of the coordinator must not wait for this answer.
+      if Task.isShuttingDownGracefully { break }
     }
+    return RunnerInstructions()
   }
 
   private func instructions(
@@ -107,17 +121,23 @@ actor RunnerDesk {
       }
     }
     if result.assignment == nil {
-      result.assignment = try await assign(to: runner, poll.capabilities)
+      do { result.assignment = try await assign(to: runner, poll) } catch {
+        // The rest of the answer is still right.
+        logger.error("A job could not be assigned", metadata: ["error": "\(error)"])
+      }
     }
     return result
   }
 
   private func assign(
-    to runner: RunnerID, _ capabilities: RunnerCapabilities
+    to runner: RunnerID, _ poll: RunnerPoll
   ) async throws -> RunnerInstructions.Assignment? {
-    guard let (stored, attempt) = try await store.assignNextJob(to: runner, capabilities) else {
-      return nil
-    }
+    guard
+      let (stored, attempt) = try await store.assignNextJob(
+        to: runner, poll, lastAssignment: lastAssignment)
+    else { return nil }
+    assignments += 1
+    lastAssignment[stored.client] = assignments
     logger.info(
       "Gave a job to a runner",
       metadata: ["job": "\(stored.id)", "attempt": "\(attempt.number)", "runner": "\(runner)"])
@@ -146,12 +166,13 @@ actor RunnerDesk {
     let now = now()
     for stored in await store.queuedJobs() {
       let limit = configuration.limits.shortened(by: stored.job.request.limits).queue
-      guard now.timeIntervalSince(stored.submittedAt) > TimeInterval(limit) else { continue }
+      let start = stored.requeuedAt ?? stored.submittedAt
+      guard now.timeIntervalSince(start) > TimeInterval(limit) else { continue }
       await change(stored, "Ended a job that waited too long") { try $0.expireInQueue() }
     }
     for (stored, attempt) in await store.activeJobs() {
       let lastPoll = sessions[attempt.runner]?.lastPoll ?? startedAt
-      if now.timeIntervalSince(lastPoll) > configuration.patience {
+      if uptime() - lastPoll > configuration.patience {
         await lose(stored, attempt)
       } else if now > deadline(of: stored, attempt) {
         await change(stored, "Ended a job whose runner exceeded its time") {
@@ -204,7 +225,7 @@ typealias ActiveJob = (stored: StoredJob, attempt: Job.Attempt)
 
 extension Store {
   fileprivate func activeJobs() -> [ActiveJob] {
-    allJobs().compactMap { stored in
+    records.compactMap { stored in
       switch stored.job.state {
       case .assigned(let attempt), .running(let attempt): (stored, attempt)
       case .queued, .finished: nil
@@ -212,19 +233,35 @@ extension Store {
     }
   }
 
-  /// Gives the oldest job that fits to a free device of the runner.
+  /// Gives a job that fits to a free device of the runner.
+  ///
+  /// The clients take turns, so that one with many jobs does not keep the others waiting. For each
+  /// client, the oldest job comes first.
   ///
   /// This happens in one step. With a pause between the look at the devices and the assignment, two
   /// questions at the same time could both see a free device.
   fileprivate func assignNextJob(
-    to runner: RunnerID, _ capabilities: RunnerCapabilities
+    to runner: RunnerID, _ poll: RunnerPoll, lastAssignment: [ClientID: Int]
   ) throws -> ActiveJob? {
-    // The runner may not know yet that a device has a job.
+    // The runner may not know yet that a device has a job. The other way round, it can still work on
+    // one that the coordinator has given up.
+    let listed = Set(poll.active.map(\.attempt))
     let occupied = Set(
-      activeJobs().map(\.attempt).filter { $0.runner == runner }.map(\.placement))
-    var free = capabilities
+      records.compactMap { stored -> JobPlacement? in
+        guard let attempt = stored.attempt, attempt.runner == runner,
+          !stored.isFinished || listed.contains(AttemptReference(stored, attempt))
+        else { return nil }
+        return attempt.placement
+      })
+    var free = poll.capabilities
     free.devices.removeAll { occupied.contains(.device($0.id)) }
-    for stored in queuedJobs() {
+    guard !free.devices.isEmpty else { return nil }
+    // Sorting keeps the order of the jobs of one client.
+    let jobs = queuedJobs().enumerated().sorted {
+      (lastAssignment[$0.element.client] ?? 0, $0.offset)
+        < (lastAssignment[$1.element.client] ?? 0, $1.offset)
+    }.map(\.element)
+    for stored in jobs {
       guard let placement = stored.job.request.placement(on: free) else { continue }
       let attempt = try update(stored.id) { try $0.assign(to: runner, placement: placement) }
       return (stored, attempt)
@@ -233,13 +270,13 @@ extension Store {
   }
 
   fileprivate func queuedJobs() -> [StoredJob] {
-    allJobs().filter { $0.job.state == .queued }
+    Self.sorted(records.filter { $0.job.state == .queued })
   }
 
   /// Whether the coordinator ended the attempt, or has given the job to somebody else or forgotten it.
   /// A job that ended normally is only a matter of an answer that got lost.
   fileprivate func isAbandoned(_ reference: AttemptReference, by runner: RunnerID) -> Bool {
-    guard let stored = allJobs().first(where: { $0.id == reference.job }) else { return true }
+    guard let stored = record(reference.job) else { return true }
     guard case .finished(let ending) = stored.job.state, let attempt = ending.attempt,
       attempt.number == reference.number, attempt.runner == runner
     else { return true }

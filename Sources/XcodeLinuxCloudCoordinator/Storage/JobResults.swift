@@ -43,7 +43,9 @@ struct JobResults {
     return OpenFile(handle: file.takeHandle(), size: size)
   }
 
-  func remove(_ job: JobID) throws {
-    for kind in Kind.allCases { try directory.remove(Self.name(kind, of: job)) }
+  func remove(_ job: JobID) throws { for kind in Kind.allCases { try remove(kind, of: job) } }
+
+  func remove(_ kind: Kind, of job: JobID) throws {
+    try directory.remove(Self.name(kind, of: job))
   }
 }

@@ -7,10 +7,10 @@ struct AddRunner: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Creates a token for a runner on this PC and prints it.",
     discussion: """
-      The token allows taking jobs and reading their artifacts. Write it to a file that only the user \
-      of the runner can read, for example:
+      The token allows taking jobs and reading their artifacts. Write it to a new file that only the \
+      user of the runner can read. A file that exists already would keep its mode:
 
-        (umask 077 && xlc-coordinator add-runner > runner-token)
+        (umask 077 && set -C && xlc-coordinator add-runner > runner-token)
       """)
 
   @OptionGroup var control: ControlOptions

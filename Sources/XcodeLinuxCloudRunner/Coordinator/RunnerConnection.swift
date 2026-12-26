@@ -13,6 +13,8 @@ public struct RunnerConnection: Sendable {
   public enum Failure: Error, Hashable, Sendable, CustomStringConvertible {
     /// The coordinator does not run, or did not answer in time. The same request can succeed later.
     case unreachable(String)
+    /// The socket belongs to somebody else, or others could replace it.
+    case untrusted(String)
     case refused(APIError)
     /// This is not a coordinator, or one of another version.
     case unexpected
@@ -22,6 +24,7 @@ public struct RunnerConnection: Sendable {
     public var description: String {
       switch self {
       case .unreachable(let reason): "The coordinator cannot be reached: \(reason)"
+      case .untrusted(let reason): "The socket of the coordinator is not safe: \(reason)"
       case .refused(let error):
         "The coordinator refused a request: \(error.code.rawValue)"
           + (error.detail.map { ", \($0.neutralizedForTerminal)" } ?? "")
@@ -35,7 +38,7 @@ public struct RunnerConnection: Sendable {
       switch self {
       case .unreachable: true
       case .refused(let error): error.code == .unavailable || error.code == .internalError
-      case .unexpected, .damagedFile: false
+      case .untrusted, .unexpected, .damagedFile: false
       }
     }
   }
@@ -43,10 +46,17 @@ public struct RunnerConnection: Sendable {
   private let socket: String
   private let directory: String
   private let token: Secret
+  private let owner: uid_t
   let session: RunnerSessionID
 
-  /// - Parameter directory: The directory with the socket. Its owner is the coordinator.
-  public init(directory: URL, token: Secret, session: RunnerSessionID = RunnerSessionID()) {
+  /// - Parameters:
+  ///   - directory: The directory with the socket.
+  ///   - owner: The user of the coordinator. By default, that is the same one as for this process.
+  public init(
+    directory: URL, token: Secret, owner: uid_t = geteuid(),
+    session: RunnerSessionID = RunnerSessionID()
+  ) {
+    self.owner = owner
     self.directory = directory.path(percentEncoded: false)
     socket = directory.appending(path: "runner.sock").path(percentEncoded: false)
     self.token = token
@@ -75,16 +85,40 @@ public struct RunnerConnection: Sendable {
     return try ArtifactManifest(untrusted: data, id: id, limits: limits)
   }
 
-  /// Writes a file of the artifact and checks its size and digest while it arrives.
-  func download(_ file: ArtifactManifest.File, of attempt: AttemptReference, to url: URL)
-    async throws
-  {
+  /// Writes a file of the artifact and checks its size and digest while it arrives. After an error,
+  /// nothing of it is left.
+  func download(
+    _ file: ArtifactManifest.File, of attempt: AttemptReference, to url: URL
+  ) async throws {
+    let path = url.path(percentEncoded: false)
+    // Creates the file and fails if there is one, so that two paths cannot name the same file.
+    let target = OpenFile(try FileDescriptor.create(path, isExecutable: file.isExecutable))
+    do {
+      // The coordinator is on the same PC, so this is slow only if something is wrong.
+      let limit = Duration.seconds(60) + .seconds(Double(file.size) / 1_000_000)
+      let result: Void? = try await withTimeout(limit) {
+        try await receive(file, of: attempt, into: target)
+      }
+      if result == nil { throw Failure.unreachable("The file did not arrive in time") }
+    } catch {
+      unlink(path)
+      throw error
+    }
+  }
+
+  private final class OpenFile: Sendable {
+    let descriptor: XcodeLinuxCloudFiles.FileDescriptor
+    init(_ descriptor: consuming XcodeLinuxCloudFiles.FileDescriptor) {
+      self.descriptor = descriptor
+    }
+  }
+
+  private func receive(
+    _ file: ArtifactManifest.File, of attempt: AttemptReference, into target: OpenFile
+  ) async throws {
     let response = try await execute(
       .GET, path(attempt, "files/\(file.sha256)"), nil, timeout: .seconds(60))
     guard response.status == .ok else { throw try await failure(response) }
-    // Creates the file and fails if there is one, so that two paths cannot name the same file.
-    let target = try FileDescriptor.create(
-      url.path(percentEncoded: false), isExecutable: file.isExecutable)
     var hash = SHA256()
     var size: Int64 = 0
     do {
@@ -92,7 +126,7 @@ public struct RunnerConnection: Sendable {
         size += Int64(part.readableBytes)
         guard size <= file.size else { throw Failure.damagedFile(file.path) }
         hash.update(data: part.readableBytesView)
-        try target.write(part.readableBytesView)
+        try target.descriptor.write(part.readableBytesView)
       }
     } catch let error as SystemError { throw error } catch let error as Failure {
       throw error
@@ -169,15 +203,21 @@ public struct RunnerConnection: Sendable {
   ) async throws -> HTTPClientResponse {
     do {
       // Somebody else in this place could take the results, or give jobs of their own.
-      _ = try FileDescriptor.owner(
-        ofDirectory: directory, containingSocket: socket, othersMayEnter: true)
+      let owner: uid_t
+      do {
+        owner = try FileDescriptor.owner(
+          ofDirectory: directory, containingSocket: socket, othersMayEnter: true)
+      } catch let error as SystemError where error.code == EPERM {
+        throw Failure.untrusted("\(error)")
+      }
+      guard owner == self.owner else { throw Failure.untrusted("It belongs to another user") }
       let host = socket.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
       var request = HTTPClientRequest(url: "http+unix://\(host)/v1/sessions/\(session)\(path)")
       request.method = method
       request.headers.add(name: "Authorization", value: "Bearer \(token.text)")
       request.body = body.map { .bytes($0) }
       return try await Self.http.execute(request, timeout: timeout)
-    } catch {
+    } catch let failure as Failure { throw failure } catch {
       try Task.checkCancellation()
       throw Failure.unreachable(String(describing: error))
     }
