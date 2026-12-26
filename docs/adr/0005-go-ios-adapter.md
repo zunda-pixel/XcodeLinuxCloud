@@ -71,7 +71,7 @@ A run is complete only if all of these are true:
 | Not complete, but a test crashed as described below | `testsFailed` |
 | Anything else, including a `stalled` case without a failed one | `infrastructureError` |
 
-**Crashes.** If the process of the test ends, go-ios loses the connection to it. It logs `lost connection to testmanagerd`, and the running test has an empty status. A pulled cable leaves exactly the same records, so go-ios alone cannot tell the two apart. The adapter therefore looks at the tunnel after the run. A tunnel that starts again has another random address, also if the iPhone is back by then. The address alone is not enough, because the agent can keep listing a tunnel that is dead ([issue #47](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/47)). The run counts as a crash only if all of these are true:
+**Crashes.** If the process of the test ends, go-ios loses the connection to it. It logs `lost connection to testmanagerd`, and the running test has an empty status. A pulled cable leaves exactly the same records, so go-ios alone cannot tell the two apart. The adapter therefore looks at the tunnel after the run. A tunnel that starts again has another random address, also if the iPhone is back by then. The address alone is not enough. According to a report upstream, the agent can keep listing a tunnel that is dead ([issue #47](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/47)). The run counts as a crash only if all of these are true:
 
 - The iPhone still answers through the same tunnel as before the run.
 - Only the last reported test has no status.
@@ -172,4 +172,4 @@ The first UI test on an iPhone waits until somebody allows UI automation on it. 
 3. Whether a UI test runs if its module name differs from the file name of its bundle.
 4. Whether the disk image must be mounted again after the iPhone restarts, and whether UI automation stays allowed. Whether an image that the Mac mounted stays usable after the iPhone moves to the Linux PC.
 5. Whether the iPhone runs development builds without a connection to the internet.
-6. What a failure in `class func setUp()`, an expected failure, an uncaught exception, a crash at the launch of the app, and a crash of the app under a UI test look like.
+6. What a failure in `class func setUp()`, an expected failure, a performance test, an uncaught exception, a crash at the launch of the app, and a crash of the app under a UI test look like.

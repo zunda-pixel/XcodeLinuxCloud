@@ -37,13 +37,13 @@ public struct GoIOSTestOutput: Sendable {
     func unusable(_ reason: String) -> Reading {
       .unusable(reason: reason, report ?? TestReport(cases: []))
     }
-    guard exitCode == 0 else { return unusable("go-ios ended with exit code \(exitCode)") }
     // The log first. If go-ios could not start the tests, only the log says why.
     let hasLostConnection: Bool
     switch checkLog() {
     case .success(let result): hasLostConnection = result
     case .failure(let problem): return unusable(problem.reason)
     }
+    guard exitCode == 0 else { return unusable("go-ios ended with exit code \(exitCode)") }
     guard let report else { return unusable("go-ios printed no readable results") }
     guard hasLostConnection else {
       let hasUnknown = report.cases.contains {
@@ -74,7 +74,7 @@ public struct GoIOSTestOutput: Sendable {
     let sel: String?
 
     private enum CodingKeys: String, CodingKey {
-      case level, msg, error, sel
+      case level, msg, err, error, sel
     }
 
     init(from decoder: any Decoder) throws {
@@ -82,8 +82,11 @@ public struct GoIOSTestOutput: Sendable {
       // Bounded before anything compares it, because part of it can come from a test.
       level = try container.decode(String.self, forKey: .level).bounded(to: 100)
       msg = try container.decode(String.self, forKey: .msg).bounded(to: 2000)
-      // Only some records use these keys for a text.
-      error = (try? container.decode(String.self, forKey: .error))?.bounded(to: 2000)
+      // Only some records use these keys for a text. The last record before exit code 1 has `err`.
+      let text =
+        (try? container.decode(String.self, forKey: .error))
+        ?? (try? container.decode(String.self, forKey: .err))
+      error = text?.bounded(to: 2000)
       sel = (try? container.decode(String.self, forKey: .sel))?.bounded(to: 200)
     }
   }
@@ -113,7 +116,7 @@ public struct GoIOSTestOutput: Sendable {
         // go-ios ignores the call. It could report a failure, such as one of a whole test class
         // (issue #48), so only calls that are known to be harmless are accepted.
         guard let method = record.sel, Self.harmlessMethods.contains(method) else {
-          let method = record.sel ?? "unknown"
+          let method = (record.sel ?? "unknown").hidingIdentifier(udid)
           return .failure(LogProblem(reason: "go-ios ignored a report of the tests: \(method)"))
         }
       } else if ["conn1 closed unexpectedly", "conn2 closed unexpectedly"].contains(record.msg) {

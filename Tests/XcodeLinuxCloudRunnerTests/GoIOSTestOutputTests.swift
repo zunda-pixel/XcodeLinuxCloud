@@ -169,6 +169,16 @@ struct GoIOSTestOutputTests {
       """
     for (output, log, exitCode, reason) in [
       (passed, Self.log, 2, "go-ios ended with exit code 2"),
+      (
+        "", Self.log + #"{"level":"ERROR","msg":"Device not found: \#(Self.udid)","err":"text"}"#,
+        1,
+        "go-ios reported an error: Device not found: <iPhone>: text"
+      ),
+      (
+        passed,
+        Self.log + #"{"level":"INFO","msg":"device called local method","sel":"\#(Self.udid)"}"#,
+        0, "go-ios ignored a report of the tests: <iPhone>"
+      ),
       // go-ios could not even start the tests, and only the log says why.
       (
         "null\n", Self.log + error, 0,
