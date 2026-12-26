@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import XcodeLinuxCloudClient
+import XcodeLinuxCloudCommandLine
 import XcodeLinuxCloudCore
 
 struct Jobs: AsyncParsableCommand {

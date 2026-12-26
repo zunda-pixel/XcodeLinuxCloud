@@ -12,7 +12,7 @@ A self-hosted system that offloads builds and tests for Apple platform apps to y
 3. The runner uses [go-ios](https://github.com/danielpaulus/go-ios) to install the products on a physical iPhone with iOS 18 or later and run the tests.
 4. The results and logs return to the Mac.
 
-Step 3 works by hand: on 2026-12-26, unit and UI tests that a Mac had built ran on an iPhone 15 Pro from Linux ([issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5)). The program that does it is not finished. Steps 1, 2, and 4 are implemented only in the parts that the table below names, and nobody has tried them between two machines.
+Step 3 works by hand: on 2026-12-26, unit and UI tests that a Mac had built ran on an iPhone 15 Pro from Linux ([issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5)). The command `xlc-runner test` does this for tests that are already on the PC. Steps 1, 2, and 4 are implemented only in the parts that the table below names, and nobody has tried them between two machines.
 
 Out of scope for the MVP:
 
@@ -26,10 +26,10 @@ Out of scope for the MVP:
 | Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux |
 | CLI | Submit jobs and read their status, logs, and results | `xlc` pairs a machine, sends tests that Xcode built, and submits, lists, shows, and cancels jobs. No runner takes a job yet, so there are no logs or results |
 | Coordinator | Accept jobs and artifacts, queue jobs, and lease devices | Storage of jobs and artifacts, an HTTP API for clients, pairing, and the command `xlc-coordinator`. No runner takes its jobs yet |
-| Runner | Run jobs on a host and report its capabilities | Not started |
+| Runner | Run jobs on a host and report its capabilities | `xlc-runner test` runs tests from a directory on the PC. It does not take jobs from the coordinator yet |
 | Xcode backend | Build and sign tests on a Mac | Not started |
 | SwiftPM backend | Build and test Swift packages | Not started |
-| go-ios backend | Run tests on a physical device | Reads the results of go-ios. Does not start it yet |
+| go-ios backend | Run tests on a physical device | Installs the apps, runs tests that use XCTest, reads the results, and removes the apps. Tried on an iPhone 15 Pro with iOS 18.5. [Swift Testing](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/51) is not supported |
 | xtool backend | Experimental builds on Linux | Not started |
 
 The [architecture decision records](docs/adr/README.md) explain how the components fit together. The [issues](https://github.com/zunda-pixel/XcodeLinuxCloud/issues) track progress.

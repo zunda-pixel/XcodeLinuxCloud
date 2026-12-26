@@ -2,7 +2,7 @@ import Foundation
 import XcodeLinuxCloudClient
 
 /// Call this before anything else opens a file.
-func prepareStreams() {
+package func prepareStreams() {
   // A reader that ends early must not end a command in the middle of a change.
   signal(SIGPIPE, SIG_IGN)
   // If a standard stream is closed, the next file or connection would get its number, and messages
@@ -18,7 +18,7 @@ func prepareStreams() {
 /// empty one.
 ///
 /// - Parameter message: What the user must know even then.
-func show(_ text: String, otherwise message: String? = nil) {
+package func show(_ text: String, otherwise message: String? = nil) {
   guard let error = write(text + "\n", to: STDOUT_FILENO) else { return }
   // Nothing is wrong if a reader such as `head` has seen enough, but the result is not complete.
   if error != EPIPE {
@@ -29,7 +29,7 @@ func show(_ text: String, otherwise message: String? = nil) {
 }
 
 /// Prints a message for the user. There is nobody to tell if that fails.
-func warn(_ text: String) {
+package func warn(_ text: String) {
   _ = write(text + "\n", to: STDERR_FILENO)
 }
 
@@ -52,7 +52,7 @@ private func write(_ text: String, to stream: Int32) -> Int32? {
 /// Reads the next part of standard input as soon as there is one. It is empty at the end.
 ///
 /// `FileHandle` ends the process if the input cannot be read, or waits for a whole buffer.
-func readInput() throws -> [UInt8] {
+package func readInput() throws -> [UInt8] {
   var buffer = [UInt8](repeating: 0, count: 4096)
   while true {
     let count = read(STDIN_FILENO, &buffer, buffer.count)

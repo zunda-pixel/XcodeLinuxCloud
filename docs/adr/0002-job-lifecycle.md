@@ -92,7 +92,7 @@ A runner that misses its heartbeats is lost. If an outcome is already stored, th
 ### Restarts
 
 - **Coordinator.** Jobs, attempts, cancellations, and outcomes are on disk before the coordinator confirms them to anyone. After a restart, runners get a grace period to reconnect before they count as lost.
-- **Runner.** It starts with every device unavailable. It stops only processes that it started itself, and [issue #6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6) decides how it recognizes them, because a process ID can be reused. It removes only the apps in its stored lease, and makes the device available after a health check. It reports a new session, and the coordinator treats every job of the earlier session like the job of a lost runner. A crash right after a restart therefore counts toward the limit on requeuing.
+- **Runner.** It starts with every device unavailable. It does not look for processes of an earlier session. They all ended with it if the runner was started as documented: in a process namespace of its own, or in a unit of systemd that ends every process. A process ID could be reused, so it would prove nothing. It removes only the apps in its stored lease, and makes the device available after a health check. It reports a new session, and the coordinator treats every job of the earlier session like the job of a lost runner. A crash right after a restart therefore counts toward the limit on requeuing.
 
 ## Alternatives
 

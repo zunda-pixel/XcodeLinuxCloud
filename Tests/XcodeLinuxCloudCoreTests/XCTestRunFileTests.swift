@@ -239,21 +239,25 @@ struct XCTestRunFileTests {
       ["CommandLineArguments": ["-data", "__TESTROOT__/data"]])
   }
 
-  @Test("A module name that differs from the bundle name is refused only for a UI test")
+  /// Both work on an iPhone (issue #5).
+  @Test("A module name can differ from the bundle name")
   func moduleName() throws {
     let names = [
       "ProductModuleName": "App_Tests", "TestBundlePath": "__TESTHOST__/PlugIns/App-Tests.xctest",
     ]
     #expect(throws: Never.self) { try read(version2([Self.unitTest.merging(names) { $1 }])) }
-    expectRefusal(.unsupportedSetting("ProductModuleName"), names, base: Self.uiTest)
-    // Swift treats both spellings as equal, but go-ios does not.
     var fixture = ArtifactFixture()
-    fixture.files.append("Debug-iphoneos/AppUITests-Runner.app/PlugIns/\u{E9}.xctest/Info.plist")
-    let spellings = [
-      "ProductModuleName": "e\u{301}", "TestBundlePath": "__TESTHOST__/PlugIns/\u{E9}.xctest",
-    ]
-    #expect(throws: XCTestRunFile.Refusal.unsupportedSetting("ProductModuleName")) {
-      try read(version2([Self.uiTest.merging(spellings) { $1 }]), fixture: fixture)
+    fixture.files.append("Debug-iphoneos/AppUITests-Runner.app/PlugIns/App-Tests.xctest/Info.plist")
+    #expect(throws: Never.self) {
+      try read(version2([Self.uiTest.merging(names) { $1 }]), fixture: fixture)
+    }
+  }
+
+  @Test("A single test cannot be skipped, because it would run anyway")
+  func skippedTest() {
+    for name in ["Tests/testA", "Tests/testA()"] {
+      expectRefusal(
+        .unsupportedSetting("SkipTestIdentifiers"), ["SkipTestIdentifiers": ["Other", name]])
     }
   }
 

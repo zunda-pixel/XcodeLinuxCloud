@@ -227,6 +227,18 @@ struct ProductsTests {
     #expect(ContinuousClock.now - start < .seconds(20))
   }
 
+  @Test("Tests that would not run on the PC are refused")
+  func swiftTesting() throws {
+    let fixture = try ProductsFixture()
+    let bundle = "\(ProductsFixture.runner)/PlugIns/AppUITests.xctest"
+    try fixture.write("\(bundle)/AppUITests", Data("@rpath/XCTest.framework/XCTest\0".utf8))
+    #expect(throws: Never.self) { try Products(at: fixture.root) }
+    for name in ["@rpath/Testing.framework/Testing", "__swift5_tests"] {
+      try fixture.write("\(bundle)/AppUITests", Data("text\(name)\0".utf8))
+      fixture.expectProblem(.usesSwiftTesting(try RelativePath(bundle)))
+    }
+  }
+
   @Test("Too many files are noticed without reading them all")
   func limits() throws {
     let fixture = try ProductsFixture()

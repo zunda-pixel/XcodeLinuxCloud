@@ -57,13 +57,6 @@ public struct XCTestRunFile: Hashable, Sendable {
     }
 
     let bundleName = try Self.testBundleName(target["TestBundlePath"])
-    // For a UI test, go-ios derives the module from the file name instead of reading it. The names
-    // differ if the target has a hyphen or a space, and nobody has checked what happens then.
-    if isUITest, let module = target["ProductModuleName"]?.string,
-      !module.utf8.elementsEqual(bundleName.utf8)
-    {
-      throw .unsupportedSetting("ProductModuleName")
-    }
 
     var appPath: RelativePath?
     if let value = target["UITargetAppPath"], !value.isEmpty {
@@ -100,6 +93,11 @@ public struct XCTestRunFile: Hashable, Sendable {
     testHost = host
     testHostPath = hostPath
     uiTargetAppPath = appPath
+  }
+
+  /// The directory of the test bundle.
+  public var testBundlePath: RelativePath {
+    get throws { try testHostPath.appending("PlugIns/\(testBundleName).xctest") }
   }
 
   /// The apps that the file needs, in the order in which they must be installed.
@@ -219,6 +217,12 @@ public struct XCTestRunFile: Hashable, Sendable {
       }
       // This could mean every test or none, so nobody should have to guess.
       if name == "OnlyTestIdentifiers", items.isEmpty { throw .invalidValue(name) }
+      // Only whole classes are skipped. With go-ios, single tests run anyway (issue #50).
+      if name == "SkipTestIdentifiers",
+        items.compactMap(\.string).contains(where: { $0.contains("/") })
+      {
+        throw .unsupportedSetting(name)
+      }
     case "IsUITestBundle":
       guard case .boolean = value else { throw .invalidValue(name) }
 

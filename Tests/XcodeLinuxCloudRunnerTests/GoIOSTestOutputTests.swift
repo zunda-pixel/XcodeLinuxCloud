@@ -50,11 +50,34 @@ struct GoIOSTestOutputTests {
 
       """
 
+  /// The end of a run, as XCTest prints it. The first line shares its beginning with another message.
+  static func summary(
+    _ executed: Int, skipped: Int = 0, failures: Int = 0, suite: String = "Selected tests",
+    lineEnding: String = "\n"
+  ) -> String {
+    let skips = skipped == 0 ? "" : "\(skipped) test\(skipped == 1 ? "" : "s") skipped and "
+    return [
+      "XCTestOutputBarrierTest Suite 'SampleTests' failed at 2026-12-26 19:52:39.621.",
+      "\t Executed 100 tests, with 100 failures (0 unexpected) in 0.034 (0.036) seconds",
+      """
+      XCTestOutputBarrierTest Suite '\(suite)' \(failures == 0 ? "passed" : "failed") at 2026-12-26 \
+      19:52:39.622.
+      """,
+      """
+      \t Executed \(executed) test\(executed == 1 ? "" : "s"), with \(skips)\(failures) \
+      failure\(failures == 1 ? "" : "s") (0 unexpected) in 0.034 (0.036) seconds
+      """,
+      "XCTestOutputBarrier19:52:39.628 Sample[1752:484406] Creating future for 'flushing telemetry'",
+      "",
+    ].joined(separator: lineEnding)
+  }
+
   static func read(
-    _ output: String, _ log: String = log, exitCode: Int32 = 0
+    _ output: String, _ log: String = log, exitCode: Int32 = 0, summary: String
   ) -> GoIOSTestOutput.Reading {
     GoIOSTestOutput(
-      exitCode: exitCode, standardOutput: Data(output.utf8), log: Data(log.utf8), udid: udid
+      exitCode: exitCode, standardOutput: Data(output.utf8), log: Data(log.utf8),
+      testLog: Data(summary.utf8), udid: udid
     ).read()
   }
 
@@ -66,7 +89,8 @@ struct GoIOSTestOutputTests {
           "testFails", "failed", message: "failed - Expected failure",
           file: "file:///Users/me/My%20App/SampleTests.swift", line: 6),
         Self.test("testPasses", "passed"), Self.test("testSkipped", "skipped"),
-        Self.test("testExpected", "expected failure")))
+        Self.test("testExpected", "expected failure")),
+      summary: Self.summary(4, skipped: 1, failures: 1))
     let (conclusion, report) = reading.conclusion(staysConnected: true)
     #expect(conclusion == JobConclusion(.testsFailed))
     #expect(report.cases.map(\.status) == [.failed, .passed, .skipped, .expectedFailure])
@@ -83,29 +107,83 @@ struct GoIOSTestOutputTests {
   @Test("A run passes only if a test passed and none is unclear")
   func outcomes() {
     let passed = Self.test("testPasses", "passed")
-    for (tests, outcome, reason) in [
-      ([passed], JobOutcome.passed, nil),
-      ([passed, Self.test("a", "skipped")], .passed, nil),
-      ([Self.test("a", "expected failure")], .passed, nil),
-      ([Self.test("a", "skipped")], .infrastructureError, "Every test was skipped"),
-      ([], .infrastructureError, "No test ran"),
+    let failed = Self.test("testFails", "failed")
+    let skipped = Self.test("a", "skipped")
+    for (tests, summary, outcome, reason) in [
+      ([passed], Self.summary(1), JobOutcome.passed, nil),
+      ([passed], Self.summary(1, suite: "All tests", lineEnding: "\r\n"), .passed, nil),
+      ([passed, skipped], Self.summary(2, skipped: 1), .passed, nil),
+      ([passed, skipped, skipped], Self.summary(3, skipped: 2), .passed, nil),
+      ([Self.test("a", "expected failure")], Self.summary(1), .passed, nil),
+      // One test can fail in several places.
+      ([passed, failed], Self.summary(2, failures: 3), .testsFailed, nil),
+      ([skipped], Self.summary(1, skipped: 1), .infrastructureError, "Every test was skipped"),
+      ([], Self.summary(0), .infrastructureError, "No test ran"),
       (
-        [passed, Self.test("a", "stalled")], .infrastructureError,
+        [passed, Self.test("a", "stalled")], Self.summary(2), .infrastructureError,
         "A test stopped responding, so its result is not known"
-      ),
-      (
-        [passed, Self.test("a", "new")], .infrastructureError,
-        "go-ios reported a test without a known result"
-      ),
-      (
-        [passed, Self.test("a", "")], .infrastructureError,
-        "go-ios reported a test without a known result"
       ),
     ] {
       let output = Self.suites().replacing("[]}]", with: "[\(tests.joined(separator: ","))]}]")
       #expect(
-        Self.read(output).conclusion(staysConnected: true).0
+        Self.read(output, summary: summary).conclusion(staysConnected: true).0
           == JobConclusion(outcome, reason: reason))
+    }
+  }
+
+  @Test("The results have to match what XCTest counted")
+  func mismatch() {
+    let passed = Self.test("testPasses", "passed")
+    for (tests, summary) in [
+      // go-ios lost a test, or a failure of one.
+      ([passed], Self.summary(2)), ([passed], Self.summary(1, skipped: 1)),
+      ([passed, Self.test("a", "failed")], Self.summary(2)),
+      ([passed, Self.test("a", "new")], Self.summary(2)),
+      ([passed, Self.test("a", "")], Self.summary(2)), ([], Self.summary(1)),
+    ] {
+      let output = Self.suites().replacing("[]}]", with: "[\(tests.joined(separator: ","))]}]")
+      let (conclusion, _) = Self.read(output, summary: summary).conclusion(staysConnected: true)
+      #expect(conclusion.outcome == .infrastructureError)
+      #expect(conclusion.reason?.contains("do not match") == true)
+    }
+    // Without the summary, tests could be missing. The line of one suite is not enough.
+    for summary in [
+      "", "Test Suite 'SampleTests' passed at 1.\n\t Executed 1 test, with 0 failures (",
+    ] {
+      let (conclusion, _) = Self.read(Self.suites(passed), summary: summary)
+        .conclusion(staysConnected: true)
+      #expect(conclusion.outcome == .infrastructureError)
+      #expect(conclusion.reason?.contains("has no summary") == true)
+    }
+  }
+
+  /// `XCTFail` in `class func setUp()` leaves no trace in the results and the log (issue #48).
+  @Test("A failure that go-ios dropped is found")
+  func droppedFailure() {
+    let (conclusion, report) = Self.read(
+      Self.suites(Self.test("testPasses", "passed")), summary: Self.summary(1, failures: 1)
+    ).conclusion(staysConnected: true)
+    #expect(conclusion.outcome == .testsFailed)
+    #expect(conclusion.reason?.contains("no single test") == true)
+    #expect(report.failuresOutsideTests == 1)
+  }
+
+  /// After an attachment or a crash of the app under a UI test (issue #41).
+  @Test("A report that go-ios could not read does no harm if the numbers match")
+  func unreadableReport() {
+    let log =
+      Self.log + """
+        {"level":"INFO","msg":"Failed running Xctest","error":"Unarchive: interface conversion: \
+        interface {} is string, not map[string]interface {}\\ngoroutine 50 [running]:"}
+        """
+    let passed = Self.suites(Self.test("testPasses", "passed"))
+    #expect(
+      Self.read(passed, log, summary: Self.summary(1)).conclusion(staysConnected: true).0
+        == JobConclusion(.passed))
+    for summary in ["", Self.summary(2)] {
+      #expect(
+        Self.read(passed, log, summary: summary).conclusion(staysConnected: true).0.outcome
+          == .infrastructureError)
     }
   }
 
@@ -113,7 +191,7 @@ struct GoIOSTestOutputTests {
   func lostConnection() {
     let reading = Self.read(
       Self.suites(Self.test("testPasses", "passed"), Self.test("testCrashes", "")),
-      Self.lostConnection)
+      Self.lostConnection, summary: "")
     let (crash, crashReport) = reading.conclusion(staysConnected: true)
     #expect(crash.outcome == .testsFailed)
     #expect(crash.reason != nil)
@@ -121,7 +199,7 @@ struct GoIOSTestOutputTests {
     // go-ios has two connections. Either one can end first.
     let other = Self.read(
       Self.suites(Self.test("testCrashes", "")),
-      Self.lostConnection.replacing("conn1", with: "conn2"))
+      Self.lostConnection.replacing("conn1", with: "conn2"), summary: "")
     #expect(other.conclusion(staysConnected: true).0.outcome == .testsFailed)
     let (unplugged, report) = reading.conclusion(staysConnected: false)
     #expect(unplugged.outcome == .infrastructureError)
@@ -136,23 +214,13 @@ struct GoIOSTestOutputTests {
       Self.suites(Self.test("a", ""), Self.test("b", "")),
       Self.suites(Self.test("a", "new")),
     ] {
-      let (conclusion, _) = Self.read(tests, Self.lostConnection).conclusion(staysConnected: true)
+      let (conclusion, _) = Self.read(tests, Self.lostConnection, summary: "")
+        .conclusion(staysConnected: true)
       #expect(
         conclusion
           == JobConclusion(
             .infrastructureError,
             reason: "The connection to the iPhone ended while no test was running"))
-    }
-  }
-
-  @Test("A report that go-ios ignored could be a failure, so the run cannot pass")
-  func ignoredReport() {
-    for method in ["\"_XCT_testSuiteWithIdentifier:didRecordIssue:\"", "null", "1"] {
-      let record = #"{"level":"INFO","msg":"device called local method","sel":\#(method)}"#
-      let (conclusion, _) = Self.read(Self.suites(Self.test("a", "passed")), Self.log + record)
-        .conclusion(staysConnected: true)
-      #expect(conclusion.outcome == .infrastructureError)
-      #expect(conclusion.reason?.hasPrefix("go-ios ignored a report of the tests: ") == true)
     }
   }
 
@@ -163,21 +231,12 @@ struct GoIOSTestOutputTests {
       {"level":"INFO","msg":"Failed running Xctest","error":"cannot initiate a session with \
       \(Self.udid): Timed out\\ngoroutine 50 [running]:"}
       """
-    let attachment = """
-      {"level":"INFO","msg":"Failed running Xctest","error":"Unarchive: interface conversion: \
-      interface {} is string, not map[string]interface {}\\ngoroutine 50 [running]:"}
-      """
     for (output, log, exitCode, reason) in [
       (passed, Self.log, 2, "go-ios ended with exit code 2"),
       (
         "", Self.log + #"{"level":"ERROR","msg":"Device not found: \#(Self.udid)","err":"text"}"#,
         1,
         "go-ios reported an error: Device not found: <iPhone>: text"
-      ),
-      (
-        passed,
-        Self.log + #"{"level":"INFO","msg":"device called local method","sel":"\#(Self.udid)"}"#,
-        0, "go-ios ignored a report of the tests: <iPhone>"
       ),
       // go-ios could not even start the tests, and only the log says why.
       (
@@ -200,10 +259,6 @@ struct GoIOSTestOutputTests {
         """
       ),
       (
-        passed, Self.log + attachment, 0,
-        "go-ios could not read a report of the tests, such as an attachment or a failure"
-      ),
-      (
         passed, Self.log + #"{"level":"ERROR","msg":"conn1 closed unexpectedly","error":"EOF"}"#, 0,
         "go-ios reported a closed connection and went on"
       ),
@@ -213,8 +268,10 @@ struct GoIOSTestOutputTests {
       ),
       (passed, Self.log + #"{"level":"FATAL","msg":"new"}"#, 0, "go-ios reported an error: new"),
     ] {
-      let (conclusion, report) = Self.read(output, log, exitCode: Int32(exitCode))
-        .conclusion(staysConnected: true)
+      let (conclusion, report) = Self.read(
+        output, log, exitCode: Int32(exitCode), summary: Self.summary(1)
+      )
+      .conclusion(staysConnected: true)
       #expect(conclusion == JobConclusion(.infrastructureError, reason: reason))
       #expect(report.cases.count == (output == passed ? 1 : 0))
     }
@@ -227,7 +284,8 @@ struct GoIOSTestOutputTests {
     let reading = Self.read(
       Self.suites(
         Self.test("a", "failed", message: "a" + marks + "b", file: "file:"),
-        Self.test("b", "failed", message: long, file: "not a URL")))
+        Self.test("b", "failed", message: long, file: "not a URL")),
+      summary: Self.summary(2, failures: 2))
     let (conclusion, report) = reading.conclusion(staysConnected: true)
     #expect(conclusion.outcome == .testsFailed)
     #expect(report.cases[0].failure?.message.unicodeScalars.count == 32)
@@ -249,7 +307,7 @@ struct GoIOSTestOutputTests {
       .replacing("\"Line\":0", with: "\"Line\":\(UInt64.max)")
       .replacing("SampleTests\",\"M", with: "\(long)\",\"M").replacing("NAME", with: long)
       .replacing("STATUS", with: marks)
-    guard case .unusable(_, let report) = Self.read(output) else {
+    guard case .unusable(_, let report) = Self.read(output, summary: Self.summary(1)) else {
       Issue.record("The status is not known")
       return
     }
@@ -268,7 +326,7 @@ struct GoIOSTestOutputTests {
       #"{"level":"ERROR","msg":"\#(marks)\#(long)"}"#,
       #"{"level":"INFO","msg":"Failed running Xctest","error":"\#(marks)\#(long)"}"#,
     ] {
-      let (conclusion, _) = Self.read(Self.suites(), Self.log + record)
+      let (conclusion, _) = Self.read(Self.suites(), Self.log + record, summary: "")
         .conclusion(staysConnected: true)
       #expect(conclusion.outcome == .infrastructureError)
       #expect(try #require(conclusion.reason).unicodeScalars.count < 600)
@@ -280,7 +338,9 @@ struct GoIOSTestOutputTests {
   func emptySuites() {
     let output = Self.suites(Self.test("a", "passed"))
       .replacing("\"TestCases\":[]", with: "\"TestCases\":null")
-    #expect(Self.read(output).conclusion(staysConnected: true).0.outcome == .passed)
+    #expect(
+      Self.read(output, summary: Self.summary(1)).conclusion(staysConnected: true).0.outcome
+        == .passed)
   }
 
   @Test("The identifier of the iPhone is hidden in every form")
@@ -290,5 +350,18 @@ struct GoIOSTestOutputTests {
         "a \(form)\u{301} b\(form)".hidingIdentifier(Self.udid) == "a <iPhone>\u{301} b<iPhone>")
     }
     #expect("é text".hidingIdentifier("") == "é text")
+  }
+
+  @Test("Only the end of a long output is read")
+  func longOutput() {
+    let line = Data("a line of the test\n".utf8)
+    var log = Data(Self.summary(7).utf8)
+    while log.count < XCTestSummary.relevantBytes { log += line }
+    #expect(XCTestSummary(in: log)?.executed == 7)
+    log += Data(repeating: UInt8(ascii: "\n"), count: 1000)
+    #expect(XCTestSummary(in: log) == nil)
+    #expect(XCTestSummary(in: Data("Test Suite 'All tests' passed at 1.".utf8)) == nil)
+    let huge = Self.summary(1).replacing("Executed 1 ", with: "Executed 99999999999999999999 ")
+    #expect(XCTestSummary(in: Data(huge.utf8)) == nil)
   }
 }

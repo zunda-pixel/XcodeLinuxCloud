@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import XcodeLinuxCloudClient
+import XcodeLinuxCloudCommandLine
 import XcodeLinuxCloudCore
 
 struct XLC: AsyncParsableCommand {
@@ -10,43 +11,9 @@ struct XLC: AsyncParsableCommand {
     subcommands: [Pair.self, Unpair.self, Submit.self, Jobs.self, Status.self, Cancel.self])
 }
 
-/// Chooses the exit code for every error. Swift Argument Parser would end with 1 for most of them,
-/// which would look like a failed test (ADR-0002).
 @main
 enum Main {
-  static func main() async {
-    prepareStreams()
-    do {
-      var command = try XLC.parseAsRoot()
-      if var command = command as? any AsyncParsableCommand {
-        try await command.run()
-      } else {
-        try command.run()
-      }
-    } catch let code as ExitCode {
-      exit(code.rawValue)
-    } catch let error as UsageError {
-      warn("Error: \(error.message)")
-      exit(CommandStatus.usage)
-    } catch {
-      switch XLC.exitCode(for: error) {
-      case .success: show(XLC.fullMessage(for: error))
-      case .validationFailure:
-        warn(XLC.fullMessage(for: error))
-        exit(CommandStatus.usage)
-      default:
-        warn("Error: \(error)")
-        exit(CommandStatus.code(for: error))
-      }
-    }
-  }
-}
-
-/// Wrong input that the parser of the arguments cannot find.
-struct UsageError: Error {
-  let message: String
-
-  init(_ message: String) { self.message = message }
+  static func main() async { await run(XLC.self) }
 }
 
 /// Everything that a command needs to reach the coordinator.

@@ -10,13 +10,18 @@ public struct GoIOSTestOutput: Sendable {
   public var standardOutput: Data
   /// What go-ios wrote to its standard error, one JSON value on each line.
   public var log: Data
+  /// The end of what the tests and XCTest printed.
+  public var testLog: Data
   /// The identifier of the iPhone, which must not appear in a message for the user.
   public var udid: String
 
-  public init(exitCode: Int32, standardOutput: Data, log: Data, udid: String) {
+  public init(
+    exitCode: Int32, standardOutput: Data, log: Data, testLog: Data, udid: String
+  ) {
     self.exitCode = exitCode
     self.standardOutput = standardOutput
     self.log = log
+    self.testLog = testLog
     self.udid = udid
   }
 
@@ -38,26 +43,43 @@ public struct GoIOSTestOutput: Sendable {
       .unusable(reason: reason, report ?? TestReport(cases: []))
     }
     // The log first. If go-ios could not start the tests, only the log says why.
-    let hasLostConnection: Bool
+    let ending: LogEnding
     switch checkLog() {
-    case .success(let result): hasLostConnection = result
+    case .success(let result): ending = result
     case .failure(let problem): return unusable(problem.reason)
     }
     guard exitCode == 0 else { return unusable("go-ios ended with exit code \(exitCode)") }
-    guard let report else { return unusable("go-ios printed no readable results") }
-    guard hasLostConnection else {
-      let hasUnknown = report.cases.contains {
-        if case .unknown = $0.status { true } else { false }
-      }
-      return hasUnknown
-        ? unusable("go-ios reported a test without a known result") : .complete(report)
+    guard var report else { return unusable("go-ios printed no readable results") }
+    let withoutResult = report.cases.filter {
+      if case .unknown = $0.status { true } else { false }
     }
-    // Tests run one after another, so the running one should be the last and the only one without a
-    // result. Anything else is unclear.
-    guard report.cases.last?.status == .unknown(""),
-      report.cases.dropLast().allSatisfy({ if case .unknown = $0.status { false } else { true } })
-    else { return unusable("The connection to the iPhone ended while no test was running") }
-    return .interrupted(report)
+    guard let summary = XCTestSummary(in: testLog) else {
+      // Tests run one after another, so the running one should be the last and the only one without
+      // a result. Anything else is unclear.
+      guard ending == .lostConnection else {
+        return unusable(
+          "The output of the tests has no summary, so it is unclear if all of them ran")
+      }
+      guard report.cases.last?.status == .unknown(""), withoutResult.count == 1 else {
+        return unusable("The connection to the iPhone ended while no test was running")
+      }
+      return .interrupted(report)
+    }
+    // go-ios drops some failures without a trace (issue #48), and cannot read some reports
+    // (issue #41). XCTest itself counts everything, so both have to agree.
+    let failed = report.cases.count { $0.status == .failed }
+    guard withoutResult.isEmpty, report.cases.count == summary.executed,
+      report.cases.count(where: { $0.status == .skipped }) == summary.skipped,
+      failed == 0 || summary.failures > 0
+    else {
+      return unusable(
+        """
+        The results of go-ios do not match those of XCTest, which ran \(summary.executed) tests with \
+        \(summary.failures) failures
+        """)
+    }
+    if failed == 0 { report.failuresOutsideTests = summary.failures }
+    return .complete(report)
   }
 
   // MARK: Log
@@ -70,11 +92,9 @@ public struct GoIOSTestOutput: Sendable {
     let level: String
     let msg: String
     let error: String?
-    /// The method that the iPhone called.
-    let sel: String?
 
     private enum CodingKeys: String, CodingKey {
-      case level, msg, err, error, sel
+      case level, msg, err, error
     }
 
     init(from decoder: any Decoder) throws {
@@ -87,37 +107,30 @@ public struct GoIOSTestOutput: Sendable {
         (try? container.decode(String.self, forKey: .error))
         ?? (try? container.decode(String.self, forKey: .err))
       error = text?.bounded(to: 2000)
-      sel = (try? container.decode(String.self, forKey: .sel))?.bounded(to: 200)
     }
   }
 
-  /// Returns whether the connection to the test was lost, or what else went wrong.
-  private func checkLog() -> Result<Bool, LogProblem> {
-    var hasLostConnection = false
+  private enum LogEnding {
+    case normal
+    /// go-ios could not read a report, and continued.
+    case unreadableReport
+    case lostConnection
+  }
+
+  private func checkLog() -> Result<LogEnding, LogProblem> {
+    var ending = LogEnding.normal
     var hasClosedConnection = false
     for line in log.split(separator: UInt8(ascii: "\n")) {
       guard let record = try? JSONDecoder().decode(LogRecord.self, from: line) else {
         return .failure(LogProblem(reason: "go-ios wrote an unreadable log"))
       }
       if record.msg == "Failed running Xctest" {
-        // go-ios goes on after this, but a test or a failure could be missing from the results.
-        guard record.error?.hasPrefix("Unarchive:") != true else {
-          return .failure(
-            LogProblem(
-              reason:
-                "go-ios could not read a report of the tests, such as an attachment or a failure")
-          )
-        }
-        guard record.error?.hasPrefix("lost connection to testmanagerd") == true else {
+        if record.error?.hasPrefix("lost connection to testmanagerd") == true {
+          ending = .lostConnection
+        } else if record.error?.hasPrefix("Unarchive:") == true {
+          ending = .unreadableReport
+        } else {
           return .failure(LogProblem(reason: message("go-ios could not run the tests", record)))
-        }
-        hasLostConnection = true
-      } else if record.msg == "device called local method" {
-        // go-ios ignores the call. It could report a failure, such as one of a whole test class
-        // (issue #48), so only calls that are known to be harmless are accepted.
-        guard let method = record.sel, Self.harmlessMethods.contains(method) else {
-          let method = (record.sel ?? "unknown").hidingIdentifier(udid)
-          return .failure(LogProblem(reason: "go-ios ignored a report of the tests: \(method)"))
         }
       } else if ["conn1 closed unexpectedly", "conn2 closed unexpectedly"].contains(record.msg) {
         hasClosedConnection = true
@@ -125,17 +138,11 @@ public struct GoIOSTestOutput: Sendable {
         return .failure(LogProblem(reason: message("go-ios reported an error", record)))
       }
     }
-    guard hasLostConnection || !hasClosedConnection else {
+    guard ending == .lostConnection || !hasClosedConnection else {
       return .failure(LogProblem(reason: "go-ios reported a closed connection and went on"))
     }
-    return .success(hasLostConnection)
+    return .success(ending)
   }
-
-  private static let harmlessMethods: Set = [
-    "_XCT_didFormPlanWithData:",
-    // The result has the status of the test, and only the message is lost.
-    "_XCT_testCaseWithIdentifier:wasSkippedWithMessage:sourceCodeContext:",
-  ]
 
   private func message(_ text: String, _ record: LogRecord) -> String {
     // The lines after the first one are a stack trace of go-ios.
@@ -251,6 +258,12 @@ extension GoIOSTestOutput.Reading {
   }
 
   private static func reason(_ outcome: JobOutcome, _ report: TestReport) -> String? {
+    if report.failuresOutsideTests > 0 {
+      return """
+        XCTest counted a failure that belongs to no single test, such as one in the setup of a class. \
+        The output of the tests names it
+        """
+    }
     guard outcome == .infrastructureError else { return nil }
     if report.cases.isEmpty { return "No test ran" }
     return report.cases.contains { $0.status == .stalled }
