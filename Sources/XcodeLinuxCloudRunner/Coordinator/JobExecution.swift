@@ -255,7 +255,7 @@ extension TestReport {
       report.cases[index].failure?.message = failure.message.hidingIdentifier(udid)
       report.cases[index].failure?.file = failure.file?.hidingIdentifier(udid)
     }
-    for length in [1000, 100, 0] {
+    for length in [1000, 100] {
       if let data = try? APICoding.encode(report), data.count <= ResultLimits.reportBytes { break }
       for index in report.cases.indices {
         report.cases[index].failure?.message.shorten(to: length)
