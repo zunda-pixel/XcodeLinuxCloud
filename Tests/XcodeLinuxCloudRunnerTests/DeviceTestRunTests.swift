@@ -124,7 +124,9 @@ struct DeviceTestRunTests {
 
   @Test("A locked iPhone cannot run tests, so nothing is installed")
   func locked() async throws {
-    try fake.before("info", "echo '{\"PasswordProtected\":true}'; exit")
+    try fake.before(
+      "info",
+      "echo '{\"ProductType\":\"a\",\"ProductVersion\":\"18\",\"PasswordProtected\":true}'; exit")
     let result = try await run().run()
     #expect(result.conclusion.outcome == .infrastructureError)
     #expect(result.conclusion.reason?.contains("locked") == true)

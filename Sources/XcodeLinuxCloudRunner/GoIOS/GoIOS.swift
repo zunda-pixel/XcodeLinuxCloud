@@ -132,16 +132,37 @@ public struct GoIOS: Sendable {
     return try await program.answer(Answer.self, ["list"], timeout: .seconds(10)).deviceList ?? []
   }
 
-  /// Whether the iPhone needs its passcode before it can start an app.
-  func isLocked(timeout: Duration) async throws -> Bool {
-    struct Answer: Decodable {
-      let isLocked: Bool
+  /// What decides whether the iPhone fits a job and can run it now.
+  struct DeviceInfo: Decodable, Hashable {
+    /// Such as `iPhone16,1`.
+    let model: String
+    let version: String
+    /// Whether the iPhone needs its passcode before it can start an app.
+    let isLocked: Bool
 
-      private enum CodingKeys: String, CodingKey {
-        case isLocked = "PasswordProtected"
-      }
+    private enum CodingKeys: String, CodingKey {
+      case model = "ProductType"
+      case version = "ProductVersion"
+      case isLocked = "PasswordProtected"
     }
-    return try await answer(Answer.self, ["info"], timeout: timeout).isLocked
+  }
+
+  func info(timeout: Duration) async throws -> DeviceInfo {
+    try await answer(DeviceInfo.self, ["info"], timeout: timeout)
+  }
+
+  /// Whether a developer disk image is mounted. Without one, no test can start.
+  func hasDeveloperImage(timeout: Duration) async throws -> Bool {
+    struct Record: Decodable {
+      let msg: String
+    }
+    let result = try await run(process, ["image", "list"], timeout: timeout)
+    guard result.exitCode == 0 else {
+      throw Problem.failed("go-ios image failed\(Self.reason(in: result.log, udid: udid))")
+    }
+    // go-ios writes the answer to its log.
+    return result.log.split(separator: UInt8(ascii: "\n"))
+      .contains { (try? JSONDecoder().decode(Record.self, from: $0))?.msg == "image signature" }
   }
 
   /// The apps that a person or a job installed. The list is private to the owner, so keep only what

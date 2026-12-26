@@ -1,27 +1,30 @@
+import Foundation
+
 extension String {
   /// This text without the identifier of an iPhone, in upper or lower case and with or without the
   /// dash. The USB serial number is the form without it.
   func hidingIdentifier(_ udid: String) -> String {
     // Bytes, because a mark after the identifier would make its last character another one.
-    func lowercase(_ bytes: some Sequence<UInt8>) -> [UInt8] {
-      bytes.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }
-    }
-    let full = lowercase(udid.utf8)
-    let forms = [full, full.filter { $0 != UInt8(ascii: "-") }].filter { !$0.isEmpty }
+    String(decoding: Data(utf8).hidingIdentifier(udid), as: UTF8.self)
+  }
+}
+
+extension Data {
+  func hidingIdentifier(_ udid: String) -> Data {
+    let forms = [udid, udid.filter { $0 != "-" }].filter { !$0.isEmpty }
     guard !forms.isEmpty else { return self }
-    let bytes = Array(utf8)
-    let text = lowercase(bytes)
-    var result: [UInt8] = []
-    var index = 0
-    while index < bytes.count {
-      if let form = forms.first(where: { text[index...].starts(with: $0) }) {
-        result += Array("<iPhone>".utf8)
-        index += form.count
-      } else {
-        result.append(bytes[index])
-        index += 1
+    let replacement = Data("<iPhone>".utf8)
+    var result = self
+    for form in Set(forms.flatMap { [$0, $0.lowercased(), $0.uppercased()] }) {
+      let form = Data(form.utf8)
+      var parts = Data()
+      var rest = result[...]
+      while let range = rest.range(of: form) {
+        parts += rest[rest.startIndex..<range.lowerBound] + replacement
+        rest = rest[range.upperBound...]
       }
+      if !parts.isEmpty { result = parts + rest }
     }
-    return String(decoding: result, as: UTF8.self)
+    return result
   }
 }

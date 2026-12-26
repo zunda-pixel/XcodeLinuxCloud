@@ -139,7 +139,7 @@ public struct DeviceTestRun: Sendable {
     }
 
     // go-ios would only say that it got no process ID.
-    guard try await !goIOS.isLocked(timeout: try deadline.remaining()) else {
+    guard try await !goIOS.info(timeout: try deadline.remaining()).isLocked else {
       throw Refusal("The iPhone is locked. Unlock it, and keep it from locking itself")
     }
     // The extensions of the apps are programs of their own.
@@ -282,7 +282,7 @@ public struct DeviceTestRun: Sendable {
     return data
   }
 
-  private static func conclusion(for error: any Error) -> JobConclusion {
+  static func conclusion(for error: any Error) -> JobConclusion {
     switch error {
     case is CancellationError: JobConclusion(.cancelled)
     case GoIOS.Problem.timedOut: JobConclusion(.timedOut)
@@ -290,7 +290,7 @@ public struct DeviceTestRun: Sendable {
     }
   }
 
-  private static func describe(_ error: any Error) -> String {
+  static func describe(_ error: any Error) -> String {
     switch error {
     case let refusal as Refusal: refusal.reason
     case let problem as GoIOS.Problem: problem.description

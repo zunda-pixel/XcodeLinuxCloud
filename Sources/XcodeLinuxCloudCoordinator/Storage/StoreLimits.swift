@@ -47,8 +47,9 @@ public struct StoreLimits: Hashable, Sendable {
 
   public init(
     manifest: ArtifactManifest.Limits, client: Client, totalBytes: Int64, uploads: Int,
-    jobRequestBytes: Int, freeBytes: Int64, attemptsPerJob: Int, reportBytes: Int = 4 << 20,
-    logBytes: Int64 = 16 << 20
+    jobRequestBytes: Int, freeBytes: Int64, attemptsPerJob: Int,
+    reportBytes: Int = ResultLimits.reportBytes,
+    logBytes: Int64 = Int64(ResultLimits.logBytes)
   ) {
     self.manifest = manifest
     self.client = client

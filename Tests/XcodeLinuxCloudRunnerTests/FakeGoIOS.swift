@@ -24,6 +24,8 @@ final class FakeGoIOS: Sendable {
     try write("installed", "com.example.Other Other\n")
     try write("running", "1 SpringBoard\n7 App\n")
     try write("tunnel", Self.tunnel("fd00::1"))
+    try write("new-tunnel", Self.tunnel("fd00::1"))
+    try write("devices", Self.udid)
     try write("result", GoIOSTestOutputTests.suites(GoIOSTestOutputTests.test("a", "passed")))
     try write("log", GoIOSTestOutputTests.log)
     try write("tests", GoIOSTestOutputTests.summary(1))
@@ -95,7 +97,10 @@ final class FakeGoIOS: Sendable {
     }
     case $1 in
     list) echo "{\"deviceList\":[\"$(cat "$S/devices")\"]}" ;;
-    info) echo '{"DeviceName":"text","PasswordProtected":false}' ;;
+    info)
+      echo '{"DeviceName":"text","ProductType":"iPhone16,1","ProductVersion":"18.5",' \
+        '"PasswordProtected":false}' ;;
+    image) echo '{"level":"INFO","msg":"image signature","signature":"00"}' >&2 ;;
     apps) list '{"CFBundleIdentifier":"%s","CFBundleName":"%s"}' < "$S/installed" ;;
     ps) list '{"Pid":%s,"Name":"%s"}' < "$S/running" ;;
     install)
@@ -142,10 +147,12 @@ struct SampleArtifact {
     let contents: [String: Any] = [
       "App.xctestrun": settings,
       "\(app)/Info.plist": [
-        "CFBundleIdentifier": FakeGoIOS.app, "CFBundleName": names.app, "CFBundleExecutable": "App",
+        "MinimumOSVersion": "18.0", "CFBundleIdentifier": FakeGoIOS.app, "CFBundleName": names.app,
+        "CFBundleExecutable": "App",
       ],
       "\(runner)/Info.plist": [
-        "CFBundleIdentifier": FakeGoIOS.runner, "CFBundleName": names.runner,
+        "MinimumOSVersion": "18.0", "CFBundleIdentifier": FakeGoIOS.runner,
+        "CFBundleName": names.runner,
         "CFBundleExecutable": "AppUITests-Runner",
       ],
       "\(runner)/PlugIns/AppUITests.xctest/Info.plist": [String: Any](),

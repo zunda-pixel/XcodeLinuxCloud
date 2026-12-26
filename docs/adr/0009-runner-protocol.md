@@ -45,7 +45,7 @@ When the state of the runner changes, it asks again at once. An older question t
 2. `start` asks whether the runner may change the device. It can be repeated.
 3. `conclusion` says how the work ended. The runner sends it before it cleans up.
 4. `report` and `log` deliver the results and the output of the tests.
-5. `end` says that nothing is left on the device. It can be repeated.
+5. `end` says that the runner has finished cleaning up. It can be repeated. If something is left on the device, the runner reports the device as unavailable and tries again once a minute.
 
 If the coordinator has given the attempt up, `conclusion` is refused. `report` and `log` still work until the first `end`, but at most for an hour. Such a late report never replaces an earlier one. If the job went back to the queue instead, all of them are refused with `staleAttempt` or `unknownJob`, and the results so far are deleted, so that the next attempt starts with none.
 
@@ -56,6 +56,12 @@ If the coordinator has given the attempt up, `conclusion` is refused. `report` a
 - The time that a lost runner had the job does not count as waiting.
 - The time in the queue starts again when a job goes back to it.
 - The most a job can get is 24 hours in the queue, 5 minutes to prepare, 1 hour to install and run, and 2 minutes to clean up.
+
+### Devices
+
+The runner looks at its devices before every question. A device is available only if it is connected, unlocked, has a developer disk image, and nothing of an earlier job is left on it. Otherwise the jobs wait in the queue. A device has a random name that changes when the runner restarts or the device is connected again.
+
+If the coordinator does not answer, the runner goes on with a running job, and tries for ten minutes to deliver each report. At its own end it tries for 15 seconds.
 
 ### Results
 

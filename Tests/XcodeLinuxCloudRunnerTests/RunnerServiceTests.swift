@@ -1,0 +1,387 @@
+import Foundation
+import Logging
+import Testing
+import XcodeLinuxCloudClient
+import XcodeLinuxCloudCoordinator
+import XcodeLinuxCloudCore
+
+@testable import XcodeLinuxCloudRunner
+
+/// A real coordinator and a real client. Only the iPhone and go-ios are not real.
+final class WholeSystem: Sendable {
+  /// The path of a socket has at most 107 bytes.
+  let root = URL(filePath: "/tmp").appending(path: "xlc-\(UUID().uuidString.prefix(8))")
+  let fake: FakeGoIOS
+  let leases: DeviceLeases
+  let logger: Logger
+
+  init() throws {
+    fake = try FakeGoIOS()
+    try fake.write("tunnel", "")
+    try FileManager.default.removeItem(at: fake.root.appending(path: "state/tunnel"))
+    leases = try DeviceLeases(directory: fake.root.appending(path: "leases"))
+    var logger = Logger(label: "test")
+    logger.logLevel = .critical
+    self.logger = logger
+    _ = try Coordinator.setUp(try directories())
+  }
+
+  deinit { try? FileManager.default.removeItem(at: root) }
+
+  private func directories() throws -> Coordinator.Directories {
+    try Coordinator.Directories(root: root)
+  }
+
+  /// Runs a coordinator during the operation. A second call uses the same data.
+  func withCoordinator<Result: Sendable>(
+    _ operation: (Int) async throws -> Result
+  ) async throws -> Result {
+    let coordinator = try Coordinator(
+      directories: directories(), controlDirectory: root.appending(path: "control"),
+      runnerDirectory: root.appending(path: "runners"),
+      configuration: .init(address: PrivateAddress("127.0.0.1")!, port: 0, limits: .standard),
+      logger: logger)
+    let (ports, continuation) = AsyncStream<Int>.makeStream()
+    let service = Task {
+      defer { continuation.finish() }
+      try await coordinator.run { continuation.yield($0) }
+    }
+    var iterator = ports.makeAsyncIterator()
+    do {
+      let result = try await operation(try #require(await iterator.next()))
+      service.cancel()
+      _ = await service.result
+      return result
+    } catch {
+      service.cancel()
+      _ = await service.result
+      throw error
+    }
+  }
+
+  var control: ControlClient { ControlClient(directory: root.appending(path: "control")) }
+
+  /// What the owner does with `pair` on the PC and `xlc pair` on the Mac.
+  func pair() async throws -> (PairedCoordinator, Secret) {
+    let (texts, text) = AsyncStream<String>.makeStream()
+    let (codes, code) = AsyncStream<String>.makeStream()
+    async let mac: (PairedCoordinator, Secret) = {
+      for await text in texts {
+        let pairing = try #require(PairingText(text: text))
+        let coordinator = PairedCoordinator(
+          address: pairing.address, port: pairing.port, certificate: pairing.certificate)
+        let token = try await CoordinatorConnection.withConnection(to: coordinator) {
+          try await $0.pair(pairing.secret, name: MachineName("Mac")!) {
+            code.yield($0.description)
+          }
+        }
+        return (coordinator, token)
+      }
+      throw CancellationError()
+    }()
+    _ = try await control.pair(
+      .init(
+        showText: { text.yield($0) },
+        askForCode: { _, _ in
+          for await code in codes { return code }
+          return nil
+        }, reportWrongCode: {}))
+    return try await mac
+  }
+
+  func submit(_ coordinator: PairedCoordinator, _ token: Secret) async throws -> JobID {
+    let artifact = fake.root.appending(path: "artifact")
+    if !FileManager.default.fileExists(atPath: artifact.appending(path: "App.xctestrun").path()) {
+      _ = try SampleArtifact(in: fake.root)
+    }
+    let products = try Products(at: artifact)
+    return try await CoordinatorConnection.withConnection(to: coordinator) {
+      let id = try await $0.upload(products, token: token) { _ in }
+      let work = JobRequest.Work.iOSDeviceTests(artifact: id, deviceRequirements: [:])
+      return try await $0.submit(JobRequest(work: work), token: token).job.id
+    }
+  }
+
+  func ending(
+    of job: JobID, _ coordinator: PairedCoordinator, _ token: Secret
+  ) async throws -> Job.Ending {
+    while true {
+      let status = try await CoordinatorConnection.withConnection(to: coordinator) {
+        try await $0.job(job, token: token)
+      }
+      if case .finished(let ending) = status.job.state { return ending }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+  }
+
+  func runner(_ token: Secret) throws -> Runner {
+    let directory = fake.root.appending(path: "runner-\(UUID())")
+    try FileManager.default.createDirectory(
+      at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    var configuration = Runner.Configuration(
+      program: fake.executable, directory: directory, leases: leases)
+    configuration.pause = .milliseconds(200)
+    configuration.recoveryPause = .milliseconds(200)
+    configuration.recoveryLimit = .seconds(3)
+    configuration.settlingTime = .milliseconds(200)
+    return Runner(
+      connection: RunnerConnection(directory: root.appending(path: "runners"), token: token),
+      configuration: configuration, logger: logger)
+  }
+
+  /// Runs a runner during the operation.
+  func withRunner<Result: Sendable>(
+    _ token: Secret, _ operation: () async throws -> Result
+  ) async throws -> Result {
+    let runner = try runner(token)
+    let task = Task { try await runner.run() }
+    do {
+      let result = try await operation()
+      task.cancel()
+      try await task.value
+      return result
+    } catch {
+      task.cancel()
+      _ = await task.result
+      throw error
+    }
+  }
+
+  func result(_ kind: String, of job: JobID) throws -> Data {
+    try Data(contentsOf: root.appending(path: "store/results/\(job).\(kind)"))
+  }
+
+  func waitUntilStarted() async throws {
+    while fake.read("started").isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+  }
+
+  func expectClean() throws {
+    #expect(fake.installed == ["com.example.Other Other"])
+    #expect(try leases.lease(of: FakeGoIOS.udid) == nil)
+    // The agent has ended.
+    #expect(fake.read("tunnel").isEmpty)
+  }
+}
+
+@Suite(
+  "Jobs from a Mac to an iPhone, with a program that stands for go-ios", .timeLimit(.minutes(1)))
+struct RunnerServiceTests {
+  let system: WholeSystem
+  init() throws { system = try WholeSystem() }
+
+  @Test("A job of a Mac runs on the iPhone, and its results come back")
+  func wholeWay() async throws {
+    try await system.withCoordinator { _ in
+      let (coordinator, client) = try await system.pair()
+      let token = try await system.control.addRunner(named: MachineName("PC")!)
+      try await system.withRunner(token) { () async throws in
+        // Two of them, one after the other.
+        let jobs = [
+          try await system.submit(coordinator, client),
+          try await system.submit(coordinator, client),
+        ]
+        for job in jobs {
+          let ending = try await system.ending(of: job, coordinator, client)
+          #expect(ending.conclusion == JobConclusion(.passed))
+          #expect(!ending.isAbandoned)
+          let report = try APICoding.decode(
+            TestReport.self, from: system.result("report", of: job))
+          #expect(report.cases.map(\.status) == [.passed])
+          #expect(try system.result("log", of: job) == Data(system.fake.read("tests").utf8))
+        }
+      }
+      try system.expectClean()
+      #expect(system.fake.calls.count { $0 == "runxctest" } == 2)
+    }
+  }
+
+  @Test("A cancelled job stops on the iPhone")
+  func cancellation() async throws {
+    try system.fake.before("runxctest", "echo > \"$S/started\"; exec sleep 60")
+    try await system.withCoordinator { _ in
+      let (coordinator, client) = try await system.pair()
+      let token = try await system.control.addRunner(named: MachineName("PC")!)
+      try await system.withRunner(token) { () async throws in
+        let job = try await system.submit(coordinator, client)
+        try await system.waitUntilStarted()
+        let decision = try await CoordinatorConnection.withConnection(to: coordinator) {
+          try await $0.cancel(job, token: client)
+        }
+        #expect(decision == .requested)
+        let ending = try await system.ending(of: job, coordinator, client)
+        #expect(ending.conclusion.outcome == .cancelled)
+        #expect(!ending.isAbandoned)
+        try system.expectClean()
+      }
+    }
+  }
+
+  @Test("If the runner is stopped, it cleans up and says so")
+  func shutdown() async throws {
+    try system.fake.before("runxctest", "echo > \"$S/started\"; exec sleep 60")
+    try await system.withCoordinator { _ in
+      let (coordinator, client) = try await system.pair()
+      let token = try await system.control.addRunner(named: MachineName("PC")!)
+      let job = try await system.withRunner(token) { () async throws -> JobID in
+        let job = try await system.submit(coordinator, client)
+        try await system.waitUntilStarted()
+        return job
+      }
+      let ending = try await system.ending(of: job, coordinator, client)
+      #expect(
+        ending.conclusion == JobConclusion(.infrastructureError, reason: "The runner was stopped"))
+      #expect(!ending.isAbandoned)
+      try system.expectClean()
+    }
+  }
+
+  @Test("A job goes on while the coordinator restarts")
+  func coordinatorRestart() async throws {
+    try system.fake.before(
+      "runxctest", "echo > \"$S/started\"; while [ ! -f \"$S/go\" ]; do sleep 0.05; done")
+    let token = try await system.withCoordinator { _ in
+      try await system.control.addRunner(named: MachineName("PC")!)
+    }
+    // The coordinator and its port change in between, so the runner spans both.
+    try await system.withRunner(token) { () async throws in
+      let (paired, client, job) = try await system.withCoordinator { _ in
+        let (coordinator, client) = try await system.pair()
+        let job = try await system.submit(coordinator, client)
+        try await system.waitUntilStarted()
+        return (coordinator, client, job)
+      }
+      try system.fake.write("go", "")
+      try await Task.sleep(for: .milliseconds(500))
+      try await system.withCoordinator { port in
+        let coordinator = PairedCoordinator(
+          address: paired.address, port: port, certificate: paired.certificate)
+        let ending = try await system.ending(of: job, coordinator, client)
+        #expect(ending.conclusion == JobConclusion(.passed))
+        #expect(!ending.isAbandoned)
+        _ = try system.result("report", of: job)
+      }
+    }
+    try system.expectClean()
+    #expect(system.fake.calls.count { $0 == "runxctest" } == 1)
+  }
+
+  @Test("A second process with the same token takes over, and the first one cleans up and ends")
+  func takeover() async throws {
+    try system.fake.before("runxctest", "echo > \"$S/started\"; exec sleep 60")
+    try await system.withCoordinator { _ in
+      let (coordinator, client) = try await system.pair()
+      let token = try await system.control.addRunner(named: MachineName("PC")!)
+      let first = try system.runner(token)
+      let task = Task { try await first.run() }
+      let job = try await system.submit(coordinator, client)
+      try await system.waitUntilStarted()
+      let second = RunnerConnection(
+        directory: system.root.appending(path: "runners"), token: token)
+      try await second.begin()
+      await #expect(throws: Runner.Failure.replaced) { try await task.value }
+      #expect(try await system.ending(of: job, coordinator, client).isAbandoned)
+      try system.expectClean()
+    }
+  }
+
+  @Test(
+    "A job waits until the iPhone is ready",
+    arguments: [
+      (
+        "info",
+        "echo '{\"ProductType\":\"a\",\"ProductVersion\":\"18\",\"PasswordProtected\":true}'"
+      ),
+      ("image", "echo '{\"level\":\"INFO\",\"msg\":\"none\"}' >&2"),
+      ("list", "echo '{\"deviceList\":[]}'"), ("info", "fail 'no answer'"),
+    ])
+  func waiting(command: String, script: String) async throws {
+    let fake = system.fake
+    try fake.before(
+      command, "if [ ! -f \"$S/ready\" ]; then echo > \"$S/started\"; \(script); exit; fi")
+    try await system.withCoordinator { _ in
+      let (coordinator, client) = try await system.pair()
+      let token = try await system.control.addRunner(named: MachineName("PC")!)
+      let job = try await system.submit(coordinator, client)
+      try await system.withRunner(token) { () async throws in
+        try await system.waitUntilStarted()
+        try await Task.sleep(for: .milliseconds(500))
+        let status = try await CoordinatorConnection.withConnection(to: coordinator) {
+          try await $0.job(job, token: client)
+        }
+        #expect(status.job.state == .queued)
+      }
+      try fake.write("ready", "")
+      try await system.withRunner(token) { () async throws in
+        #expect(
+          try await system.ending(of: job, coordinator, client).conclusion.outcome == .passed)
+      }
+    }
+  }
+
+  @Test("What an earlier process left on the iPhone is removed before the next job")
+  func recovery() async throws {
+    try system.fake.write("installed", "com.example.Other Other\ncom.example.App App\n")
+    try system.leases.take(
+      .init(
+        bundles: [BundleIdentifier(FakeGoIOS.app)!], executables: [], processesBefore: [],
+        isInstalled: true), of: FakeGoIOS.udid)
+    // The first attempt fails.
+    try system.fake.before(
+      "uninstall", "if [ ! -f \"$S/started\" ]; then echo > \"$S/started\"; fail 'busy'; fi")
+    try await system.withCoordinator { _ in
+      let (coordinator, client) = try await system.pair()
+      let token = try await system.control.addRunner(named: MachineName("PC")!)
+      try await system.withRunner(token) { () async throws in
+        let job = try await system.submit(coordinator, client)
+        #expect(
+          try await system.ending(of: job, coordinator, client).conclusion.outcome == .passed)
+      }
+      try system.expectClean()
+    }
+  }
+
+  @Test("A runner with a wrong token ends at once")
+  func wrongToken() async throws {
+    try await system.withCoordinator { _ async throws in
+      let runner = try system.runner(Secret())
+      await #expect(throws: Runner.Failure.refused(.unauthorized)) { try await runner.run() }
+    }
+  }
+
+  @Test("A long output is shortened, and contains no identifier")
+  func log() throws {
+    let url = system.fake.root.appending(path: "long.log")
+    #expect(try TestLog.end(of: url, hiding: FakeGoIOS.udid) == nil)
+    let lines = (0..<1000).map { "line \($0) \(FakeGoIOS.udid) \(FakeGoIOS.udid.lowercased())\n" }
+    try Data(lines.joined().utf8).write(to: url)
+    let whole = try #require(try TestLog.end(of: url, hiding: FakeGoIOS.udid))
+    #expect(whole == Data((0..<1000).map { "line \($0) <iPhone> <iPhone>\n" }.joined().utf8))
+    for size in 990...1010 {
+      let end = try #require(
+        try TestLog.end(of: url, hiding: FakeGoIOS.udid, maximumBytes: size))
+      #expect(end.count <= size)
+      let text = String(decoding: end, as: UTF8.self).split(separator: "\n")
+      #expect(text[0].hasPrefix("[The beginning"))
+      #expect(text[1].hasPrefix("line ") && text[1].hasSuffix(" <iPhone> <iPhone>"))
+      #expect(text.last == "line 999 <iPhone> <iPhone>")
+    }
+  }
+
+  @Test("A report is shortened if it is too large, and contains no identifier")
+  func report() throws {
+    let failure = TestReport.Failure(
+      message: "\(FakeGoIOS.udid) " + String(repeating: "x", count: 9000), file: FakeGoIOS.udid)
+    let report = TestReport(
+      cases: (0..<1000).map {
+        .init(
+          className: "Tests", methodName: "test\($0)", status: .failed, seconds: 1,
+          failure: failure)
+      }
+    ).prepared(hiding: FakeGoIOS.udid)
+    let data = try APICoding.encode(report)
+    #expect(data.count <= ResultLimits.reportBytes)
+    #expect(!String(decoding: data, as: UTF8.self).contains(FakeGoIOS.udid))
+    #expect(report.cases.count == 1000)
+    #expect(report.cases[0].failure?.message.hasPrefix("<iPhone> xxx") == true)
+  }
+}
