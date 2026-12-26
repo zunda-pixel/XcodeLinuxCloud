@@ -118,14 +118,14 @@ final class RunnerFixture: Sendable {
 
   func poll(
     _ active: [RunnerPoll.ActiveAttempt] = [],
-    _ availability: DeviceCapabilities.Availability = .available
+    _ availability: DeviceCapabilities.Availability = .available, device: DeviceID? = nil
   ) -> RunnerPoll {
     RunnerPoll(
       capabilities: .init(
         host: [:],
         devices: [
           .init(
-            id: device,
+            id: device ?? self.device,
             capabilities: .init(
               availability: availability,
               values: [CapabilityKey("device.model")!: .text("iPhone16,1")]))
@@ -695,6 +695,79 @@ struct RunnerTests {
       #expect(answer.abandoned == [attempt])
       #expect(answer.assignment == nil)
       #expect(try await runner.instructions(fixture.poll()).assignment?.attempt.number == 2)
+    }
+  }
+
+  /// A group of this user that new files do not get by themselves.
+  private static let otherGroup: gid_t? = {
+    if geteuid() == 0 { return 12345 }
+    var groups = [gid_t](repeating: 0, count: 1024)
+    let count = Int(getgroups(Int32(groups.count), &groups))
+    return groups.prefix(max(count, 0)).first { $0 != getegid() }
+  }()
+
+  @Test(
+    "The socket belongs to the group of its directory",
+    .enabled(if: otherGroup != nil, "This user has only one group"))
+  func socketGroup() async throws {
+    try await withFixture { fixture in
+      let group = try #require(Self.otherGroup)
+      let directory = fixture.root.appending(path: "shared")
+      try RunnerService.prepare(directory)
+      #expect(chown(directory.path(), uid_t.max, group) == 0)
+      let service = RunnerService(
+        directory: directory, store: fixture.store, desk: fixture.desk,
+        credentials: fixture.credentials, limits: StoreFixture.limits,
+        logger: Logger(label: "test"))
+      let task = Task { try await service.run() }
+      let path = RunnerService.socket(in: directory)
+      func attribute(_ key: FileAttributeKey) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: path)[key]) as? Int
+      }
+      while attribute(.posixPermissions) != 0o660 { try await Task.sleep(for: .milliseconds(5)) }
+      #expect(attribute(.groupOwnerAccountID) == Int(group))
+      task.cancel()
+      _ = await task.result
+    }
+  }
+
+  @Test("Every attempt that went back to the queue keeps its device busy, not only the last one")
+  func busyWithTwoRequeuedAttempts() async throws {
+    try await withFixture { fixture in
+      _ = try await fixture.submit()
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      var active: [RunnerPoll.ActiveAttempt] = []
+      for device in [fixture.device, DeviceID()] {
+        let attempt = try #require(
+          try await runner.instructions(fixture.poll(active, device: device)).assignment
+        ).attempt
+        active.append(.init(attempt, isStopping: false))
+        fixture.advance(by: 61)
+        await fixture.desk.checkTimes()
+      }
+      #expect(try await runner.instructions(fixture.poll(active)).assignment == nil)
+    }
+  }
+
+  @Test("A job that cannot be ended because of the disk is reported once")
+  func failingEnd() async throws {
+    try await withFixture { fixture in
+      let job = try await fixture.submit()
+      let messages = NIOLockedValueBox(0)
+      let now = fixture.now
+      let desk = RunnerDesk(
+        store: fixture.store, configuration: RunnerFixture.configuration,
+        logger: Logger(label: "test") { _ in CountingLog(count: messages) },
+        now: { now() + 2000 }, uptime: fixture.uptime)
+      let jobs = fixture.root.appending(path: "store/jobs")
+      let away = fixture.root.appending(path: "away")
+      try FileManager.default.moveItem(at: jobs, to: away)
+      for _ in 0..<5 { await desk.checkTimes() }
+      #expect(messages.withLockedValue { $0 } == 1)
+      try FileManager.default.moveItem(at: away, to: jobs)
+      await desk.checkTimes()
+      #expect(try await fixture.state(job) != .queued)
     }
   }
 

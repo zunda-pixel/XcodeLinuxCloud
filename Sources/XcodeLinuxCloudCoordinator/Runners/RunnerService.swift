@@ -57,10 +57,14 @@ struct RunnerService: Service {
       configuration: .init(
         address: .unixDomainSocket(path: path),
         availableConnectionsDelegate: MaximumAvailableConnections(32)),
-      onServerRunning: { [logger] _ in
-        // Members of the group of the directory may connect. The token decides about the rest.
-        if chmod(path, 0o660) != 0 {
-          logger.error("The socket for runners could not be opened to its group")
+      onServerRunning: { [logger, directory = directory.path(percentEncoded: false)] _ in
+        // Members of the group of the directory may connect. The token decides about the rest. A new
+        // socket belongs to the group of this process, which can be another one.
+        guard let group = try? FileDescriptor.openDirectory(directory).status().st_gid,
+          lchown(path, uid_t.max, group) == 0, chmod(path, 0o660) == 0
+        else {
+          return logger.error(
+            "The socket for runners could not be opened to the group of its directory")
         }
       }, logger: logger
     ).run()

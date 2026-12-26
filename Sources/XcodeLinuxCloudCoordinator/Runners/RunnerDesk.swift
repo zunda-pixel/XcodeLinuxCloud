@@ -38,6 +38,9 @@ actor RunnerDesk {
   /// Counts the assignments, to find the client that has waited longest for one.
   private var assignments = 0
   private var lastAssignment: [ClientID: Int] = [:]
+  /// Jobs whose last change could not be stored. A full disk stays full for a while, and one message
+  /// for each of them is enough.
+  private var failing: Set<JobID> = []
 
   init(
     store: Store, configuration: Configuration, logger: Logger,
@@ -208,11 +211,14 @@ actor RunnerDesk {
   ) async {
     do {
       try await store.update(stored.id, change)
+      failing.remove(stored.id)
       logger.warning(message, metadata: ["job": "\(stored.id)"])
     } catch is Job.TransitionError {
       // The job has changed in the meantime, so this is no longer necessary.
+      failing.remove(stored.id)
     } catch {
       // The next check tries again.
+      guard failing.insert(stored.id).inserted else { return }
       logger.error(
         "A job could not be changed", metadata: ["job": "\(stored.id)", "error": "\(error)"])
     }
@@ -256,7 +262,7 @@ extension Store {
     let listed = Set(poll.active.map(\.attempt))
     let occupied = Set(
       records.flatMap { stored in
-        [stored.attempt, stored.previousAttempt].compactMap(\.self).filter {
+        ([stored.attempt].compactMap(\.self) + (stored.returnedAttempts ?? [])).filter {
           let isCurrent = !stored.isFinished && $0 == stored.attempt
           return $0.runner == runner
             && (isCurrent || listed.contains(AttemptReference(stored, $0)))
