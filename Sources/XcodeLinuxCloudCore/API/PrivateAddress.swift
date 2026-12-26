@@ -20,8 +20,8 @@ public struct PrivateAddress: Hashable, Sendable, CustomStringConvertible {
   }
 
   private static func isPrivateIPv4(_ text: String) -> Bool {
-    // Not `inet_pton`. On macOS it reads 010.0.0.1 as 10.0.0.1, but whoever connects could read the
-    // zero as octal and reach 8.0.0.1, which is public.
+    // Not `inet_pton`. That of macOS reads 010.0.0.1 as 10.0.0.1, while `getaddrinfo` of Linux reads
+    // the zero as octal and returns 8.0.0.1, which is public.
     let bytes = text.split(separator: ".").compactMap { UInt8($0) }
     guard bytes.count == 4, bytes.map(String.init).joined(separator: ".") == text else {
       return false
@@ -35,6 +35,9 @@ public struct PrivateAddress: Hashable, Sendable, CustomStringConvertible {
   }
 
   private static func isPrivateIPv6(_ text: String) -> Bool {
+    // `inet_pton` of macOS also accepts a zone, such as fd00::1%en0, even one that does not exist.
+    // An IPv4 address at the end could have zeros with two meanings, as above.
+    guard text.utf8.allSatisfy(":0123456789abcdefABCDEF".utf8.contains) else { return false }
     var address = in6_addr()
     guard inet_pton(AF_INET6, text, &address) == 1 else { return false }
     let bytes = withUnsafeBytes(of: address) { Array($0) }

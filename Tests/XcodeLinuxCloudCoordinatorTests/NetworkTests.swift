@@ -22,7 +22,7 @@ struct PrivateAddressTests {
     "Private and loopback addresses are accepted",
     arguments: [
       "127.0.0.1", "10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.5", "100.64.0.1",
-      "100.127.255.254", "::1", "fd00::1", "fc00::1",
+      "100.127.255.254", "::1", "fd00::1", "fc00::1", "FD12:3456:789a::BCDE",
     ])
   func accepted(text: String) {
     #expect(PrivateAddress(text)?.description == text)
@@ -36,7 +36,8 @@ struct PrivateAddressTests {
       "fe80::1%eth0", "ff02::1", "::ffff:192.168.1.5", "::192.168.1.5", "::ffff:0.0.0.0",
       "localhost", "", " 10.0.0.1", "10.0.0.1 ", "10.1", "010.0.0.1", "10.00.0.1", "0012.0.0.1",
       "+10.0.0.1", "10.0.0.256", "10.0.0.1.", ".10.0.0.1", "10..0.0.1", "10.0.0.0.1", "0x0a000001",
-      "10.0.0.1:80", "[::1]", "::1%lo0", "fd00::1%lo0", "10.0.0.1\0", "*",
+      "10.0.0.1:80", "[::1]", "::1%lo0", "::1%", "fd00::1%lo0", "fd00::1%nosuchif",
+      "fd00::010.0.0.1", "fd00::10.0.0.1", "10.0.0.1\0", "*",
     ])
   func refused(text: String) {
     #expect(PrivateAddress(text) == nil)
@@ -280,8 +281,8 @@ final class ServerFixture: Sendable {
     var configuration = HTTPClient.Configuration(tlsConfiguration: try tls ?? self.tls())
     configuration.dnsOverride = [host: "127.0.0.1"]
     configuration.connectionPool.retryConnectionEstablishment = false
-    // Not `.singleton`, which uses Network.framework on macOS. That waits after a failed handshake
-    // instead of reporting it, and `xlc` does not use it either.
+    // Not `.singleton`, which uses Network.framework on macOS. `xlc` does not use that, and it seems
+    // to wait after a failed handshake instead of reporting it.
     let http = HTTPClient(
       eventLoopGroupProvider: .shared(MultiThreadedEventLoopGroup.singleton),
       configuration: configuration)
@@ -795,11 +796,12 @@ struct CoordinatorServerTests {
       old.minimumTLSVersion = .tlsv12
       old.maximumTLSVersion = .tlsv12
       for tls in [wrongPin, old, .makeClientConfiguration()] {
-        await #expect(throws: (any Error).self) {
+        // Any other error, such as a time limit, would not show that the certificate was refused.
+        await #expect(throws: NIOSSLError.self) {
           try await server.send("GET", "v1/jobs", tls: tls)
         }
       }
-      await #expect(throws: (any Error).self) {
+      await #expect(throws: NIOSSLExtraError.failedToValidateHostname) {
         try await server.send("GET", "v1/jobs", host: "other.internal")
       }
       #expect(try await server.send("GET", "v1/jobs").status == 200)
