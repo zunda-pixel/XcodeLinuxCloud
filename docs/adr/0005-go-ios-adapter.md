@@ -46,7 +46,7 @@ The MVP supports iOS 18 and later. Older versions use other code paths in go-ios
 
 - Run it as a child process with an argument array. Write options as `--name=value` and check bundle identifiers first, so that no value can turn into an option.
 - Name the device in every command through the variable `GO_IOS_UDID`, because other users can read arguments. Never start go-ios without it, or it picks the first device that it finds.
-- The owner installs it. The runner checks its version and SHA-256 digest at startup, and its OS user cannot change the file. It advertises the device test capability only for versions verified on a real device.
+- The owner installs it. The runner copies it into a private directory at startup, checks the SHA-256 digest of the copy, and starts only the copy. Nobody can then replace the program after the check. It advertises the device test capability only for versions verified on a real device.
 - Start it with an environment that contains only what it needs, because some variables change its listeners.
 - Give each job a private temporary directory with a size limit, and delete it with the job.
 - Never use `--log-output=-`, `--verbose`, or `--trace` for a job. The output of the test goes to a file of its own in that directory. A run that exceeds the size limit is stopped and ends as `infrastructureError`.
@@ -70,7 +70,7 @@ A run is complete only if all of these are true:
 | Not complete, but a test crashed as described below | `testsFailed` |
 | Anything else, including a `stalled` case without a failure, and a run in which every test was skipped | `infrastructureError` |
 
-The code under test can print a false summary. It could just as well contain tests that never fail, so this fools only its own author.
+A selected test that does not exist goes unnoticed, as with Xcode, unless it was the only one. The code under test can print a false summary. It could just as well contain tests that never fail, so this fools only its own author.
 
 **Unreadable reports.** go-ios 1.3.2 cannot read some reports of a test, such as an attachment without `userInfo` or the crash of the app under a UI test. It continues, and logs `Failed running Xctest` with `Unarchive:` at the end. If the numbers match, nothing important is missing, and the run counts. [Issue #41](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/41) tracks the fix in go-ios, which no release contains yet.
 
@@ -104,7 +104,7 @@ UI tests that choose their app themselves (`UseUITargetAppProvidedByTests`) are 
 
 Two things that go-ios leaves out without a word are refused before the upload and again on the runner:
 
-- **Swift Testing** ([issue #51](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/51)). go-ios does not run these tests, and neither its results nor the output mention them. A test bundle that links `Testing.framework` is refused, also if it contains other tests.
+- **Swift Testing** ([issue #51](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/51)). go-ios does not run these tests, and neither its results nor the output mention them. A test bundle that links `Testing.framework` or lists such tests is refused, also if it contains other tests.
 - **Single tests to skip** ([issue #50](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/50)). They run anyway. Skipping a whole class works.
 
 ### The file for go-ios
@@ -114,10 +114,12 @@ The runner writes a new `.xctestrun` file that contains only the checked setting
 ### Before and after a run
 
 - Refuse a locked iPhone, because it starts no app. go-ios would only say that it got no process ID.
-- List the installed apps first. Refuse the job and name the app if one has the bundle identifier of a bundle in the manifest, or a bundle name that equals the bundle name or file name of one. go-ios could otherwise test the wrong app. The installed app may also be the owner's own copy with real data. Never overwrite or remove an app that a job did not install.
+- List the installed apps first. Refuse the job and name the app if one has the bundle identifier of a bundle in the manifest, or the bundle name of one. The file name does not matter, because go-ios gets only the bundle name. go-ios could otherwise test the wrong app. The installed app may also be the owner's own copy with real data. Never overwrite or remove an app that a job did not install.
 - Refuse a job in which two bundles have the same `CFBundleName`, because go-ios could not tell them apart.
-- Install the bundles listed in the manifest. Then list the installed apps again, and continue only if exactly the expected bundle identifiers and names appeared. Start the test after that.
+- Install the bundles listed in the manifest. Then list the installed apps again, and continue only if exactly the expected bundle identifiers and names appeared and no other app is missing. Start the test after that.
 - After every run, uninstall every bundle that the job installed. That also ends its processes. Check both afterwards. A process that ran before the job with the same name does not count. This removes the data in their containers. Keychain items and changes outside the app may remain.
+- If an installation was stopped, watch the list of apps for ten more seconds before giving up the lease. The iPhone could still finish it. Whether it does is unknown.
+- The iPhone does not say who installed an app. If the program was killed and the owner has installed the same app since, the next start removes the copy of the owner. It names the apps while it does so.
 - Accept that a process is gone only if the process list is not empty and contains a process that always runs. Otherwise the device becomes unavailable. Read the whole list, because `ps --apps` leaves out the app that hosts the tests.
 - Check a removal in the list of apps. `uninstall` reports success also for an app that is not installed.
 

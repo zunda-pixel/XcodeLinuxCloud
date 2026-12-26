@@ -9,12 +9,21 @@ public struct GoIOS: Sendable {
   private let process: ChildProcess
   private let agentPort: UInt16
 
-  public enum Problem: Error, Hashable, Sendable {
+  public enum Problem: Error, Hashable, Sendable, CustomStringConvertible {
     /// The program is not the one that was tried with an iPhone.
     case unknownProgram
     case timedOut
     case tooMuchOutput
     case failed(String)
+
+    public var description: String {
+      switch self {
+      case .unknownProgram: "This is not go-ios 1.3.2 for Linux on x86_64."
+      case .timedOut: "The iPhone did not answer in time"
+      case .tooMuchOutput: "The tests or go-ios wrote too much output"
+      case .failed(let reason): reason
+      }
+    }
   }
 
   /// SHA-256 of `ios` from `go-ios-linux.zip` of release 1.3.2, for x86_64.
@@ -45,14 +54,27 @@ public struct GoIOS: Sendable {
     return environment
   }
 
-  /// Checks that the program is the known one. Call this once, before anything else.
-  public static func verify(_ executable: URL) throws {
+  /// Copies the program into a private directory and checks that the copy is the known one.
+  ///
+  /// Start only the copy. Somebody could replace the original after the check.
+  public static func verifiedCopy(of executable: URL, in directory: URL) throws -> URL {
     let file = try FileDescriptor.openForReading(executable.path(percentEncoded: false))
+    let copy = directory.appending(path: "ios")
+    let path = copy.path(percentEncoded: false)
+    try write(file, to: path)
+    guard chmod(path, 0o500) == 0 else { throw SystemError("Making go-ios executable") }
+    return copy
+  }
+
+  /// The new file is closed at the end. The system refuses to start a file that is open for writing.
+  private static func write(_ file: borrowing FileDescriptor, to path: String) throws {
+    let copy = try FileDescriptor.create(path)
     var hash = SHA256()
     while true {
       let part = try file.read(upTo: 1 << 20)
       if part.isEmpty { break }
       hash.update(data: part)
+      try copy.write(part)
     }
     guard ContentDigest(hash.finalize()).hexadecimal == digest else {
       throw Problem.unknownProgram
@@ -69,6 +91,13 @@ public struct GoIOS: Sendable {
       case identifier = "CFBundleIdentifier"
       case name = "CFBundleName"
     }
+
+    /// Any app on the iPhone chooses its own name. Comparing one with very many marks takes minutes.
+    init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      identifier = try container.decode(String.self, forKey: .identifier).bounded(to: 1000)
+      name = try container.decodeIfPresent(String.self, forKey: .name)?.bounded(to: 1000)
+    }
   }
 
   struct RunningProcess: Decodable, Hashable {
@@ -78,6 +107,12 @@ public struct GoIOS: Sendable {
     private enum CodingKeys: String, CodingKey {
       case name = "Name"
       case id = "Pid"
+    }
+
+    init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      name = try container.decode(String.self, forKey: .name).bounded(to: 1000)
+      id = try container.decode(Int.self, forKey: .id)
     }
   }
 
@@ -195,7 +230,7 @@ public struct GoIOS: Sendable {
   }
 
   /// The last error in the log, without the identifier of the iPhone.
-  private static func reason(in log: Data, udid: String) -> String {
+  static func reason(in log: Data, udid: String) -> String {
     struct Record: Decodable {
       let level: String
       let msg: String
@@ -208,7 +243,8 @@ public struct GoIOS: Sendable {
       return ""
     }
     let text = [record.msg, record.err ?? record.error].compactMap(\.self).joined(separator: ": ")
-    return ": " + (udid.isEmpty ? text : text.replacing(udid, with: "<iPhone>")).bounded(to: 500)
+    // Without the identifier, nothing could be hidden.
+    return udid.isEmpty ? "" : ": " + text.hidingIdentifier(udid).bounded(to: 500)
   }
 
   private func run(

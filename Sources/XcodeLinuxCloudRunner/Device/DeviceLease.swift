@@ -11,6 +11,12 @@ public final class DeviceLeases: Sendable {
 
   struct Lease: Codable, Hashable {
     var bundles: [BundleIdentifier]
+    /// The names of the programs in the apps. Their processes must be gone in the end.
+    var executables: Set<String>
+    /// The processes that ran before the job, so they do not belong to it.
+    var processesBefore: Set<Int>
+    /// Until this is true, the iPhone could still finish an installation that was stopped here.
+    var isInstalled = false
   }
 
   /// - Parameter directory: A private directory that survives a restart of the PC.
@@ -29,7 +35,15 @@ public final class DeviceLeases: Sendable {
   func lease(of udid: String) throws -> Lease? {
     let name = try name(udid)
     guard try FileDescriptor.exists(directory.path(name)) else { return nil }
-    return try JSONDecoder().decode(Lease.self, from: directory.read(name))
+    let data = try directory.read(name)
+    do { return try JSONDecoder().decode(Lease.self, from: data) } catch {
+      // The name of the file contains the identifier of the iPhone.
+      throw GoIOS.Problem.failed(
+        """
+        The file of the earlier job in \(directory.url.path(percentEncoded: false)) is damaged. \
+        Remove the apps of that job from the iPhone, and then delete the file
+        """)
+    }
   }
 
   /// Returns only after the lease is on the disk, so call this before the first installation.

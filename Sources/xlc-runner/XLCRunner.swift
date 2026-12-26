@@ -22,10 +22,16 @@ struct Test: AsyncParsableCommand {
     discussion: """
       Installs the apps of the tests, runs the tests, and removes the apps. Start it in namespaces of \
       its own. go-ios opens ports without a password, and must not keep running if this program is \
-      killed:
+      killed. The capabilities are only needed to set up the network:
 
         unshare --user --map-current-user --keep-caps --net --pid --fork --kill-child \\
-          --mount-proc sh -c 'ip link set lo up && exec xlc-runner test "$@"' sh ...
+          --mount-proc sh -c 'ip link set lo up && exec setpriv --inh-caps=-all \\
+          --ambient-caps=-all --bounding-set=-all xlc-runner test "$@"' sh ...
+
+      This protects only the ports. A program that takes over go-ios could still reach other programs \
+      of your account through their sockets. End the command with Ctrl-C or with a signal to \
+      xlc-runner itself, because unshare ignores signals. If the terminal is closed, the apps stay on \
+      the iPhone until the next start.
 
       If more than one iPhone is connected, name one in the variable GO_IOS_UDID. The developer disk \
       image has to be mounted already.
@@ -56,17 +62,26 @@ struct Test: AsyncParsableCommand {
         iPhone. See "xlc-runner test --help".
         """)
     }
-    let program = URL(filePath: goIOS)
-    try GoIOS.verify(program)
     let products = try Products(at: URL(filePath: path))
+    try checkLog()
     let directories = try Directories()
     defer { directories.remove() }
+    let program = try GoIOS.verifiedCopy(of: URL(filePath: goIOS), in: directories.program)
 
     let task = Task { try await run(products, program, directories) }
-    let result = try await withSignals(cancelling: task) { try await task.value }
-    try report(result)
-    try saveLog(directories)
-    if let problem = result.deviceProblem { warn("Warning: \(problem)") }
+    let result: DeviceTestRun.Result
+    do { result = try await withSignals(cancelling: task) { try await task.value } } catch let error
+      where error is DeviceUnavailable || error is GoIOS.Problem
+    {
+      warn("Error: \("\(error)".neutralizedForTerminal)")
+      throw ExitCode(CommandStatus.unavailable)
+    }
+    // The most important first. Everything after it can fail, and a failure of the output ends this
+    // process at once.
+    if let problem = result.deviceProblem { warn("Warning: \(problem.neutralizedForTerminal)") }
+    saveLog(directories)
+    directories.remove()
+    report(result)
     let code = CommandStatus.code(for: result.conclusion.outcome)
     if code != 0 { throw ExitCode(code) }
   }
@@ -79,9 +94,11 @@ struct Test: AsyncParsableCommand {
     let agent = TunnelAgent(executable: program, udid: udid, directory: directories.agent)
     let goIOS = GoIOS(executable: program, udid: udid, directory: directories.work)
     return try await agent.withTunnel {
-      if let problem = await DeviceTestRun.recover(goIOS, leases: leases) {
-        throw DeviceUnavailable(description: problem)
+      let problem = try await DeviceTestRun.recover(goIOS, leases: leases) { bundles in
+        let names = bundles.map(\.string).joined(separator: ", ")
+        warn("Removing what an earlier run left on the iPhone: \(names)")
       }
+      if let problem { throw DeviceUnavailable(description: problem) }
       return await DeviceTestRun(
         goIOS: goIOS, artifact: products.directory, manifest: products.manifest,
         directory: directories.run, leases: leases,
@@ -107,7 +124,7 @@ struct Test: AsyncParsableCommand {
     return device
   }
 
-  private func report(_ result: DeviceTestRun.Result) throws {
+  private func report(_ result: DeviceTestRun.Result) {
     for test in result.report.cases {
       let name = "\(test.className).\(test.methodName)".neutralizedForTerminal
       let time = test.seconds.formatted(.number.precision(.fractionLength(3)))
@@ -122,14 +139,33 @@ struct Test: AsyncParsableCommand {
     show("Result: \(result.conclusion.outcome.rawValue)\(reason)")
   }
 
-  private func saveLog(_ directories: Directories) throws {
+  /// Before the run, so that nobody waits for a result that cannot be saved.
+  private func checkLog() throws {
+    guard let log else { return }
+    let url = URL(filePath: log)
+    guard !FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else {
+      throw UsageError("The file for the log exists already.")
+    }
+    let directory = url.deletingLastPathComponent().path(percentEncoded: false)
+    guard FileManager.default.isWritableFile(atPath: directory) else {
+      throw UsageError("The file for the log cannot be created.")
+    }
+  }
+
+  /// A problem here does not change the result of the tests.
+  private func saveLog(_ directories: Directories) {
     guard let log else { return }
     let source = directories.run.appending(path: "tests.log")
     guard FileManager.default.fileExists(atPath: source.path(percentEncoded: false)) else {
       warn("The tests did not start, so there is no log.")
       return
     }
-    try FileManager.default.moveItem(at: source, to: URL(filePath: log))
+    do {
+      // It can contain secrets, and go-ios lets everybody read it.
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o600], ofItemAtPath: source.path(percentEncoded: false))
+      try FileManager.default.moveItem(at: source, to: URL(filePath: log))
+    } catch { warn("Warning: The log could not be saved: \(error)") }
   }
 }
 
@@ -158,6 +194,7 @@ private struct Directories: Sendable {
   var work: URL { current.appending(path: "work") }
   var agent: URL { current.appending(path: "agent") }
   var run: URL { current.appending(path: "run") }
+  var program: URL { current.appending(path: "program") }
 
   init() throws {
     let environment = ProcessInfo.processInfo.environment
@@ -174,7 +211,7 @@ private struct Directories: Sendable {
     self.leases = try DeviceLeases(directory: leases)
     current = root.appending(path: "current")
     remove()
-    for directory in [current, work, agent, run] {
+    for directory in [current, work, agent, run, program] {
       try FileManager.default.createDirectory(
         at: directory, withIntermediateDirectories: false, attributes: isPrivate)
     }

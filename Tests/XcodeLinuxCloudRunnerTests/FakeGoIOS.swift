@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 import XcodeLinuxCloudCore
 
 @testable import XcodeLinuxCloudRunner
@@ -30,9 +31,27 @@ final class FakeGoIOS: Sendable {
       .write(to: executable, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes(
       [.posixPermissions: 0o700], ofItemAtPath: executable.path())
+    try waitUntilExecutable()
   }
 
   deinit { try? FileManager.default.removeItem(at: root) }
+
+  /// Another test that starts a program at the same moment gives it a copy of our open file for a
+  /// short time. Until then, the system refuses to start the script.
+  private func waitUntilExecutable() throws {
+    for _ in 0..<100 {
+      let process = Process()
+      process.executableURL = executable
+      process.environment = [:]
+      do {
+        try process.run()
+        while process.isRunning { usleep(1000) }
+        try write("calls", "")
+        return
+      } catch { usleep(10_000) }
+    }
+    Issue.record("The script cannot be started")
+  }
 
   static func tunnel(_ address: String) -> String {
     #"[{"address":"\#(address)","rsdPort":61337,"udid":"\#(udid)","userspaceTun":true}]"#
@@ -64,6 +83,7 @@ final class FakeGoIOS: Sendable {
   private static let script = #"""
     #!/bin/sh
     S='STATE'
+    if [ $# = 0 ]; then exit; fi
     echo "$*" >> "$S/calls"
     env | sort > "$S/environment"
     fail() { echo "{\"level\":\"ERROR\",\"msg\":\"$1\",\"err\":\"for $GO_IOS_UDID\"}" >&2; exit 1; }

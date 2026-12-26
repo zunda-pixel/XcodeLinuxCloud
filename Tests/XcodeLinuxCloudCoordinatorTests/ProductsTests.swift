@@ -233,8 +233,10 @@ struct ProductsTests {
     let bundle = "\(ProductsFixture.runner)/PlugIns/AppUITests.xctest"
     try fixture.write("\(bundle)/AppUITests", Data("@rpath/XCTest.framework/XCTest\0".utf8))
     #expect(throws: Never.self) { try Products(at: fixture.root) }
-    try fixture.write("\(bundle)/AppUITests", Data("@rpath/Testing.framework/Testing\0".utf8))
-    fixture.expectProblem(.usesSwiftTesting(try RelativePath(bundle)))
+    for name in ["@rpath/Testing.framework/Testing", "__swift5_tests"] {
+      try fixture.write("\(bundle)/AppUITests", Data("text\(name)\0".utf8))
+      fixture.expectProblem(.usesSwiftTesting(try RelativePath(bundle)))
+    }
   }
 
   @Test("Too many files are noticed without reading them all")

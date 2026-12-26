@@ -24,6 +24,7 @@ struct DeviceTestRunTests {
       manifest: artifact.manifest, directory: fake.root.appending(path: "run"), leases: leases,
       limits: limits)
     run.pauseAfterLoss = .zero
+    run.settlingTime = .milliseconds(500)
     return run
   }
 
@@ -35,6 +36,8 @@ struct DeviceTestRunTests {
 
   @Test("The apps are installed, tested, and removed")
   func success() async throws {
+    // The lease has to be on the disk before the first installation.
+    try fake.before("install", "ls \"$S\"/../leases | grep -c lease >> \"$S/leases\"")
     try fake.before(
       "runxctest", "cp \"$S\"/../leases/lease-* \"$S/lease\"; cp \"$S/installed\" \"$S/during\"")
     let run = try run()
@@ -55,6 +58,11 @@ struct DeviceTestRunTests {
         "uninstall", "apps", "ps",
       ])
     #expect(fake.read("during").split(separator: "\n").count == 3)
+    #expect(fake.read("leases") == "1\n1\n")
+    #expect(
+      fake.read("calls").split(separator: "\n").allSatisfy {
+        $0.hasSuffix(" --tunnel-info-port=28100")
+      })
     #expect(
       try JSONDecoder().decode(DeviceLeases.Lease.self, from: Data(fake.read("lease").utf8))
         .bundles.map(\.string) == [FakeGoIOS.app, FakeGoIOS.runner])
@@ -142,6 +150,98 @@ struct DeviceTestRunTests {
           .infrastructureError, reason: "go-ios install failed: no space: for <iPhone>"))
     #expect(!fake.calls.contains("runxctest"))
     try expectClean(result)
+  }
+
+  @Test("An app that arrives after the installation was stopped is removed too")
+  func lateInstallation() async throws {
+    try fake.before(
+      "install",
+      """
+      case $2 in *Runner.app)
+        (sleep 0.7; echo "com.example.App App" >> "$S/installed") > /dev/null 2>&1 &
+        fail 'stopped' ;;
+      esac
+      """)
+    let result = try await run().run()
+    #expect(result.conclusion.outcome == .infrastructureError)
+    try await Task.sleep(for: .milliseconds(500))
+    try expectClean(result)
+  }
+
+  @Test("Tests do not start if the installation replaced an app of the owner")
+  func replacedApp() async throws {
+    try fake.before(
+      "install", "grep -v Other \"$S/installed\" > \"$S/rest\"; mv \"$S/rest\" \"$S/installed\"")
+    let result = try await run().run()
+    #expect(result.conclusion.outcome == .infrastructureError)
+    #expect(!fake.calls.contains("runxctest"))
+  }
+
+  @Test("Tests do not start if an installed app has another name than expected")
+  func unexpectedName() async throws {
+    try fake.before(
+      "install",
+      """
+      case $2 in */App.app) echo 'com.example.App New' >> "$S/installed"; exit ;; esac
+      """)
+    let result = try await run().run()
+    #expect(result.conclusion.outcome == .infrastructureError)
+    #expect(!fake.calls.contains("runxctest"))
+    try expectClean(result)
+  }
+
+  @Test("A cancellation counts while the connection is checked")
+  func cancellationDuringCheck() async throws {
+    try fake.before("runxctest", "echo > \"$S/started\"")
+    try fake.write(
+      "result", GoIOSTestOutputTests.suites(GoIOSTestOutputTests.test("testCrashes", "")))
+    try fake.write("log", GoIOSTestOutputTests.lostConnection)
+    try fake.write("tests", "")
+    var run = try run()
+    run.pauseAfterLoss = .seconds(50)
+    let task = Task { [run] in await run.run() }
+    while fake.read("started").isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+    try await Task.sleep(for: .milliseconds(500))
+    task.cancel()
+    let result = await task.value
+    #expect(result.conclusion == JobConclusion(.cancelled))
+    try expectClean(result)
+  }
+
+  @Test("Recovery can be cancelled, and a damaged lease is explained")
+  func recoveryProblems() async throws {
+    try leases.take(
+      .init(bundles: [BundleIdentifier(FakeGoIOS.app)!], executables: [], processesBefore: []),
+      of: FakeGoIOS.udid)
+    try fake.before("apps", "echo > \"$S/started\"; exec sleep 60")
+    let (goIOS, leases) = (fake.goIOS(), leases)
+    let task = Task { try await DeviceTestRun.recover(goIOS, leases: leases) }
+    while fake.read("started").isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+    let start = ContinuousClock.now
+    task.cancel()
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(ContinuousClock.now - start < .seconds(5))
+    #expect(try leases.lease(of: FakeGoIOS.udid) != nil)
+
+    try Data("{".utf8).write(
+      to: fake.root.appending(path: "leases/lease-\(FakeGoIOS.udid).json"))
+    let problem = try await DeviceTestRun.recover(goIOS, leases: leases)
+    #expect(problem?.contains("damaged") == true)
+    #expect(problem?.contains(FakeGoIOS.udid) == false)
+  }
+
+  @Test("Every form of the identifier is hidden, and hostile names take no time")
+  func hostileDevice() async throws {
+    let form = FakeGoIOS.udid.lowercased()
+    try fake.before("install", "fail 'no space on \(form)'")
+    let result = try await run().run()
+    #expect(result.conclusion.reason == "go-ios install failed: no space on <iPhone>: for <iPhone>")
+    try fake.before("install", "")
+    let marks = String(repeating: "\u{301}\u{316}", count: 100_000)
+    try fake.write("installed", "com.example.Other a\(marks)\n")
+    let start = ContinuousClock.now
+    #expect(try await fake.goIOS().apps(timeout: .seconds(10)).count == 1)
+    #expect(ContinuousClock.now - start < .seconds(5))
   }
 
   @Test("Tests do not start if something else was installed at the same time")
@@ -264,12 +364,13 @@ struct DeviceTestRunTests {
     #expect(result.deviceProblem?.contains("still on the iPhone") == true)
     #expect(try leases.lease(of: FakeGoIOS.udid) != nil)
 
-    #expect(await DeviceTestRun.recover(fake.goIOS(), leases: leases, limit: .seconds(2)) != nil)
+    #expect(
+      try await DeviceTestRun.recover(fake.goIOS(), leases: leases, limit: .seconds(2)) != nil)
     try fake.before("uninstall", "")
-    #expect(await DeviceTestRun.recover(fake.goIOS(), leases: leases) == nil)
+    #expect(try await DeviceTestRun.recover(fake.goIOS(), leases: leases) == nil)
     try expectClean(result.withoutProblem)
     // Without a lease, nothing is removed.
-    #expect(await DeviceTestRun.recover(fake.goIOS(), leases: leases) == nil)
+    #expect(try await DeviceTestRun.recover(fake.goIOS(), leases: leases) == nil)
   }
 
   @Test("A program of the job that keeps running makes the iPhone unavailable")
@@ -281,7 +382,14 @@ struct DeviceTestRunTests {
     ).run()
     #expect(result.conclusion == JobConclusion(.passed))
     #expect(result.deviceProblem?.contains("still running") == true)
+    // The next start has to notice it too. Otherwise the process would look like one of the owner.
+    #expect(
+      try await DeviceTestRun.recover(fake.goIOS(), leases: leases, limit: .seconds(2))?
+        .contains("still running") == true)
     #expect(try leases.lease(of: FakeGoIOS.udid) != nil)
+    try fake.write("running", "1 SpringBoard\n7 App\n")
+    #expect(try await DeviceTestRun.recover(fake.goIOS(), leases: leases) == nil)
+    try expectClean(result.withoutProblem)
   }
 
   @Test("Only one process can hold the leases, and only the known program is accepted")
@@ -289,7 +397,9 @@ struct DeviceTestRunTests {
     #expect(throws: (any Error).self) {
       try DeviceLeases(directory: fake.root.appending(path: "leases"))
     }
-    #expect(throws: GoIOS.Problem.unknownProgram) { try GoIOS.verify(fake.executable) }
+    #expect(throws: GoIOS.Problem.unknownProgram) {
+      try GoIOS.verifiedCopy(of: fake.executable, in: fake.root.appending(path: "work"))
+    }
   }
 
   @Test("The tunnel exists only during the operation")
@@ -303,6 +413,24 @@ struct DeviceTestRunTests {
     try await agent.withTunnel { #expect(!fake.read("tunnel").isEmpty) }
     #expect(fake.read("tunnel").isEmpty)
     #expect(!fake.read("calls").contains(FakeGoIOS.udid))
+  }
+
+  @Test("If the agent ends at once, its reason is known without waiting")
+  func failedAgent() async throws {
+    try FileManager.default.removeItem(at: fake.root.appending(path: "state/tunnel"))
+    try fake.before(
+      "tunnel", "if [ $2 = start ]; then echo \"$*\" > \"$S/start\"; fail 'address in use'; fi")
+    let agent = TunnelAgent(
+      executable: fake.executable, udid: FakeGoIOS.udid,
+      directory: fake.root.appending(path: "work"))
+    await #expect(
+      throws: GoIOS.Problem.failed(
+        "The tunnel to the iPhone ended at once: address in use: for <iPhone>")
+    ) {
+      try await agent.withTunnel { Issue.record("There is no tunnel") }
+    }
+    // Without this option it would need root and create a network interface.
+    #expect(fake.read("start").contains(" --userspace "))
   }
 
   @Test("An agent that finds no iPhone is ended")

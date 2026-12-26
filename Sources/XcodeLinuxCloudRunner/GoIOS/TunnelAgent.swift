@@ -24,18 +24,24 @@ public struct TunnelAgent: Sendable {
   public func withTunnel<Result: Sendable>(
     timeout: Duration = .seconds(30), _ operation: @Sendable () async throws -> Result
   ) async throws -> Result {
+    let state = AgentState()
     let agent = Task {
       // `tunnel stopagent` ignores the port (issue #45), so only a signal ends the agent.
-      try await process.run(
-        [
-          "tunnel", "start", "--userspace", "--tunnel-info-port=\(port)",
-          "--pair-record-path=\(directory.path(percentEncoded: false))",
-        ],
-        output: directory.appending(path: "agent.out"),
-        log: directory.appending(path: "agent.log"), timeout: .seconds(365 * 24 * 60 * 60))
+      let ending: Swift.Result<ProcessEnding, any Error>
+      do {
+        ending = .success(
+          try await process.run(
+            [
+              "tunnel", "start", "--userspace", "--tunnel-info-port=\(port)",
+              "--pair-record-path=\(directory.path(percentEncoded: false))",
+            ],
+            output: directory.appending(path: "agent.out"),
+            log: directory.appending(path: "agent.log"), timeout: .seconds(365 * 24 * 60 * 60)))
+      } catch { ending = .failure(error) }
+      await state.end(ending)
     }
     do {
-      try await waitUntilReady(ContinuousClock.now + timeout)
+      try await waitUntilReady(state, ContinuousClock.now + timeout)
       let result = try await operation()
       await end(agent)
       return result
@@ -45,13 +51,29 @@ public struct TunnelAgent: Sendable {
     }
   }
 
-  private func end(_ agent: Task<ProcessEnding, any Error>) async {
-    agent.cancel()
-    _ = await agent.result
+  private func reason(for ending: ProcessEnding) -> String {
+    let log = (try? Data(contentsOf: directory.appending(path: "agent.log"))) ?? Data()
+    let reason = GoIOS.reason(in: log, udid: goIOS.udid)
+    return reason.isEmpty ? " (\(ending))" : reason
   }
 
-  private func waitUntilReady(_ deadline: ContinuousClock.Instant) async throws {
+  private func end(_ agent: Task<Void, Never>) async {
+    agent.cancel()
+    await agent.value
+  }
+
+  private actor AgentState {
+    private(set) var ending: Swift.Result<ProcessEnding, any Error>?
+    func end(_ ending: Swift.Result<ProcessEnding, any Error>) { self.ending = ending }
+  }
+
+  private func waitUntilReady(
+    _ state: AgentState, _ deadline: ContinuousClock.Instant
+  ) async throws {
     while ContinuousClock.now < deadline {
+      if let ending = try await state.ending?.get() {
+        throw GoIOS.Problem.failed("The tunnel to the iPhone ended at once\(reason(for: ending))")
+      }
       // An error means that the agent does not answer yet.
       let tunnel = try? await goIOS.tunnel(timeout: .seconds(5))
       try Task.checkCancellation()
