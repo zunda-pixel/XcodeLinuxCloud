@@ -461,6 +461,9 @@ public actor Store {
     guard (0...limits.logBytes).contains(size) else { throw StoreError.limitReached(.resultSize) }
     _ = try job(reference, of: runner)
     try reserveResults(size)
+    // Other uploads have to know about it before it arrives.
+    reservedBytes += size
+    defer { reservedBytes -= size }
     let temporary = results.temporaryFile()
     do {
       _ = try await Self.receive(body, digest: nil, size: size, path: temporary.path, now: now)

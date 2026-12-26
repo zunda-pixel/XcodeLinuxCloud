@@ -107,34 +107,21 @@ actor RunnerDesk {
       }
     }
     if result.assignment == nil {
-      result.assignment = try await assign(to: runner, poll.capabilities, active: jobs)
+      result.assignment = try await assign(to: runner, poll.capabilities)
     }
     return result
   }
 
   private func assign(
-    to runner: RunnerID, _ capabilities: RunnerCapabilities, active: [(StoredJob, Job.Attempt)]
+    to runner: RunnerID, _ capabilities: RunnerCapabilities
   ) async throws -> RunnerInstructions.Assignment? {
-    // The runner may not know yet that a device has a job.
-    let occupied = Set(active.map(\.1).filter { $0.runner == runner }.map(\.placement))
-    var free = capabilities
-    free.devices.removeAll { occupied.contains(.device($0.id)) }
-    for stored in await store.queuedJobs() {
-      guard let placement = stored.job.request.placement(on: free) else { continue }
-      do {
-        let attempt = try await store.update(stored.id) {
-          try $0.assign(to: runner, placement: placement)
-        }
-        logger.info(
-          "Gave a job to a runner",
-          metadata: ["job": "\(stored.id)", "attempt": "\(attempt.number)", "runner": "\(runner)"])
-        return assignment(stored, attempt)
-      } catch is Job.TransitionError {
-        // The user has just cancelled it, or another runner was faster.
-        continue
-      }
+    guard let (stored, attempt) = try await store.assignNextJob(to: runner, capabilities) else {
+      return nil
     }
-    return nil
+    logger.info(
+      "Gave a job to a runner",
+      metadata: ["job": "\(stored.id)", "attempt": "\(attempt.number)", "runner": "\(runner)"])
+    return assignment(stored, attempt)
   }
 
   private func assignment(
@@ -223,6 +210,26 @@ extension Store {
       case .queued, .finished: nil
       }
     }
+  }
+
+  /// Gives the oldest job that fits to a free device of the runner.
+  ///
+  /// This happens in one step. With a pause between the look at the devices and the assignment, two
+  /// questions at the same time could both see a free device.
+  fileprivate func assignNextJob(
+    to runner: RunnerID, _ capabilities: RunnerCapabilities
+  ) throws -> ActiveJob? {
+    // The runner may not know yet that a device has a job.
+    let occupied = Set(
+      activeJobs().map(\.attempt).filter { $0.runner == runner }.map(\.placement))
+    var free = capabilities
+    free.devices.removeAll { occupied.contains(.device($0.id)) }
+    for stored in queuedJobs() {
+      guard let placement = stored.job.request.placement(on: free) else { continue }
+      let attempt = try update(stored.id) { try $0.assign(to: runner, placement: placement) }
+      return (stored, attempt)
+    }
+    return nil
   }
 
   fileprivate func queuedJobs() -> [StoredJob] {

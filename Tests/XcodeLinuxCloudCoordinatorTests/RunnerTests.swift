@@ -251,6 +251,23 @@ struct RunnerTests {
     }
   }
 
+  @Test("Many questions at once do not give two jobs to one device")
+  func simultaneousQuestions() async throws {
+    try await withFixture { fixture in
+      for _ in 0..<3 { _ = try await fixture.submit() }
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      try await withThrowingTaskGroup { group in
+        for _ in 0..<20 {
+          group.addTask { _ = try await runner.instructions(fixture.poll()) }
+        }
+        try await group.waitForAll()
+      }
+      let states = await fixture.store.jobs(of: fixture.client).map(\.job.state)
+      #expect(states.filter { $0 != .queued }.count == 1)
+    }
+  }
+
   @Test("If the answer with a job gets lost, the next one contains the same attempt")
   func lostAnswer() async throws {
     try await withFixture { fixture in
@@ -505,6 +522,38 @@ struct RunnerTests {
       // The new job replaces the old one.
       _ = try await fixture.submit()
       #expect(try FileManager.default.contentsOfDirectory(atPath: results).isEmpty)
+    }
+  }
+
+  @Test("A log that is still arriving counts as used space")
+  func reservedSpace() async throws {
+    try await withFixture { fixture in
+      _ = try await fixture.submit()
+      let runner = RunnerID()
+      let store = try Store(
+        directory: fixture.root.appending(path: "small"), limits: StoreFixture.limits,
+        now: fixture.now, freeBytes: { 1500 + StoreFixture.block * 4 })
+      _ = try await RunnerFixture.upload(to: store, fixture.client)
+      let job = try await store.submit(
+        JobRequest(work: .iOSDeviceTests(artifact: fixture.artifact, deviceRequirements: [:])),
+        from: fixture.client)
+      _ = try await store.update(job.id) {
+        try $0.assign(to: runner, placement: .device(fixture.device))
+      }
+      let attempt = AttemptReference(job: job.id, number: 1)
+      let size = StoreFixture.block * 3
+      let (body, continuation) = AsyncStream<Data>.makeStream()
+      let first = Task {
+        try await store.saveLog(size: size, of: attempt, from: runner, body: body)
+      }
+      try await Task.sleep(for: .milliseconds(100))
+      await #expect(throws: StoreError.limitReached(.freeSpace)) {
+        try await store.saveLog(
+          size: size, of: attempt, from: runner, body: AsyncStream<Data> { _ in })
+      }
+      continuation.finish()
+      await #expect(throws: StoreError.sizeMismatch) { try await first.value }
+      try await store.saveReport(Self.report, of: attempt, from: runner)
     }
   }
 
