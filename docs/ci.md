@@ -5,7 +5,7 @@
 | Job | Runner | Checks |
 | --- | --- | --- |
 | Format | Ubuntu, Swift container | `swift format lint --strict` |
-| Linux | Ubuntu, Swift container | Swift version, build, and tests |
+| Linux | Ubuntu, Swift container | Swift version, build, and tests, one after another because the machine is slow |
 | Workflows | Ubuntu | `actionlint`, `zizmor`, and the list of allowed runners |
 | Required checks | Ubuntu | Succeeds only if all the others did |
 

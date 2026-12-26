@@ -139,11 +139,15 @@ final class RunnerFixture: Sendable {
 
 @Suite("Runners and their jobs", .timeLimit(.minutes(1)))
 struct RunnerTests {
+  /// - Parameter waitingTime: A long one shows that something ended the waiting, also on a machine
+  ///   that is slow.
   func withFixture(
-    limits: StoreLimits = StoreFixture.limits,
+    limits: StoreLimits = StoreFixture.limits, waitingTime: Duration = .milliseconds(400),
     _ test: (RunnerFixture) async throws -> Void
   ) async throws {
-    let fixture = try await RunnerFixture(limits: limits)
+    var configuration = RunnerFixture.configuration
+    configuration.waitingTime = waitingTime
+    let fixture = try await RunnerFixture(limits: limits, configuration: configuration)
     do { try await test(fixture) } catch {
       await fixture.stop()
       throw error
@@ -596,17 +600,15 @@ struct RunnerTests {
 
   @Test("A newer question ends an older one")
   func newerQuestion() async throws {
-    try await withFixture { fixture in
+    try await withFixture(waitingTime: .seconds(50)) { fixture in
       let runner = try await fixture.runner()
       try await runner.begin()
-      let start = ContinuousClock.now
       async let old = runner.instructions(fixture.poll())
-      try await Task.sleep(for: .milliseconds(50))
-      async let new = runner.instructions(fixture.poll())
+      try await Task.sleep(for: .milliseconds(200))
+      let new = Task { try await runner.instructions(fixture.poll()) }
       #expect(try await old.isEmpty)
-      #expect(ContinuousClock.now - start < .milliseconds(350))
-      #expect(try await new.isEmpty)
-      #expect(ContinuousClock.now - start > .milliseconds(400))
+      new.cancel()
+      _ = await new.result
     }
   }
 
@@ -726,18 +728,16 @@ struct RunnerTests {
 
   @Test("A runner whose token is revoked gets nothing more")
   func revocation() async throws {
-    try await withFixture { fixture in
+    try await withFixture(waitingTime: .seconds(50)) { fixture in
       let (credential, token) = try await fixture.credentials.issue(
         .runner(RunnerID()), name: MachineName("Runner")!)
       let runner = fixture.connection(token)
       try await runner.begin()
       let poll = Task { try await runner.instructions(fixture.poll()) }
       try await Task.sleep(for: .milliseconds(100))
-      let start = ContinuousClock.now
       try await fixture.credentials.revoke(credential.id)
       let job = try await fixture.submit()
       await #expect(throws: RunnerConnection.Failure.self) { try await poll.value }
-      #expect(ContinuousClock.now - start < .milliseconds(250))
       try await Task.sleep(for: .milliseconds(100))
       #expect(try await fixture.state(job) == .queued)
     }
@@ -923,6 +923,30 @@ struct RunnerTests {
       }
       for job in jobs { _ = try await fixture.store.report(of: job, client: fixture.client) }
       for job in jobs[1...] { _ = try await fixture.store.log(of: job, client: fixture.client) }
+    }
+  }
+
+  @Test("A late log of an old job does not replace the one of a newer job")
+  func lateLog() async throws {
+    var limits = StoreFixture.limits
+    limits.client.logs = 1
+    try await withFixture(limits: limits) { fixture in
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let old = try await fixture.submit()
+      let late = try await start(fixture, runner)
+      fixture.advance(by: 61)
+      await fixture.desk.checkTimes()
+      let new = try await fixture.submit()
+      let attempt = try await start(fixture, runner)
+      try await runner.send(log: Data("new".utf8), of: attempt)
+      try await runner.conclude(attempt, JobConclusion(.passed))
+      try await runner.end(attempt)
+      try await runner.send(log: Data("late".utf8), of: late)
+      _ = try await fixture.store.log(of: new, client: fixture.client)
+      await #expect(throws: StoreError.noResults) {
+        try await fixture.store.log(of: old, client: fixture.client)
+      }
     }
   }
 

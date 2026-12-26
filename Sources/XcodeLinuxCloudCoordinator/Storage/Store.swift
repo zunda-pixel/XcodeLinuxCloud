@@ -485,7 +485,7 @@ public actor Store {
         return
       }
       try results.publishLog(temporaryName: temporary.name, of: stored.id)
-      removeOldLogs(of: client, except: stored.id)
+      removeOldLogs(of: client)
     } catch {
       results.discard(temporaryName: temporary.name)
       throw error
@@ -493,11 +493,12 @@ public actor Store {
   }
 
   /// Keeps the space for the output of old tests small. The results themselves stay.
-  private func removeOldLogs(of client: ClientID, except job: JobID) {
-    let jobs = jobDirectory.records.values
-      .filter { $0.client == client && $0.isFinished && $0.id != job }
-      .sorted { ($0.finishedAt ?? .distantPast) > ($1.finishedAt ?? .distantPast) }
-    for old in jobs.dropFirst(limits.client.logs - 1) {
+  ///
+  /// A late log can belong to an old job. Then it goes, and not the log of a newer one.
+  private func removeOldLogs(of client: ClientID) {
+    let jobs = jobDirectory.records.values.filter { $0.client == client && $0.attempt != nil }
+      .sorted { ($0.finishedAt ?? .distantFuture) > ($1.finishedAt ?? .distantFuture) }
+    for old in jobs.dropFirst(limits.client.logs) {
       // The next log tries again.
       try? results.remove(.log, of: old.id)
     }
