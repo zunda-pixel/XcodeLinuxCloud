@@ -37,7 +37,7 @@ struct ChildProcess: Sendable {
       .takeHandle()
     process.standardError = try FileDescriptor.create(log.path(percentEncoded: false)).takeHandle()
     try Task.checkCancellation()
-    try Self.withoutBlockedSignals { try process.run() }
+    try Self.start(process)
 
     // Asking again and again instead of waiting for a callback, because the time and the size have
     // to be checked anyway.
@@ -57,15 +57,23 @@ struct ChildProcess: Sendable {
       ? .exited(process.terminationStatus) : .signalled(process.terminationStatus)
   }
 
-  /// On Linux, the program inherits the blocked signals of this thread, and the threads of tasks block
-  /// SIGTERM. Remove this together with issue #49.
-  private static func withoutBlockedSignals(_ operation: () throws -> Void) rethrows {
-    var none = sigset_t()
-    var previous = sigset_t()
-    sigemptyset(&none)
-    pthread_sigmask(SIG_SETMASK, &none, &previous)
-    defer { pthread_sigmask(SIG_SETMASK, &previous, nil) }
-    try operation()
+  private static let startLock = NSLock()
+
+  /// Every program has to start here, because of two bugs of Foundation on Linux.
+  ///
+  /// - One at a time. Otherwise a program can inherit the socket that reports the end of another one,
+  ///   which then seems to run for as long as this one does. Remove the lock together with issue #56.
+  /// - The program inherits the blocked signals of this thread, and the threads of tasks block SIGTERM.
+  ///   Remove this together with issue #49.
+  static func start(_ process: Process) throws {
+    try startLock.withLock {
+      var none = sigset_t()
+      var previous = sigset_t()
+      sigemptyset(&none)
+      pthread_sigmask(SIG_SETMASK, &none, &previous)
+      defer { pthread_sigmask(SIG_SETMASK, &previous, nil) }
+      try process.run()
+    }
   }
 
   /// Also waits if the task is cancelled. Otherwise the program could still use the iPhone.

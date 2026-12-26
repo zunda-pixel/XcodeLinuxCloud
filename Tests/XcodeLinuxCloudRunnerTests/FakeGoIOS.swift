@@ -46,7 +46,7 @@ final class FakeGoIOS: Sendable {
       process.executableURL = executable
       process.environment = [:]
       do {
-        try process.run()
+        try ChildProcess.start(process)
         while process.isRunning { usleep(1000) }
         try write("calls", "")
         return
