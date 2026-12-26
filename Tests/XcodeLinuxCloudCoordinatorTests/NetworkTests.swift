@@ -279,7 +279,11 @@ final class ServerFixture: Sendable {
     var configuration = HTTPClient.Configuration(tlsConfiguration: try tls ?? self.tls())
     configuration.dnsOverride = [host: "127.0.0.1"]
     configuration.connectionPool.retryConnectionEstablishment = false
-    let http = HTTPClient(eventLoopGroupProvider: .singleton, configuration: configuration)
+    // Not `.singleton`, which uses Network.framework on macOS. That waits after a failed handshake
+    // instead of reporting it, and `xlc` does not use it either.
+    let http = HTTPClient(
+      eventLoopGroupProvider: .shared(MultiThreadedEventLoopGroup.singleton),
+      configuration: configuration)
     var request = HTTPClientRequest(url: "https://\(host):\(port)/\(path)")
     request.method = .init(rawValue: method)
     for value in authorization ?? ["Bearer \(token.text)"] {
