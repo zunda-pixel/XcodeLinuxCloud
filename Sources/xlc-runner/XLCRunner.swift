@@ -64,7 +64,7 @@ struct Test: AsyncParsableCommand {
 
     let task = Task { try await run(products, program, directories) }
     let result: DeviceTestRun.Result
-    do { result = try await withSignals(cancelling: task) { try await task.value } } catch let error
+    do { result = try await withSignals(cancelling: task) } catch let error
       where error is DeviceUnavailable || error is GoIOS.Problem
     {
       warn("Error: \("\(error)".neutralizedForTerminal)")
@@ -75,7 +75,7 @@ struct Test: AsyncParsableCommand {
     if let problem = result.deviceProblem { warn("Warning: \(problem.neutralizedForTerminal)") }
     saveLog(directories)
     directories.remove()
-    report(result)
+    showResults(result.report, result.conclusion)
     let code = CommandStatus.code(for: result.conclusion.outcome)
     if code != 0 { throw ExitCode(code) }
   }
@@ -118,21 +118,6 @@ struct Test: AsyncParsableCommand {
     return device
   }
 
-  private func report(_ result: DeviceTestRun.Result) {
-    for test in result.report.cases {
-      let name = "\(test.className).\(test.methodName)".neutralizedForTerminal
-      let time = test.seconds.formatted(.number.precision(.fractionLength(3)))
-      show("\(test.status.label)  \(name)  \(time) s")
-      guard let failure = test.failure else { continue }
-      let place = [failure.file, failure.line.map(String.init)].compactMap(\.self)
-        .joined(separator: ":")
-      show("    \(failure.message.neutralizedForTerminal)")
-      if !place.isEmpty { show("    \(place.neutralizedForTerminal)") }
-    }
-    let reason = result.conclusion.reason.map { ": \($0.neutralizedForTerminal)" } ?? ""
-    show("Result: \(result.conclusion.outcome.rawValue)\(reason)")
-  }
-
   /// Before the run, so that nobody waits for a result that cannot be saved.
   private func checkLog() throws {
     guard let log else { return }
@@ -165,18 +150,4 @@ struct Test: AsyncParsableCommand {
 
 struct DeviceUnavailable: Error, CustomStringConvertible {
   let description: String
-}
-
-extension TestReport.Status {
-  fileprivate var label: String {
-    switch self {
-    case .passed: "passed"
-    case .expectedFailure: "expected failure"
-    case .failed: "FAILED"
-    case .skipped: "skipped"
-    case .crashed: "CRASHED"
-    case .stalled: "stalled"
-    case .unknown: "no result"
-    }
-  }
 }

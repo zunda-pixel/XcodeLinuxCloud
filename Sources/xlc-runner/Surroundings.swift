@@ -47,19 +47,13 @@ struct Directories: Sendable {
 }
 
 /// Cancels the task on Ctrl-C and SIGTERM, so that the iPhone is cleaned up before the end.
-func withSignals<Result: Sendable, Success: Sendable>(
-  cancelling task: Task<Success, any Error>, _ operation: () async throws -> Result
-) async rethrows -> Result {
-  let sources = [SIGINT, SIGTERM].map { number in
-    signal(number, SIG_IGN)
-    let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
-    source.setEventHandler {
-      warn("Stopping and removing the apps ...")
-      task.cancel()
-    }
-    source.resume()
-    return source
+func withSignals<Success: Sendable>(
+  cancelling task: Task<Success, any Error>
+) async throws -> Success {
+  try await withSignals([SIGINT, SIGTERM]) {
+    warn("Stopping and removing the apps ...")
+    task.cancel()
+  } during: {
+    try await task.value
   }
-  defer { for source in sources { source.cancel() } }
-  return try await operation()
 }

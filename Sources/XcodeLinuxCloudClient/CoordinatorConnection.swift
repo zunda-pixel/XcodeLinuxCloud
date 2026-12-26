@@ -182,7 +182,7 @@ public struct CoordinatorConnection: Sendable {
     }
   }
 
-  private func collect(_ response: HTTPClientResponse) async throws -> Data {
+  func collect(_ response: HTTPClientResponse) async throws -> Data {
     do {
       let body = try await withTimeout(limits.answer) {
         try await response.body.collect(upTo: Self.maximumAnswer)

@@ -1,0 +1,52 @@
+import Foundation
+import XcodeLinuxCloudCore
+
+/// Prints the results of the tests for people. Everything in them can come from a test.
+package func showResults(_ report: TestReport?, _ conclusion: JobConclusion) {
+  for test in report?.cases ?? [] {
+    let name = "\(test.className).\(test.methodName)".neutralizedForTerminal
+    let time = test.seconds.formatted(.number.precision(.fractionLength(3)))
+    show("\(test.status.label)  \(name)  \(time) s")
+    guard let failure = test.failure else { continue }
+    let place = [failure.file, failure.line.map(String.init)].compactMap(\.self)
+      .joined(separator: ":")
+    show("    \(failure.message.neutralizedForTerminal)")
+    if !place.isEmpty { show("    \(place.neutralizedForTerminal)") }
+  }
+  let reason = conclusion.reason.map { ": \($0.neutralizedForTerminal)" } ?? ""
+  show("Result: \(conclusion.outcome.rawValue)\(reason)")
+}
+
+extension TestReport.Status {
+  fileprivate var label: String {
+    switch self {
+    case .passed: "passed"
+    case .expectedFailure: "expected failure"
+    case .failed: "FAILED"
+    case .skipped: "skipped"
+    case .crashed: "CRASHED"
+    case .stalled: "stalled"
+    case .unknown: "no result"
+    }
+  }
+}
+
+/// Calls the handler for each of these signals during the operation. Without it, they would end this
+/// process at once.
+package func withSignals<Result: Sendable>(
+  _ signals: [Int32], _ handler: @escaping @Sendable () -> Void,
+  during operation: () async throws -> Result
+) async rethrows -> Result {
+  let sources = signals.map { number in
+    signal(number, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+    source.setEventHandler(handler: handler)
+    source.resume()
+    return source
+  }
+  defer {
+    for source in sources { source.cancel() }
+    for number in signals { signal(number, SIG_DFL) }
+  }
+  return try await operation()
+}

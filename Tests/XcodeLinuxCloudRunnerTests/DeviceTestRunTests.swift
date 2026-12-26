@@ -380,7 +380,7 @@ struct DeviceTestRunTests {
     // One with the same name ran before, so it does not belong to the job.
     try fake.before("runxctest", "echo '9 App' >> \"$S/running\"")
     let result = try await run(
-      limits: TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 2)
+      limits: TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 6)
     ).run()
     #expect(result.conclusion == JobConclusion(.passed))
     #expect(result.deviceProblem?.contains("still running") == true)

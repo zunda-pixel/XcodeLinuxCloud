@@ -10,13 +10,16 @@ struct Submit: AsyncParsableCommand {
     discussion: """
       Build the tests with "xcodebuild build-for-testing" for a device first. This command sends \
       only the .xctestrun file and the apps that it names, and only files that the coordinator does \
-      not have yet. It prints the ID of the job and does not wait for the job.
+      not have yet. It prints the ID of the job. With --wait, it also waits for the end and shows the \
+      results. \(Wait.exitCodes)
       """)
 
   @Argument(
     help: "The directory of the products, which contains the .xctestrun file, or that file.",
     completion: .file())
   var path: String
+  @Flag(help: "Waits until the job has ended, and shows its results. Ctrl-C cancels the job.")
+  var wait = false
   @Flag(help: "Prints JSON for other programs.")
   var json = false
 
@@ -39,6 +42,11 @@ struct Submit: AsyncParsableCommand {
         warn("The coordinator may have the job already. Check with \"xlc jobs\".")
         throw error
       }
+    }
+    let id = status.job.id
+    if wait {
+      warn("Submitted the job \(id).")
+      return try await withCoordinator { try await follow(id, $0, token: $1) }.end(json: json)
     }
     // Without the message, a script could submit the same tests again.
     let message = "The job \(status.job.id) was submitted."

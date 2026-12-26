@@ -72,7 +72,7 @@ Waiting in the queue, preparing, running, and cleaning up have separate limits. 
 
 ### Cancellation
 
-The coordinator stores a cancellation before it answers the user. A `queued` job finishes at once. For an `assigned` or `running` job, the runner stops the work and cleans up first. Pressing Ctrl-C in `xlc` cancels the job that it is following.
+The coordinator stores a cancellation before it answers the user. A `queued` job finishes at once. For an `assigned` or `running` job, the runner stops the work and cleans up first. Pressing Ctrl-C in `xlc submit --wait` cancels the job. In `xlc wait`, it ends only the waiting, because somebody else may have submitted the job.
 
 ### Lost runners
 

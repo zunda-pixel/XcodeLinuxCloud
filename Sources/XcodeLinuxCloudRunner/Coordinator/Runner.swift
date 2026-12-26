@@ -136,6 +136,7 @@ public actor Runner {
       case .refused(let error) where error.code == .replacedSession: throw Failure.replaced
       case .refused(let error) where [.unauthorized, .forbidden].contains(error.code):
         throw Failure.refused(error.code)
+      case .untrusted: throw failure
       default:
         logger.warning("The coordinator gave no instructions", metadata: ["error": "\(failure)"])
         try await Task.sleep(for: configuration.pause)
@@ -190,12 +191,13 @@ public actor Runner {
     logger.info("Took a job", metadata: ["job": "\(attempt.job)", "attempt": "\(attempt.number)"])
     devices[udid]?.activity = .job(attempt)
     devices[udid]?.capabilities.availability = .leased
-    let execution = JobExecution(
+    var execution = JobExecution(
       assignment: assignment, connection: connection, program: configuration.program, udid: udid,
       agentPort: port(of: device), leases: configuration.leases,
       directory: configuration.directory.appending(path: "job-\(attempt.job)-\(attempt.number)"),
       logger: logger)
-    let task = Task {
+    execution.settlingTime = configuration.settlingTime
+    let task = Task { [execution] in
       let problem = await execution.run()
       finish(attempt, on: udid, problem)
     }

@@ -27,6 +27,7 @@ struct JobExecution: Sendable {
   /// How long to try again if the coordinator does not answer.
   var patience = Duration.seconds(10 * 60)
   var pause = Duration.seconds(1)
+  var settlingTime = Duration.seconds(10)
 
   private let stopReason = NIOLockedValueBox<StopReason?>(nil)
 
@@ -97,10 +98,11 @@ struct JobExecution: Sendable {
     return try await agent.withTunnel {
       var limits = assignment.limits
       limits.preparation -= Int((ContinuousClock.now - start).components.seconds)
-      return await DeviceTestRun(
+      var run = DeviceTestRun(
         goIOS: goIOS, artifact: artifactURL, manifest: manifest, directory: runURL,
-        leases: leases, limits: limits
-      ).run(confirmStart: mayStart, onConclusion: conclude)
+        leases: leases, limits: limits)
+      run.settlingTime = settlingTime
+      return await run.run(confirmStart: mayStart, onConclusion: conclude)
     }
   }
 
@@ -114,13 +116,7 @@ struct JobExecution: Sendable {
       try FileManager.default.createDirectory(
         at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
         attributes: [.posixPermissions: 0o700])
-      try await untilAnswered {
-        do { try await connection.download(file, of: attempt, to: url) } catch {
-          // A part of it may be there.
-          try? FileManager.default.removeItem(at: url)
-          throw error
-        }
-      }
+      try await untilAnswered { try await connection.download(file, of: attempt, to: url) }
     }
     return manifest
   }

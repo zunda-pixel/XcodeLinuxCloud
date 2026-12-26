@@ -19,6 +19,11 @@ struct Serve: AsyncParsableCommand {
   @Option(help: "The directory of the socket of the coordinator.")
   var coordinator = "/run/xlc-coordinator-runner"
   @Option(
+    help: ArgumentHelp(
+      "The user of the coordinator, if it is another one than yours. The token goes to nobody else.",
+      valueName: "name"))
+  var coordinatorUser: String?
+  @Option(
     name: .customLong("token"),
     help: "The file with the token from \"xlc-coordinator add-runner\". Only you may read it.")
   var tokenFile: String
@@ -31,12 +36,21 @@ struct Serve: AsyncParsableCommand {
     let directories = try Directories()
     defer { directories.remove() }
     let runner = Runner(
-      connection: RunnerConnection(directory: URL(filePath: coordinator), token: token),
+      connection: RunnerConnection(
+        directory: URL(filePath: coordinator), token: token, owner: try owner()),
       configuration: .init(
         program: try GoIOS.verifiedCopy(of: URL(filePath: goIOS), in: directories.program),
         directory: directories.work, leases: directories.leases), logger: logger)
     let task = Task { try await runner.run() }
-    try await withSignals(cancelling: task) { try await task.value }
+    try await withSignals(cancelling: task)
+  }
+
+  private func owner() throws -> uid_t {
+    guard let coordinatorUser else { return geteuid() }
+    guard let user = getpwnam(coordinatorUser) else {
+      throw UsageError("There is no user \(coordinatorUser.neutralizedForTerminal).")
+    }
+    return user.pointee.pw_uid
   }
 
   private func readToken() throws -> Secret {

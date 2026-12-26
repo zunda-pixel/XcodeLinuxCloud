@@ -323,9 +323,12 @@ private struct Deadline: Sendable {
 
   /// Repeats the operation until it works. At the end, throws what went wrong last.
   func retry(_ operation: @Sendable () async throws -> Void) async throws {
+    var problem: (any Error)?
     while true {
       do { return try await operation() } catch {
-        guard end - .now > .seconds(1), !Task.isCancelled else { throw error }
+        // The last attempt can run out of time. What went wrong before says more.
+        if problem == nil || error as? GoIOS.Problem != .timedOut { problem = error }
+        guard end - .now > .seconds(1), !Task.isCancelled else { throw problem ?? error }
       }
       try? await Task.sleep(for: .milliseconds(500))
     }

@@ -32,8 +32,8 @@ public enum ClientFailure: Error, Hashable, Sendable, CustomStringConvertible {
     switch limit {
     case .space, .files, .manifests:
       """
-      The coordinator has no more room for the products of this machine (\(limit!.rawValue)). This \
-      version cannot remove old ones yet.
+      The coordinator has no more room for the products of this machine (\(limit!.rawValue)). It \
+      deletes them a week after their last use.
       """
     case .freeSpace: "The disk of the PC is almost full."
     case .uploads: "Too many uploads run at the same time. Try again when another one has ended."

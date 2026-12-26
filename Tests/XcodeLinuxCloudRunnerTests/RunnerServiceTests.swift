@@ -36,11 +36,7 @@ final class WholeSystem: Sendable {
   func withCoordinator<Result: Sendable>(
     _ operation: (Int) async throws -> Result
   ) async throws -> Result {
-    let coordinator = try Coordinator(
-      directories: directories(), controlDirectory: root.appending(path: "control"),
-      runnerDirectory: root.appending(path: "runners"),
-      configuration: .init(address: PrivateAddress("127.0.0.1")!, port: 0, limits: .standard),
-      logger: logger)
+    let coordinator = try await coordinator()
     let (ports, continuation) = AsyncStream<Int>.makeStream()
     let service = Task {
       defer { continuation.finish() }
@@ -56,6 +52,25 @@ final class WholeSystem: Sendable {
       service.cancel()
       _ = await service.result
       throw error
+    }
+  }
+
+  /// The one before may still hold its locks for a moment. A program that another test starts at the
+  /// same time holds them too, until it has closed what it inherited.
+  private func coordinator() async throws -> Coordinator {
+    var attempts = 0
+    while true {
+      do {
+        return try Coordinator(
+          directories: directories(), controlDirectory: root.appending(path: "control"),
+          runnerDirectory: root.appending(path: "runners"),
+          configuration: .init(address: PrivateAddress("127.0.0.1")!, port: 0, limits: .standard),
+          logger: logger)
+      } catch {
+        attempts += 1
+        guard attempts < 100 else { throw error }
+        try await Task.sleep(for: .milliseconds(20))
+      }
     }
   }
 
@@ -147,8 +162,12 @@ final class WholeSystem: Sendable {
     }
   }
 
-  func result(_ kind: String, of job: JobID) throws -> Data {
-    try Data(contentsOf: root.appending(path: "store/results/\(job).\(kind)"))
+  func results(
+    of job: JobID, _ coordinator: PairedCoordinator, _ token: Secret
+  ) async throws -> (TestReport?, Data?) {
+    try await CoordinatorConnection.withConnection(to: coordinator) {
+      (try await $0.report(of: job, token: token), try await $0.log(of: job, token: token))
+    }
   }
 
   func waitUntilStarted() async throws {
@@ -184,14 +203,61 @@ struct RunnerServiceTests {
           let ending = try await system.ending(of: job, coordinator, client)
           #expect(ending.conclusion == JobConclusion(.passed))
           #expect(!ending.isAbandoned)
-          let report = try APICoding.decode(
-            TestReport.self, from: system.result("report", of: job))
-          #expect(report.cases.map(\.status) == [.passed])
-          #expect(try system.result("log", of: job) == Data(system.fake.read("tests").utf8))
+          let (report, log) = try await system.results(of: job, coordinator, client)
+          #expect(report?.cases.map(\.status) == [.passed])
+          #expect(log == Data(system.fake.read("tests").utf8))
         }
       }
       try system.expectClean()
       #expect(system.fake.calls.count { $0 == "runxctest" } == 2)
+    }
+  }
+
+  @Test("A client that waits hears every state, and there may be no results")
+  func following() async throws {
+    try system.fake.before("info", "if [ ! -f \"$S/ready\" ]; then fail 'not yet'; fi")
+    try system.fake.before("install", "sleep 0.5; fail 'no space'")
+    try await system.withCoordinator { _ in
+      let (coordinator, client) = try await system.pair()
+      let token = try await system.control.addRunner(named: MachineName("PC")!)
+      let job = try await system.submit(coordinator, client)
+      let (states, state) = AsyncStream<CoordinatorConnection.Progress>.makeStream()
+      let waiting = Task {
+        defer { state.finish() }
+        return try await CoordinatorConnection.withConnection(to: coordinator) {
+          try await $0.waitForEnd(of: job, token: client, pause: .milliseconds(20)) {
+            state.yield($0)
+          }
+        }
+      }
+      try await Task.sleep(for: .milliseconds(200))
+      try system.fake.write("ready", "")
+      try await system.withRunner(token) { () async throws in
+        guard case .finished(let ending) = try await waiting.value.job.state else { return }
+        #expect(ending.conclusion.outcome == .infrastructureError)
+        #expect(ending.conclusion.reason?.contains("no space") == true)
+      }
+      #expect(
+        await states.reduce(into: []) { $0.append($1) }
+          == [.phase(.queued), .phase(.assigned), .phase(.running)])
+      let (report, log) = try await system.results(of: job, coordinator, client)
+      #expect(report == nil)
+      #expect(log == nil)
+    }
+  }
+
+  @Test("A client that waits gives up if the coordinator stays away")
+  func patience() async throws {
+    let (coordinator, client, job) = try await system.withCoordinator { _ in
+      let (coordinator, client) = try await system.pair()
+      return (coordinator, client, try await system.submit(coordinator, client))
+    }
+    await #expect(throws: ClientFailure.self) {
+      try await CoordinatorConnection.withConnection(to: coordinator) {
+        try await $0.waitForEnd(
+          of: job, token: client, patience: .milliseconds(300), pause: .milliseconds(50)
+        ) { #expect($0 == .noAnswer) }
+      }
     }
   }
 
@@ -258,7 +324,7 @@ struct RunnerServiceTests {
         let ending = try await system.ending(of: job, coordinator, client)
         #expect(ending.conclusion == JobConclusion(.passed))
         #expect(!ending.isAbandoned)
-        _ = try system.result("report", of: job)
+        #expect(try await system.results(of: job, coordinator, client).0 != nil)
       }
     }
     try system.expectClean()
