@@ -227,7 +227,7 @@ struct ProductsTests {
     #expect(ContinuousClock.now - start < .seconds(20))
   }
 
-  @Test("Tests that would not run on the PC are refused")
+  @Test("UI tests that use Swift Testing are refused")
   func swiftTesting() throws {
     let fixture = try ProductsFixture()
     let bundle = "\(ProductsFixture.runner)/PlugIns/AppUITests.xctest"
@@ -235,7 +235,7 @@ struct ProductsTests {
     #expect(throws: Never.self) { try Products(at: fixture.root) }
     for name in ["@rpath/Testing.framework/Testing", "__swift5_tests"] {
       try fixture.write("\(bundle)/AppUITests", Data("text\(name)\0".utf8))
-      fixture.expectProblem(.usesSwiftTesting(try RelativePath(bundle)))
+      fixture.expectProblem(.settings(.swiftTesting(.uiTests)))
     }
   }
 

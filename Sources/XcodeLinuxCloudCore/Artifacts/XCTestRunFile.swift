@@ -23,6 +23,8 @@ public struct XCTestRunFile: Hashable, Sendable {
   public let arguments: [String]
   /// The variables for the runner of a UI test. They can contain secrets, so never log them.
   public let environment: [String: String]
+  /// What a failed assertion of XCTest means in a test written with Swift Testing.
+  public let interopMode: String
 
   public enum Refusal: Error, Hashable, Sendable {
     case malformed
@@ -35,6 +37,25 @@ public struct XCTestRunFile: Hashable, Sendable {
     case invalidValue(String)
     /// The file names an app or a test bundle that the artifact does not contain.
     case notInArtifact(String)
+    /// The file cannot be used for tests written with Swift Testing.
+    case swiftTesting(SwiftTestingLimit)
+  }
+
+  /// What does not work with Swift Testing yet (issue #51). go-ios says nothing about it.
+  public enum SwiftTestingLimit: Hashable, Sendable {
+    /// With selected tests, none of these tests runs. Tests to skip run anyway.
+    case selection
+    /// The command that can set ``XCTestRunFile/interopMode`` knows no arguments.
+    case arguments
+    /// Nobody has tried it.
+    case uiTests
+  }
+
+  /// Checks the settings for a test bundle that uses Swift Testing.
+  public func checkForSwiftTesting() throws(Refusal) {
+    if isUITest { throw .swiftTesting(.uiTests) }
+    guard onlyTests.isEmpty, skippedTests.isEmpty else { throw .swiftTesting(.selection) }
+    guard arguments.isEmpty else { throw .swiftTesting(.arguments) }
   }
 
   /// - Parameters:
@@ -88,6 +109,8 @@ public struct XCTestRunFile: Hashable, Sendable {
         .merging(variables("TestingEnvironmentVariables")) { $1 } : [:]
     // The rest belongs to Xcode's own diagnostics. go-ios would let some of it replace its values.
     environment = merged.filter { Self.canPassOn($0.key, $0.value) }
+    // Older versions of Xcode do not write it. XCTest then uses the same value.
+    interopMode = target["TestInteropMode"]?.string ?? "limited"
     targetName = target["BlueprintName"]?.string
     self.isUITest = isUITest
     testHost = host
@@ -257,9 +280,8 @@ public struct XCTestRunFile: Hashable, Sendable {
       "UseUITargetAppProvidedByTests":
       guard value == .boolean(false) else { throw .unsupportedSetting(name) }
     case "TestInteropMode":
-      // Without the setting, tests run as with "limited". Both report a failed `#expect` in an
-      // XCTest. They differ only for tests written with Swift Testing, which are not supported yet
-      // (ADR-0005).
+      // Both report a failed `#expect` in an XCTest. They differ only for tests written with Swift
+      // Testing, which get the mode in another way (ADR-0005).
       guard ["complete", "limited"].contains(value.string) else { throw .unsupportedSetting(name) }
     case "RunOrder":
       // A number is the place of the target among several ones. "random" shuffles the tests.

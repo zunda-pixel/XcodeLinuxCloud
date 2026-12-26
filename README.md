@@ -15,7 +15,7 @@ A self-hosted system that offloads builds and tests for Apple platform apps to y
 On 2026-12-27, all four steps worked in a home network, with a Mac (macOS 27.4), a PC (Ubuntu 26.04.1), and an iPhone 15 Pro (iOS 18.5). `xlc submit --wait` on the Mac sent the unit tests and then the UI tests of a sample and showed the right results, and Ctrl-C cancelled a job. Not everything is there yet:
 
 - Build with `xcodebuild` yourself. The `.xctestrun` file must contain exactly one test target.
-- Tests that use [Swift Testing](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/51) are refused. New Xcode projects use it by default.
+- Unit tests can use XCTest and [Swift Testing](docs/adr/0005-go-ios-adapter.md#swift-testing). With Swift Testing, the test plan must not select or skip tests or pass arguments to the app, and UI tests have to use XCTest.
 - The iPhone must stay unlocked, with Apple's developer disk image mounted. Read [Licensing](docs/licensing.md) before you mount one.
 - The runner accepts only go-ios 1.3.2 for Linux on x86_64.
 - The services on the PC have to be started by hand, without the isolation that they need ([issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18)).
@@ -37,7 +37,7 @@ Out of scope for the MVP:
 | Runner | Run jobs on a host and report its capabilities | `xlc-runner serve` takes jobs from the coordinator, and `xlc-runner test` runs tests from a directory on the PC. The isolation of the services is not installed yet |
 | Xcode backend | Build and sign tests on a Mac | Not started |
 | SwiftPM backend | Build and test Swift packages | Not started |
-| go-ios backend | Run tests on a physical device | Installs the apps, runs tests that use XCTest, reads the results, and removes the apps. Tried on an iPhone 15 Pro with iOS 18.5. [Swift Testing](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/51) is not supported |
+| go-ios backend | Run tests on a physical device | Installs the apps, runs unit and UI tests, reads the results, and removes the apps. Tried on an iPhone 15 Pro with iOS 18.5 |
 | xtool backend | Experimental builds on Linux | Not started |
 
 The [architecture decision records](docs/adr/README.md) explain how the components fit together. The [issues](https://github.com/zunda-pixel/XcodeLinuxCloud/issues) track progress.

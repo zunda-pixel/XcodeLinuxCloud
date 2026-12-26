@@ -223,32 +223,69 @@ public struct GoIOS: Sendable {
   ///   - directory: Takes everything that the tests write. Its limit is separate, so that the other
   ///     commands still work if the tests have written too much.
   ///   - testLog: A new file in this directory for what the tests print.
+  ///   - swiftTesting: The settings, if the test bundle uses Swift Testing. Check them with
+  ///     `checkForSwiftTesting()` first.
   func runTests(
-    _ xctestrun: URL, in directory: URL, testLog: URL, timeout: Duration
+    _ xctestrun: URL, in directory: URL, testLog: URL, swiftTesting: XCTestRunFile? = nil,
+    timeout: Duration
   ) async throws -> GoIOSTestOutput {
     let process = ChildProcess(
       executable: process.executable,
       environment: Self.environment(udid: udid, directory: directory), directory: directory,
       maximumBytes: process.maximumBytes)
-    let result = try await run(
-      process,
-      [
-        "runxctest", "--xctestrun-file-path=\(xctestrun.path(percentEncoded: false))",
-        "--log-output=\(testLog.path(percentEncoded: false))",
-      ], timeout: timeout)
-    return GoIOSTestOutput(
+    var arguments = [
+      "runxctest", "--xctestrun-file-path=\(xctestrun.path(percentEncoded: false))",
+    ]
+    if let settings = swiftTesting {
+      // `runxctest` gives no variable to a unit test. Without this one, a failed assertion of XCTest in
+      // a test of Swift Testing would only be a warning, and the test would pass.
+      arguments = [
+        "runtest", "--xctest", "--test-runner-bundle-id=\(settings.testHost)",
+        "--xctest-config=\(settings.testBundleName).xctest",
+        "--env=SWIFT_TESTING_XCTEST_INTEROP_MODE=\(settings.interopMode)",
+      ]
+    }
+    arguments.append("--log-output=\(testLog.path(percentEncoded: false))")
+    let result = try await run(process, arguments, timeout: timeout)
+    // The run has ended in time, so its result counts. Reading takes some seconds at most.
+    let deadline = ContinuousClock.now + .seconds(60)
+    let found = try await swiftTestingOutput(
+      in: testLog, module: swiftTesting?.testBundleName ?? "", deadline)
+    var output = GoIOSTestOutput(
       exitCode: result.exitCode, standardOutput: result.output, log: result.log,
-      testLog: try end(of: testLog), udid: udid)
+      testLog: try end(of: testLog, before: found?.start), udid: udid)
+    output.swiftTesting =
+      switch (swiftTesting != nil, found) {
+      case (true, let found?): .found(found.output)
+      case (true, nil): .missing
+      // Such as tests in a framework, which nobody has looked for.
+      case (false, let found?): .unexpected(found.output)
+      case (false, nil): nil
+      }
+    return output
+  }
+
+  private func swiftTestingOutput(
+    in testLog: URL, module: String, _ deadline: ContinuousClock.Instant
+  ) async throws -> (output: SwiftTestingOutput, start: UInt64)? {
+    let path = testLog.path(percentEncoded: false)
+    guard try FileDescriptor.exists(path) else { return nil }
+    let file = try FileDescriptor.openForReading(path).takeHandle()
+    defer { try? file.close() }
+    return try await SwiftTestingOutput.read(file, module: module, deadline: deadline)
   }
 
   /// The file is missing if no test started.
-  private func end(of testLog: URL) throws -> Data {
+  ///
+  /// - Parameter limit: Where something else begins that is not of interest.
+  private func end(of testLog: URL, before limit: UInt64?) throws -> Data {
     let path = testLog.path(percentEncoded: false)
     guard try FileDescriptor.exists(path) else { return Data() }
     let file = try FileDescriptor.openForReading(path).takeHandle()
-    let size = try file.seekToEnd()
-    try file.seek(toOffset: size - min(size, UInt64(XCTestSummary.relevantBytes)))
-    return try file.readToEnd() ?? Data()
+    let end = try limit ?? file.seekToEnd()
+    let size = min(end, UInt64(XCTestSummary.relevantBytes))
+    try file.seek(toOffset: end - size)
+    return try file.read(upToCount: Int(size)) ?? Data()
   }
 
   // MARK: Running

@@ -25,7 +25,9 @@ struct XCTestSummary: Hashable {
       let index = lines.lastIndex(where: { line in endings.contains { line.contains($0) } }),
       index + 1 < lines.count,
       let match = String(decoding: lines[index + 1], as: UTF8.self).firstMatch(
-        of: /Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures? \(/),
+        of:
+          /Executed (\d{1,7}) tests?, with (?:(\d{1,7}) tests? skipped and )?(\d{1,7}) failures? \(/
+      ),
       let executed = Int(match.1), let failures = Int(match.3)
     else { return nil }
     self.executed = executed

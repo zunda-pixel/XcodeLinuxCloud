@@ -364,4 +364,150 @@ struct GoIOSTestOutputTests {
     let huge = Self.summary(1).replacing("Executed 1 ", with: "Executed 99999999999999999999 ")
     #expect(XCTestSummary(in: Data(huge.utf8)) == nil)
   }
+
+  // MARK: Swift Testing
+
+  /// One test of XCTest that passed, and what go-ios knows about the tests of Swift Testing.
+  private static func readSwiftTesting(
+    _ lines: String, goIOS tests: [String] = [], xcTests: [String] = [test("testA", "passed")],
+    executed: Int = 1, log: String = log, staysConnected: Bool = true
+  ) -> (JobConclusion, TestReport) {
+    var output = SwiftTestingOutput(module: "Module")
+    for line in lines.split(separator: "\n") { output.read(line.utf8) }
+    let all = (xcTests + tests).joined(separator: ",")
+    var result = GoIOSTestOutput(
+      exitCode: 0, standardOutput: Data(suites().replacing("[]}]", with: "[\(all)]}]").utf8),
+      log: Data(log.utf8), testLog: Data(summary(executed).utf8), udid: udid)
+    result.swiftTesting = .found(output)
+    return result.read().conclusion(staysConnected: staysConnected)
+  }
+
+  private static let passedRun = """
+    ◇ Test a() started.
+    ✔ Test a() passed after 0.5 seconds.
+    ✔ Test run with 1 test in 0 suites passed after 0.5 seconds.
+    """
+
+  @Test("The results of both kinds of tests are one report")
+  func swiftTesting() {
+    let (conclusion, report) = Self.readSwiftTesting(
+      Self.passedRun, goIOS: [Self.test("a()", "passed")])
+    #expect(conclusion == JobConclusion(.passed))
+    // go-ios lists this one too, but it counts once.
+    #expect(report.cases.map(\.methodName) == ["testA", "a()"])
+    // It does not always know how a test ended.
+    #expect(
+      Self.readSwiftTesting(Self.passedRun, goIOS: [Self.test("a()", "")]).0
+        == JobConclusion(.passed))
+  }
+
+  @Test("A bundle without Swift Testing can have a run of it without tests, but none with tests")
+  func unexpectedSwiftTesting() {
+    let end = "✔ Test run with 0 tests in 0 suites passed after 0.001 seconds."
+    for (lines, outcome) in [
+      (end, JobOutcome.passed), (Self.passedRun, .infrastructureError),
+      ("◇ Suite A started.", .infrastructureError),
+    ] {
+      var output = SwiftTestingOutput(module: "")
+      for line in lines.split(separator: "\n") { output.read(line.utf8) }
+      var result = GoIOSTestOutput(
+        exitCode: 0,
+        standardOutput: Data(Self.suites(Self.test("testA", "passed")).utf8),
+        log: Data(Self.log.utf8), testLog: Data(Self.summary(1).utf8), udid: Self.udid)
+      result.swiftTesting = .unexpected(output)
+      #expect(result.read().conclusion(staysConnected: true).0.outcome == outcome)
+    }
+  }
+
+  @Test("A failure that only go-ios knows counts, also if Swift Testing had nothing to run")
+  func unexpectedFailure() {
+    var output = SwiftTestingOutput(module: "")
+    output.read("✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.".utf8)
+    var result = GoIOSTestOutput(
+      exitCode: 0,
+      standardOutput: Data(
+        Self.suites(Self.test("testA", "passed"), Self.test("testB", "failed")).utf8),
+      log: Data(Self.log.utf8), testLog: Data(Self.summary(1).utf8), udid: Self.udid)
+    result.swiftTesting = .unexpected(output)
+    #expect(result.read().conclusion(staysConnected: true).0.outcome == .infrastructureError)
+  }
+
+  @Test("An issue that belongs to no test of Swift Testing fails the job")
+  func lateIssue() {
+    let (conclusion, report) = Self.readSwiftTesting(
+      """
+      ◇ Test a() started.
+      ✔ Test a() passed after 0.5 seconds.
+      ✘ Test a() recorded an issue at A.swift:1:2: late
+      ✘ Test run with 1 test in 0 suites failed after 0.5 seconds with 1 issue.
+      """)
+    #expect(conclusion.outcome == .testsFailed)
+    #expect(report.failuresOutsideTests == 1)
+  }
+
+  @Test(
+    "What go-ios knows about the tests of Swift Testing has to fit",
+    arguments: [
+      [test("a()", "failed")], [test("Inner", "failed")], [test("a()", "new")],
+      [test("b()", "stalled")], [test("a()", "passed"), test("a()", "failed")],
+    ])
+  func contradiction(tests: [String]) {
+    let (conclusion, _) = Self.readSwiftTesting(Self.passedRun, goIOS: tests)
+    #expect(conclusion.outcome == .infrastructureError)
+    #expect(conclusion.reason?.contains("do not match the output of Swift Testing") == true)
+  }
+
+  @Test("Another failed test does not explain a failure that only go-ios knows")
+  func otherFailure() {
+    let lines = """
+      ◇ Test a() started.
+      ✘ Test a() failed after 0.5 seconds with 1 issue.
+      ◇ Test b() started.
+      ✔ Test b() passed after 0.5 seconds.
+      ✘ Test run with 2 tests in 0 suites failed after 0.5 seconds with 1 issue.
+      """
+    #expect(
+      Self.readSwiftTesting(lines, goIOS: [Self.test("a()", "failed")]).0.outcome == .testsFailed)
+    #expect(
+      Self.readSwiftTesting(lines, goIOS: [Self.test("b()", "failed")]).0.outcome
+        == .infrastructureError)
+  }
+
+  @Test("A test of Swift Testing does not take the place of a missing one of XCTest")
+  func missingXCTest() {
+    // The second one has a display name in the output.
+    for name in ["a()", "b()"] {
+      let (conclusion, _) = Self.readSwiftTesting(
+        Self.passedRun, goIOS: [Self.test(name, "passed")], executed: 2)
+      #expect(conclusion.outcome == .infrastructureError)
+    }
+  }
+
+  @Test("Without a single test of Swift Testing, the result is unclear")
+  func noSwiftTest() {
+    let (conclusion, _) = Self.readSwiftTesting(
+      "✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.")
+    #expect(conclusion.outcome == .infrastructureError)
+    #expect(conclusion.reason?.contains("none of these tests ran") == true)
+  }
+
+  @Test("After a crash, it has to be clear which test was running")
+  func crashInSwiftTesting() {
+    func read(_ lines: String, staysConnected: Bool = true) -> (JobConclusion, TestReport) {
+      Self.readSwiftTesting(lines, log: Self.lostConnection, staysConnected: staysConnected)
+    }
+    let crash = read("◇ Test a() started.")
+    #expect(crash.0.outcome == .testsFailed)
+    #expect(crash.1.cases.last?.status == .crashed)
+    #expect(read("◇ Test a() started.", staysConnected: false).0.outcome == .infrastructureError)
+    #expect(read("◇ Test a() started.\n◇ Test b() started.").0.outcome == .infrastructureError)
+    #expect(read("◇ Suite A started.").0.outcome == .infrastructureError)
+    let contradiction = """
+      ◇ Test a() started.
+      ✘ Test a() recorded an issue at A.swift:1:2: b
+      ✔ Test a() passed after 0.5 seconds.
+      ◇ Test b() started.
+      """
+    #expect(read(contradiction).0.outcome == .infrastructureError)
+  }
 }

@@ -14,6 +14,15 @@ public struct GoIOSTestOutput: Sendable {
   public var testLog: Data
   /// The identifier of the iPhone, which must not appear in a message for the user.
   public var udid: String
+  /// What Swift Testing printed after the tests of XCTest. `nil` if the test bundle does not use it.
+  var swiftTesting: SwiftTestingResult?
+
+  enum SwiftTestingResult {
+    case found(SwiftTestingOutput)
+    case missing
+    /// XCTest started Swift Testing, although the test bundle does not seem to use it.
+    case unexpected(SwiftTestingOutput)
+  }
 
   public init(
     exitCode: Int32, standardOutput: Data, log: Data, testLog: Data, udid: String
@@ -50,6 +59,12 @@ public struct GoIOSTestOutput: Sendable {
     }
     guard exitCode == 0 else { return unusable("go-ios ended with exit code \(exitCode)") }
     guard var report else { return unusable("go-ios printed no readable results") }
+    // XCTest runs its own tests first. go-ios adds the tests of Swift Testing that belong to a suite.
+    var others: ArraySlice<TestReport.Case> = []
+    if swiftTesting != nil, let summary = XCTestSummary(in: testLog) {
+      others = report.cases.dropFirst(summary.executed)
+      report.cases.removeLast(others.count)
+    }
     let withoutResult = report.cases.filter {
       if case .unknown = $0.status { true } else { false }
     }
@@ -79,7 +94,84 @@ public struct GoIOSTestOutput: Sendable {
         """)
     }
     if failed == 0 { report.failuresOutsideTests = summary.failures }
+    guard let swiftTesting else { return .complete(report) }
+    return add(swiftTesting, others, to: report, ending)
+  }
+
+  private func add(
+    _ result: SwiftTestingResult, _ others: ArraySlice<TestReport.Case>, to report: TestReport,
+    _ ending: LogEnding
+  ) -> Reading {
+    let output: SwiftTestingOutput
+    switch result {
+    case .found(let found): output = found
+    case .missing: return Self.withoutSwiftTesting(report)
+    case .unexpected(let found):
+      // Then there was nothing to run, and go-ios must not know more tests than XCTest.
+      if found.isComplete, found.cases.isEmpty, found.errorsOutsideTests == 0, others.isEmpty {
+        return .complete(report)
+      }
+      return .unusable(
+        reason: """
+          Tests of Swift Testing ran that are not in the test bundle itself, such as in a framework. \
+          Their results were not checked
+          """, report)
+    }
+    let xcTests = report.cases
+    var report = report
+    report.cases += output.cases + output.running
+    if ending == .lostConnection, output.summary == nil {
+      guard output.running.count == 1, !output.isUnclear else {
+        return .unusable(
+          reason: "The connection to the iPhone ended, and it is unclear which test was running",
+          report)
+      }
+      return .interrupted(report)
+    }
+    guard output.isComplete else {
+      return .unusable(
+        reason: "The output of Swift Testing is incomplete, so the results are not certain", report)
+    }
+    guard output.cases.count > 0 else { return Self.withoutSwiftTesting(report) }
+    guard Self.fits(output, others, xcTests: xcTests) else {
+      return .unusable(
+        reason: "The results of go-ios do not match the output of Swift Testing", report)
+    }
+    report.failuresOutsideTests += output.errorsOutsideTests
     return .complete(report)
+  }
+
+  private static func withoutSwiftTesting(_ report: TestReport) -> Reading {
+    .unusable(reason: "The test bundle uses Swift Testing, but none of these tests ran", report)
+  }
+
+  /// Whether go-ios tells the same about the tests of Swift Testing as far as it knows them.
+  ///
+  /// go-ios does not know the display name of a test, leaves out functions without a suite, and names
+  /// the inner suite instead of the test in nested ones. For a test with arguments, it has a case for
+  /// each of them.
+  private static func fits(
+    _ output: SwiftTestingOutput, _ others: ArraySlice<TestReport.Case>, xcTests: [TestReport.Case]
+  ) -> Bool {
+    let names = Set(output.cases.map(\.methodName))
+    let failedNames = Set(output.cases.filter { $0.status == .failed }.map(\.methodName))
+    var failed: Set<String> = []
+    for test in others {
+      switch test.status {
+      // go-ios loses the end of a test after a nested suite (issue #65). The output is complete by now.
+      case .unknown(""): break
+      case .unknown, .stalled, .crashed: return false
+      case .failed:
+        if names.contains(test.methodName), !failedNames.contains(test.methodName) { return false }
+        failed.insert("\(test.className)/\(test.methodName)")
+      case .passed, .skipped, .expectedFailure: break
+      }
+    }
+    // If go-ios had left out a test of XCTest, one of these would have taken its place. The names of
+    // XCTest have no parentheses, also for an asynchronous test. This does not find a test in a nested
+    // suite, but XCTest itself has counted the failures.
+    let isMixedUp = xcTests.contains { $0.methodName.hasSuffix(")") }
+    return !isMixedUp && failed.count <= output.cases.count { $0.status == .failed }
   }
 
   // MARK: Log
@@ -124,7 +216,7 @@ public struct GoIOSTestOutput: Sendable {
       guard let record = try? JSONDecoder().decode(LogRecord.self, from: line) else {
         return .failure(LogProblem(reason: "go-ios wrote an unreadable log"))
       }
-      if record.msg == "Failed running Xctest" {
+      if ["Failed running Xctest", "Failed running Xcuitest"].contains(record.msg) {
         if record.error?.hasPrefix("lost connection to testmanagerd") == true {
           ending = .lostConnection
         } else if record.error?.hasPrefix("Unarchive:") == true {
@@ -260,7 +352,7 @@ extension GoIOSTestOutput.Reading {
   private static func reason(_ outcome: JobOutcome, _ report: TestReport) -> String? {
     if report.failuresOutsideTests > 0 {
       return """
-        XCTest counted a failure that belongs to no single test, such as one in the setup of a class. \
+        There was a failure that belongs to no single test, such as one in the setup of a class. \
         The output of the tests names it
         """
     }

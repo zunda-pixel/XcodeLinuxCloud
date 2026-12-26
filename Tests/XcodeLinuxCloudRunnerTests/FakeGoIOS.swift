@@ -127,8 +127,9 @@ final class FakeGoIOS: Sendable {
       trap 'rm "$S/tunnel"; exit 0' TERM
       cp "$S/new-tunnel" "$S/tunnel"
       while :; do sleep 0.05; done ;;
-    runxctest)
-      cat "$S/tests" > "${3#--log-output=}"
+    runxctest | runtest)
+      for argument; do case $argument in --log-output=*) log=${argument#*=} ;; esac; done
+      cat "$S/tests" > "$log"
       cat "$S/result"
       cat "$S/log" >&2 ;;
     esac
@@ -140,20 +141,32 @@ struct SampleArtifact {
   let url: URL
   let manifest: ArtifactManifest
 
-  init(in root: URL, names: (app: String, runner: String) = ("App", "AppUITests-Runner")) throws {
+  /// - Parameters:
+  ///   - unitTests: What the program of a bundle with unit tests contains. `nil` makes a bundle with UI
+  ///     tests.
+  ///   - extra: More settings for the unit tests.
+  init(
+    in root: URL, names: (app: String, runner: String) = ("App", "AppUITests-Runner"),
+    unitTests: Data? = nil, settings extra: [String: Any] = [:]
+  ) throws {
     url = root.appending(path: "artifact")
     let app = "Debug-iphoneos/App.app"
     let runner = "Debug-iphoneos/AppUITests-Runner.app"
+    let uiTest: [String: Any] = [
+      "IsUITestBundle": true, "TestHostBundleIdentifier": FakeGoIOS.runner,
+      "TestHostPath": "__TESTROOT__/\(runner)",
+      "TestBundlePath": "__TESTHOST__/PlugIns/AppUITests.xctest",
+      "UITargetAppPath": "__TESTROOT__/\(app)",
+    ]
+    let unitTest: [String: Any] = [
+      "TestHostBundleIdentifier": FakeGoIOS.app, "TestHostPath": "__TESTROOT__/\(app)",
+      "TestBundlePath": "__TESTHOST__/PlugIns/AppTests.xctest", "TestInteropMode": "complete",
+    ].merging(extra) { $1 }
     let settings: [String: Any] = [
       "__xctestrun_metadata__": ["FormatVersion": 1],
-      "AppUITests": [
-        "IsUITestBundle": true, "TestHostBundleIdentifier": FakeGoIOS.runner,
-        "TestHostPath": "__TESTROOT__/\(runner)",
-        "TestBundlePath": "__TESTHOST__/PlugIns/AppUITests.xctest",
-        "UITargetAppPath": "__TESTROOT__/\(app)",
-      ] as [String: Any],
+      "Tests": unitTests == nil ? uiTest : unitTest,
     ]
-    let contents: [String: Any] = [
+    var contents: [String: Any] = [
       "App.xctestrun": settings,
       "\(app)/Info.plist": [
         "MinimumOSVersion": "18.0", "CFBundleIdentifier": FakeGoIOS.app, "CFBundleName": names.app,
@@ -166,6 +179,10 @@ struct SampleArtifact {
       ],
       "\(runner)/PlugIns/AppUITests.xctest/Info.plist": [String: Any](),
     ]
+    if unitTests != nil {
+      contents = contents.filter { !$0.key.hasPrefix(runner) }
+      contents["\(app)/PlugIns/AppTests.xctest/Info.plist"] = [String: Any]()
+    }
     var files: [ArtifactManifest.File] = []
     for (path, content) in contents.sorted(by: { $0.key < $1.key }) {
       let data = try PropertyListSerialization.data(
@@ -179,12 +196,20 @@ struct SampleArtifact {
           path: try RelativePath(path), size: Int64(data.count), sha256: ContentDigest(of: data),
           isExecutable: false))
     }
+    try unitTests?.write(to: url.appending(path: "\(app)/PlugIns/AppTests.xctest/AppTests"))
+    var bundles = [
+      ArtifactManifest.Bundle(
+        path: try RelativePath(app), bundleIdentifier: BundleIdentifier(FakeGoIOS.app)!)
+    ]
+    if unitTests == nil {
+      bundles.append(
+        .init(
+          path: try RelativePath(runner), bundleIdentifier: BundleIdentifier(FakeGoIOS.runner)!))
+    }
     manifest = try ArtifactManifest(
       kind: .iOSDeviceTests, files: files, xctestrun: RelativePath("App.xctestrun"),
-      bundles: [
-        .init(path: RelativePath(app), bundleIdentifier: BundleIdentifier(FakeGoIOS.app)!),
-        .init(path: RelativePath(runner), bundleIdentifier: BundleIdentifier(FakeGoIOS.runner)!),
-      ], xcodeVersion: "27.0", sdkVersion: "27.0", minimumIOSVersion: Version("18.0")!,
+      bundles: bundles, xcodeVersion: "27.0", sdkVersion: "27.0",
+      minimumIOSVersion: Version("18.0")!,
       limits: .standard)
   }
 }

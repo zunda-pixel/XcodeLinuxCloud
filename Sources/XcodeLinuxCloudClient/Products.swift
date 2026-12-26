@@ -43,9 +43,8 @@ public struct Products: Sendable {
     do { testRun = try XCTestRunFile(settings, in: manifest) } catch {
       throw ProductsProblem.settings(error)
     }
-    let bundle = try testRun.testBundlePath
-    if try SwiftTesting.isUsed(byTestBundle: root + "/" + bundle.string) {
-      throw ProductsProblem.usesSwiftTesting(bundle)
+    if try SwiftTesting.isUsed(byTestBundle: root + "/" + testRun.testBundlePath.string) {
+      do { try testRun.checkForSwiftTesting() } catch { throw ProductsProblem.settings(error) }
     }
   }
 
@@ -218,7 +217,6 @@ public enum ProductsProblem: Error, Hashable, Sendable, CustomStringConvertible 
   case notForDevice(RelativePath)
   case unusableName(RelativePath.Problem)
   case unreadableApp(RelativePath)
-  case usesSwiftTesting(RelativePath)
   /// The file changed after the manifest was created, probably because of another build.
   case changed(RelativePath)
 
@@ -243,11 +241,6 @@ public enum ProductsProblem: Error, Hashable, Sendable, CustomStringConvertible 
     case .unusableName(let problem): "The products contain a name that cannot be sent (\(problem))."
     case .unreadableApp(let path):
       "The Info.plist of \(path) cannot be used. It needs a bundle identifier and a minimum version."
-    case .usesSwiftTesting(let path):
-      """
-      \(path) contains tests that use Swift Testing. They would not run on the PC, and nobody would \
-      notice. Move the tests that use XCTest to a target of their own.
-      """
     case .changed(let path): "\(path) changed during the upload. Wait for the build, and try again."
     }
   }
@@ -261,6 +254,22 @@ public enum ProductsProblem: Error, Hashable, Sendable, CustomStringConvertible 
       """
       The .xctestrun file has \(count) enabled test targets, but a job runs exactly one. Build with \
       a scheme or a test plan that contains one test target and one configuration.
+      """
+    case .swiftTesting(.selection):
+      """
+      The test bundle contains tests that use Swift Testing, and the .xctestrun file selects or skips \
+      tests. The PC cannot do that with Swift Testing. Remove the selection from the test plan, or \
+      move these tests to a target of their own.
+      """
+    case .swiftTesting(.arguments):
+      """
+      The test bundle contains tests that use Swift Testing, and the .xctestrun file has arguments for \
+      the app. The PC cannot pass them on in this case.
+      """
+    case .swiftTesting(.uiTests):
+      """
+      The UI tests use Swift Testing, which is not supported yet. Use XCTest for them. Unit tests can \
+      use Swift Testing.
       """
     case .unsupportedSetting("SkipTestIdentifiers"):
       """

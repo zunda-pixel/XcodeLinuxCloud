@@ -58,9 +58,9 @@ Never use the exit code as the test result. The results of go-ios are not enough
 A run is complete only if all of these are true:
 
 - go-ios ended by itself with exit code 0, and standard output holds exactly one JSON value.
-- The log has no record at level ERROR, and no `Failed running Xctest` record except the two described below.
+- The log has no record at level ERROR, and no `Failed running Xctest` record except the two described below. `runtest` writes `Xcuitest` instead.
 - The output of the tests has the summary of the suite `All tests` or `Selected tests`.
-- The number of test cases and of skipped ones is the same in the results and in the summary. If a case has failed, the summary has a failure.
+- The number of test cases and of skipped ones is the same in the results and in the summary. If a case has failed, the summary has a failure. For a bundle with [Swift Testing](#swift-testing), this is about the first cases of go-ios, because XCTest runs its own tests first.
 - Every test case has a known status.
 
 | Result | Outcome |
@@ -97,15 +97,29 @@ A setting in none of the groups is refused, so a new Xcode version cannot change
 
 Two accepted settings need care later:
 
-- Xcode 27 writes `TestInteropMode`. go-ios drops it, and Swift Testing then uses `limited`. For an XCTest, `limited` and `complete` give the same result. In a test written with Swift Testing, a failed `XCTAssert` is only a warning in `limited`. Supporting such tests therefore needs a way to pass the mode on, or a failure could count as passed. `none` and `strict` are refused.
+- Xcode 27 writes `TestInteropMode`. go-ios drops it. For an XCTest, `limited` and `complete` give the same result. A test written with Swift Testing gets the mode in another way, described [below](#swift-testing). `none` and `strict` are refused.
 - go-ios always loads the main thread checker and lets it end the process at a report, by reading its source. A problem that Xcode only shows can therefore fail a run. It cannot make a failed test pass.
 
 UI tests that choose their app themselves (`UseUITargetAppProvidedByTests`) are refused until issue #5 has tried one.
 
-Two things that go-ios leaves out without a word are refused before the upload and again on the runner:
+One thing that go-ios leaves out without a word is refused before the upload and again on the runner:
 
-- **Swift Testing** ([issue #51](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/51)). go-ios does not run these tests, and neither its results nor the output mention them. A test bundle that links `Testing.framework` or lists such tests is refused, also if it contains other tests.
 - **Single tests to skip** ([issue #50](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/50)). They run anyway. Skipping a whole class works.
+
+### Swift Testing
+
+XCTest runs the tests written with [Swift Testing](https://github.com/swiftlang/swift-testing) itself after its own ones, also when go-ios started it. Four differences to Xcode need care ([issue #51](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/51)). All of them were seen on an iPhone 15 Pro with iOS 18.5 and tests of Xcode 27.3.
+
+- **The results of go-ios are incomplete.** They leave out functions that belong to no suite, shorten the names in nested suites, and lose the status of a test after a nested suite ([issue #65](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/65)). The output of the tests contains everything. The runner reads it and accepts it only if every test that started has ended, the last line has the same numbers of tests, suites, and issues, and at least one test ran. go-ios must not know a failed or stalled test that contradicts it. It does not know the display name of a test, so it cannot always tell which one it was. An issue that belongs to no test fails the job. The format of the output is no public interface. It comes from `Event.HumanReadableOutputRecorder` in the source of Swift Testing. If a new version changes it, the numbers no longer fit, and runs become unclear.
+- **A failed `XCTAssert` in such a test is only a warning.** Without a mode, XCTest uses `limited`, and the test passes. The runner therefore starts these bundles with `runtest`, which can set `SWIFT_TESTING_XCTEST_INTEROP_MODE` to the value in the `.xctestrun` file. With `complete`, the test failed as in Xcode. `runxctest` gives no variable to a unit test.
+- **A selection does not work.** With `OnlyTestIdentifiers`, none of these tests runs. `SkipTestIdentifiers` has no effect on them. Neither leaves a trace. A bundle that uses Swift Testing is refused with either setting, and also with arguments for the app, because `runtest` knows none.
+- **UI tests were not tried**, so they are refused if they use Swift Testing.
+
+If the app ends early, the last test that started and did not end counts as crashed, like for XCTest. A bundle that links `Testing.framework` and runs no such test gives an error, because nobody can tell whether tests are missing. The same is true if at least one such test runs in a bundle that does not seem to use Swift Testing, because its frameworks are not searched.
+
+The output is untrusted. The reader has limits for lines, tests, and text, works without regular expressions, and stops after a cancellation or 60 seconds. Two harmless things still make a run unclear: a line break in the name of a test, and more than 200 tests that run at the same time.
+
+The tests ran one after another on the iPhone, although Xcode runs them in parallel by default. If they overlapped, the report could name the wrong suite for a test.
 
 ### The file for go-ios
 
@@ -174,7 +188,7 @@ On 2026-12-26 with an iPhone 15 Pro (`iPhone16,1`) on iOS 18.5 (22F76), go-ios 1
 | What does a crash leave behind? | The records described above. The iPhone still answered through the same tunnel |
 | What do an expected failure, `measure`, a thrown error, and an `NSException` look like? | As expected, with the right numbers in the summary |
 | What does `class func setUp()` with `XCTFail` look like? | Only `passed` tests. The summary counts the failure |
-| Do tests written with Swift Testing appear? | No, neither in the results nor in the output |
+| Do tests written with Swift Testing appear? | Yes, if no test is selected. The output has all of them, the results only those in a suite. An earlier version of this table said no, because every run had selected tests |
 | Does removing an app end its processes? | Yes, in every run |
 
 The first UI test on an iPhone waits until somebody allows UI automation on it. go-ios waits as well and reports nothing. The run after it printed `null` and exited with 0 ([issue #44](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/44)). Setting up a device must therefore include one UI test, with the owner in front of the iPhone.
