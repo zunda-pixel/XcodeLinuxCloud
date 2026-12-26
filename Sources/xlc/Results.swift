@@ -31,19 +31,21 @@ struct Log: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Prints what the tests of a job have printed.",
     discussion: """
-      In a terminal, characters that could change what it shows are left out. A file or a pipe gets \
-      the original.
+      Characters that could change what a terminal shows are left out, and very long lines are \
+      shortened.
       """)
 
   @Argument(help: "The ID of the job.")
   var id: JobID
+  @Flag(help: "Prints the original, which can control a terminal. Write it to a file.")
+  var raw = false
 
   func run() async throws {
     let id = id
     guard let log = try await withCoordinator({ try await $0.log(of: id, token: $1) }) else {
       return warn("There is no output. The job has not ended, or no test has started.")
     }
-    guard isatty(STDOUT_FILENO) == 1 else { return show(log) }
+    if raw { return show(log) }
     for line in String(decoding: log, as: UTF8.self).split(
       omittingEmptySubsequences: false, whereSeparator: \.isNewline)
     { show(String(line).neutralizedForTerminal) }

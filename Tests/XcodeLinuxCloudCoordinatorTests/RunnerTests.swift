@@ -731,6 +731,22 @@ struct RunnerTests {
     }
   }
 
+  @Test("A job that the runner did not take goes back to the queue if its device has changed")
+  func refusedAssignment() async throws {
+    try await withFixture { fixture in
+      let job = try await fixture.submit()
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let attempt = try #require(try await runner.instructions(fixture.poll()).assignment).attempt
+      // An answer that got lost is given again.
+      #expect(try await runner.instructions(fixture.poll()).assignment?.attempt == attempt)
+      let poll = fixture.poll([], .unavailable(reason: "Locked"))
+      #expect(try await runner.instructions(poll).assignment == nil)
+      #expect(try await fixture.state(job) == .queued)
+      #expect(try await runner.instructions(fixture.poll()).assignment?.attempt.number == 2)
+    }
+  }
+
   @Test("Every attempt that went back to the queue keeps its device busy, not only the last one")
   func busyWithTwoRequeuedAttempts() async throws {
     try await withFixture { fixture in

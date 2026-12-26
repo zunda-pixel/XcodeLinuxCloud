@@ -17,6 +17,7 @@ public actor Runner {
     var recoveryPause = Duration.seconds(60)
     var recoveryLimit = Duration.seconds(60)
     var settlingTime = Duration.seconds(10)
+    var patienceAtEnd = Duration.seconds(15)
 
     public init(program: URL, directory: URL, leases: DeviceLeases) {
       self.program = program
@@ -77,6 +78,9 @@ public actor Runner {
   /// Works until the task is cancelled. Returns only after every iPhone is cleaned up.
   public func run() async throws {
     do {
+      try FileManager.default.createDirectory(
+        at: idleDirectory, withIntermediateDirectories: true,
+        attributes: [.posixPermissions: 0o700])
       try await greet()
       while !Task.isCancelled { try await step() }
     } catch is CancellationError {
@@ -87,6 +91,9 @@ public actor Runner {
     }
     await stopEverything(.shutdown)
   }
+
+  /// For the commands that look at the iPhones. The files of a job do not count for their limit.
+  private var idleDirectory: URL { configuration.directory.appending(path: "devices") }
 
   private func stopEverything(_ reason: JobExecution.StopReason) async {
     for attempt in jobs.keys { stop(attempt, reason) }
@@ -129,7 +136,10 @@ public actor Runner {
       } onCancel: {
         question.cancel()
       }
-      follow(instructions)
+      if !follow(instructions) {
+        // The coordinator learns about the device with the next question.
+        try await Task.sleep(for: configuration.pause)
+      }
     } catch let failure as RunnerConnection.Failure {
       switch failure {
       case .refused(let error) where error.code == .unknownSession: try await greet()
@@ -148,10 +158,11 @@ public actor Runner {
     }
   }
 
-  private func follow(_ instructions: RunnerInstructions) {
+  /// Returns `false` if a job could not start.
+  private func follow(_ instructions: RunnerInstructions) -> Bool {
     for attempt in instructions.cancelled { stop(attempt, .cancelled) }
     for attempt in instructions.abandoned { stop(attempt, .abandoned) }
-    if let assignment = instructions.assignment { start(assignment) }
+    return instructions.assignment.map(start) ?? true
   }
 
   /// The coordinator learns about a change at once. Without an open question, the next one tells it.
@@ -176,17 +187,17 @@ public actor Runner {
 
   // MARK: Jobs
 
-  private func start(_ assignment: RunnerInstructions.Assignment) {
+  private func start(_ assignment: RunnerInstructions.Assignment) -> Bool {
     let attempt = assignment.attempt
     // The answer to an older question can contain it again.
-    guard jobs[attempt] == nil else { return }
+    guard jobs[attempt] == nil else { return true }
     guard case .device(let id) = assignment.placement,
       let udid = devices.first(where: { $0.value.id == id })?.key, let device = devices[udid],
-      device.activity == nil
+      device.activity == nil, device.capabilities.availability == .available
     else {
-      // The coordinator gives it to somebody else, because this runner never lists it.
+      // The job goes back to the queue, because this runner does not list it.
       logger.warning("Cannot take a job", metadata: ["job": "\(attempt.job)"])
-      return
+      return false
     }
     logger.info("Took a job", metadata: ["job": "\(attempt.job)", "attempt": "\(attempt.number)"])
     devices[udid]?.activity = .job(attempt)
@@ -197,11 +208,13 @@ public actor Runner {
       directory: configuration.directory.appending(path: "job-\(attempt.job)-\(attempt.number)"),
       logger: logger)
     execution.settlingTime = configuration.settlingTime
+    execution.patienceAtEnd = configuration.patienceAtEnd
     let task = Task { [execution] in
       let problem = await execution.run()
       finish(attempt, on: udid, problem)
     }
     jobs[attempt] = Job(execution: execution, task: task)
+    return true
   }
 
   private func finish(_ attempt: AttemptReference, on udid: String, _ problem: String?) {
@@ -216,10 +229,12 @@ public actor Runner {
   }
 
   private func stop(_ attempt: AttemptReference, _ reason: JobExecution.StopReason) {
-    guard let job = jobs[attempt], !job.isStopping else { return }
+    guard let job = jobs[attempt] else { return }
+    // Also if it stops already, because the end of this process leaves less time for the reports.
+    job.execution.stop(reason)
+    guard !job.isStopping else { return }
     logger.info("Stopping a job", metadata: ["job": "\(attempt.job)", "reason": "\(reason)"])
     jobs[attempt]?.isStopping = true
-    job.execution.stop(reason)
     job.task.cancel()
   }
 
@@ -232,7 +247,7 @@ public actor Runner {
     let connected: [String]
     do {
       connected = try await GoIOS.devices(
-        executable: configuration.program, directory: configuration.directory)
+        executable: configuration.program, directory: idleDirectory)
     } catch {
       if Task.isCancelled { return }
       logger.warning("The iPhones could not be listed", metadata: ["error": "\(error)"])
@@ -268,7 +283,7 @@ public actor Runner {
 
   private func check(_ udid: String) async -> DeviceCapabilities {
     let goIOS = GoIOS(
-      executable: configuration.program, udid: udid, directory: configuration.directory)
+      executable: configuration.program, udid: udid, directory: idleDirectory)
     var result = DeviceCapabilities(availability: .available, values: [:])
     func unavailable(_ reason: String) -> DeviceCapabilities {
       result.availability = .unavailable(reason: reason)

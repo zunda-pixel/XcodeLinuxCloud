@@ -139,6 +139,7 @@ final class WholeSystem: Sendable {
     configuration.recoveryPause = .milliseconds(200)
     configuration.recoveryLimit = .seconds(3)
     configuration.settlingTime = .milliseconds(200)
+    configuration.patienceAtEnd = .seconds(1)
     return Runner(
       connection: RunnerConnection(directory: root.appending(path: "runners"), token: token),
       configuration: configuration, logger: logger)
@@ -389,8 +390,7 @@ struct RunnerServiceTests {
     try system.fake.write("installed", "com.example.Other Other\ncom.example.App App\n")
     try system.leases.take(
       .init(
-        bundles: [BundleIdentifier(FakeGoIOS.app)!], executables: [], processesBefore: [],
-        isInstalled: true), of: FakeGoIOS.udid)
+        bundles: [BundleIdentifier(FakeGoIOS.app)!], isInstalled: true), of: FakeGoIOS.udid)
     // The first attempt fails.
     try system.fake.before(
       "uninstall", "if [ ! -f \"$S/started\" ]; then echo > \"$S/started\"; fail 'busy'; fi")
@@ -412,6 +412,77 @@ struct RunnerServiceTests {
       let runner = try system.runner(Secret())
       await #expect(throws: Runner.Failure.refused(.unauthorized)) { try await runner.run() }
     }
+  }
+
+  @Test("Without the coordinator, the iPhone is cleaned up at once, and the runner can end")
+  func endWithoutCoordinator() async throws {
+    try system.fake.before(
+      "runxctest", "echo > \"$S/started\"; while [ ! -f \"$S/go\" ]; do sleep 0.05; done")
+    let token = try await system.withCoordinator { _ in
+      try await system.control.addRunner(named: MachineName("PC")!)
+    }
+    // Ends within the time limit of the test only if the runner does not wait for ten minutes.
+    try await system.withRunner(token) { () async throws in
+      try await system.withCoordinator { _ in
+        let (coordinator, client) = try await system.pair()
+        _ = try await system.submit(coordinator, client)
+        try await system.waitUntilStarted()
+      }
+      try system.fake.write("go", "")
+      while try system.leases.lease(of: FakeGoIOS.udid) != nil {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      #expect(system.fake.installed == ["com.example.Other Other"])
+      // The report is under way when the runner is told to end.
+      try await Task.sleep(for: .milliseconds(300))
+    }
+    try system.expectClean()
+  }
+
+  @Test("The files of a job do not count for the commands that look for iPhones")
+  func ownDirectory() async throws {
+    try system.fake.before("list", "echo \"$TMPDIR\" >> \"$S/directories\"")
+    try await system.withCoordinator { _ in
+      let token = try await system.control.addRunner(named: MachineName("PC")!)
+      try await system.withRunner(token) { () async throws in
+        while system.fake.read("directories").isEmpty {
+          try await Task.sleep(for: .milliseconds(20))
+        }
+      }
+    }
+    let directories = system.fake.read("directories").split(separator: "\n")
+    #expect(directories.allSatisfy { $0.hasSuffix("/devices") || $0.hasSuffix("/devices/") })
+  }
+
+  @Test("The beginning of a shortened output is no rest of an identifier")
+  func logBorder() throws {
+    let url = system.fake.root.appending(path: "border.log")
+    let udid = FakeGoIOS.udid
+    // Without a line break, and with other identifiers that get shorter.
+    let end = String(repeating: "x", count: 100_000) + String(repeating: "\(udid) ", count: 6)
+    try Data("XX\(udid) \(end)".utf8).write(to: url)
+    for cut in 0...udid.utf8.count + 2 {
+      let log = try #require(
+        try TestLog.end(of: url, hiding: udid, maximumBytes: end.utf8.count + cut))
+      let text = String(decoding: log, as: UTF8.self).split(separator: "\n")[1]
+      #expect(text.drop { $0 != "x" }.count > 99_000)
+      #expect(!text.prefix(40).contains(udid.suffix(6)))
+    }
+  }
+
+  @Test("No field of a report contains an identifier, and long names do not make it too large")
+  func reportFields() throws {
+    let udid = FakeGoIOS.udid
+    let report = TestReport(
+      cases: (0..<2000).map {
+        .init(
+          className: udid, methodName: "\(udid)\($0)", status: $0 == 0 ? .unknown(udid) : .failed,
+          seconds: 1, failure: .init(message: "m", file: String(repeating: "f", count: 4000)))
+      }
+    ).prepared(hiding: udid)
+    let data = try APICoding.encode(report)
+    #expect(data.count <= ResultLimits.reportBytes)
+    #expect(!String(decoding: data, as: UTF8.self).contains(udid))
   }
 
   @Test("A long output is shortened, and contains no identifier")

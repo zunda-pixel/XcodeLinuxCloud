@@ -16,6 +16,7 @@ struct JobExecution: Sendable {
   }
 
   let assignment: RunnerInstructions.Assignment
+  private let limits: TimeLimits
   let connection: RunnerConnection
   let program: URL
   let udid: String
@@ -26,16 +27,27 @@ struct JobExecution: Sendable {
   let logger: Logger
   /// How long to try again if the coordinator does not answer.
   var patience = Duration.seconds(10 * 60)
+  /// How long to try if this process has to end.
+  var patienceAtEnd = Duration.seconds(15)
   var pause = Duration.seconds(1)
   var settlingTime = Duration.seconds(10)
 
-  private let stopReason = NIOLockedValueBox<StopReason?>(nil)
+  private struct State {
+    var stopReason: StopReason?
+    /// When this process was told to end. That can also happen after another reason to stop.
+    var shutdown: ContinuousClock.Instant?
+    /// The delivery of the conclusion, which goes on while the iPhone is cleaned up.
+    var conclusion: Task<Void, Never>?
+  }
+
+  private let state = NIOLockedValueBox(State())
 
   init(
     assignment: RunnerInstructions.Assignment, connection: RunnerConnection, program: URL,
     udid: String, agentPort: UInt16, leases: DeviceLeases, directory: URL, logger: Logger
   ) {
     self.assignment = assignment
+    limits = assignment.limits.withinMaximum
     self.connection = connection
     self.program = program
     self.udid = udid
@@ -49,7 +61,10 @@ struct JobExecution: Sendable {
 
   /// Remember why, and cancel the task that runs ``run()`` afterwards.
   func stop(_ reason: StopReason) {
-    stopReason.withLockedValue { $0 = $0 ?? reason }
+    state.withLockedValue {
+      $0.stopReason = $0.stopReason ?? reason
+      if reason == .shutdown { $0.shutdown = $0.shutdown ?? .now }
+    }
   }
 
   /// Returns why the iPhone cannot take another job, or `nil`.
@@ -60,7 +75,7 @@ struct JobExecution: Sendable {
       result = try await execute()
     } catch {
       // Nothing has changed on the iPhone.
-      await conclude(DeviceTestRun.conclusion(for: Task.isCancelled ? CancellationError() : error))
+      conclude(DeviceTestRun.conclusion(for: Task.isCancelled ? CancellationError() : error))
     }
     // The job may be cancelled, but its reports still have to arrive.
     await Task { [result] in await report(result) }.value
@@ -85,7 +100,7 @@ struct JobExecution: Sendable {
 
   private func execute() async throws -> DeviceTestRun.Result {
     let start = ContinuousClock.now
-    let preparation = Duration.seconds(assignment.limits.preparation)
+    let preparation = Duration.seconds(limits.preparation)
     guard let manifest = try await withTimeout(preparation, { try await download() }) else {
       throw GoIOS.Problem.timedOut
     }
@@ -96,13 +111,13 @@ struct JobExecution: Sendable {
       executable: program, udid: udid, directory: directory.appending(path: "work"),
       agentPort: agentPort)
     return try await agent.withTunnel {
-      var limits = assignment.limits
+      var limits = limits
       limits.preparation -= Int((ContinuousClock.now - start).components.seconds)
       var run = DeviceTestRun(
         goIOS: goIOS, artifact: artifactURL, manifest: manifest, directory: runURL,
         leases: leases, limits: limits)
       run.settlingTime = settlingTime
-      return await run.run(confirmStart: mayStart, onConclusion: conclude)
+      return await run.run(confirmStart: mayStart, onConclusion: { conclude($0) })
     }
   }
 
@@ -128,10 +143,11 @@ struct JobExecution: Sendable {
 
   // MARK: Reports
 
-  private func conclude(_ conclusion: JobConclusion) async {
+  /// Does not wait for the answer. The apps must not stay on the iPhone while the coordinator is away.
+  private func conclude(_ conclusion: JobConclusion) {
     var conclusion = conclusion
     if conclusion.outcome == .cancelled {
-      switch stopReason.withLockedValue({ $0 }) {
+      switch state.withLockedValue({ $0.stopReason }) {
       case .cancelled: break
       // The coordinator has decided already, or another process has taken over.
       case .abandoned: return
@@ -139,39 +155,68 @@ struct JobExecution: Sendable {
         conclusion = JobConclusion(.infrastructureError, reason: "The runner was stopped")
       }
     }
+    // A path can contain the name of the user of this PC.
+    conclusion = JobConclusion(
+      conclusion.outcome,
+      reason: conclusion.reason?.hidingIdentifier(udid)
+        .replacing(directory.path(percentEncoded: false), with: "<job>")
+        .replacing(NSHomeDirectory() + "/", with: "~/"))
     logger.info(
       "A job ended",
       metadata: ["job": "\(attempt.job)", "outcome": "\(conclusion.outcome.rawValue)"])
-    await Task { [conclusion] in
-      await deliver("conclusion") { try await connection.conclude(attempt, conclusion) }
-    }.value
+    let delivery = Task { [conclusion] in
+      await deliver("conclusion", since: .now) {
+        try await connection.conclude(attempt, conclusion)
+      }
+    }
+    state.withLockedValue { $0.conclusion = delivery }
   }
 
   private func report(_ result: DeviceTestRun.Result?) async {
+    await state.withLockedValue { $0.conclusion }?.value
+    let start = ContinuousClock.now
     if let report = result?.report, !report.isEmpty {
       let report = report.prepared(hiding: udid)
-      await deliver("report") { try await connection.send(report, of: attempt) }
+      await deliver("report", since: start) { try await connection.send(report, of: attempt) }
     }
     do {
       if let log = try TestLog.end(of: runURL.appending(path: "tests.log"), hiding: udid) {
-        await deliver("log") { try await connection.send(log: log, of: attempt) }
+        await deliver("log", since: start) { try await connection.send(log: log, of: attempt) }
       }
     } catch {
       logger.error("The output of the tests could not be read", metadata: ["error": "\(error)"])
     }
-    await deliver("end") { try await connection.end(attempt) }
+    await deliver("end", since: start) { try await connection.end(attempt) }
   }
 
   /// Tries again while the coordinator is away. Gives up if it does not want the report.
+  ///
+  /// - Parameter start: When the first of several reports began. Together, they get only a short time
+  ///   if this process has to end.
   private func deliver(
-    _ name: String, _ request: @escaping @Sendable () async throws -> Void
+    _ name: String, since start: ContinuousClock.Instant,
+    _ request: @escaping @Sendable () async throws -> Void
   ) async {
+    let latest = ContinuousClock.now + patience
     do {
-      // At the end of this process, there is not much time.
-      let isEnding = stopReason.withLockedValue { $0 } == .shutdown
-      let patience = isEnding ? min(patience, .seconds(15)) : patience
-      let result: Void? = try await withTimeout(patience) { try await untilAnswered(request) }
-      if result == nil { throw RunnerConnection.Failure.unreachable("Gave up") }
+      let isDelivered = try await withThrowingTaskGroup(of: Bool.self) { group in
+        group.addTask {
+          try await untilAnswered(request)
+          return true
+        }
+        group.addTask {
+          // Looks again and again, because the end of the process can come at any time.
+          while true {
+            let shutdown = state.withLockedValue { $0.shutdown }
+            let end = shutdown.map { min(latest, max($0, start) + patienceAtEnd) } ?? latest
+            guard ContinuousClock.now < end else { return false }
+            try await Task.sleep(for: .milliseconds(200))
+          }
+        }
+        defer { group.cancelAll() }
+        return try await group.next() ?? false
+      }
+      if !isDelivered { throw RunnerConnection.Failure.unreachable("Gave up") }
     } catch {
       logger.warning(
         "The coordinator did not accept a report",
@@ -197,6 +242,11 @@ extension TestReport {
   func prepared(hiding udid: String) -> TestReport {
     var report = self
     for index in report.cases.indices {
+      report.cases[index].className = report.cases[index].className.hidingIdentifier(udid)
+      report.cases[index].methodName = report.cases[index].methodName.hidingIdentifier(udid)
+      if case .unknown(let text) = report.cases[index].status {
+        report.cases[index].status = .unknown(text.hidingIdentifier(udid))
+      }
       guard let failure = report.cases[index].failure else { continue }
       report.cases[index].failure?.message = failure.message.hidingIdentifier(udid)
       report.cases[index].failure?.file = failure.file?.hidingIdentifier(udid)
@@ -205,6 +255,9 @@ extension TestReport {
       if let data = try? APICoding.encode(report), data.count <= ResultLimits.reportBytes { break }
       for index in report.cases.indices {
         report.cases[index].failure?.message.shorten(to: length)
+        report.cases[index].failure?.file?.shorten(to: max(length, 100))
+        report.cases[index].className.shorten(to: max(length, 100))
+        report.cases[index].methodName.shorten(to: max(length, 100))
       }
     }
     return report
@@ -225,14 +278,16 @@ enum TestLog {
     guard try FileDescriptor.exists(path) else { return nil }
     let file = try FileDescriptor.openForReading(path).takeHandle()
     let size = try file.seekToEnd()
-    // A few bytes more than are sent, so that no part of the identifier stays at the border.
     let notice = Data("[The beginning of the output is missing, because it is too long.]\n".utf8)
     guard size > maximumBytes else {
       try file.seek(toOffset: 0)
       return (try file.readToEnd() ?? Data()).hidingIdentifier(udid)
     }
-    try file.seek(toOffset: size - UInt64(maximumBytes))
-    let data = (try file.readToEnd() ?? Data()).hidingIdentifier(udid)
+    // The first bytes can be the rest of an identifier, which nobody would recognize.
+    let offset = size - UInt64(maximumBytes)
+    let extra = min(offset, UInt64(udid.utf8.count))
+    try file.seek(toOffset: offset - extra)
+    let data = (try file.readToEnd() ?? Data()).hidingIdentifier(udid).dropFirst(Int(extra))
     // Begins with a complete line, if there is one.
     let end = data.suffix(maximumBytes - notice.count)
     let start = end.prefix(1 << 16).firstIndex(of: UInt8(ascii: "\n")).map { $0 + 1 }

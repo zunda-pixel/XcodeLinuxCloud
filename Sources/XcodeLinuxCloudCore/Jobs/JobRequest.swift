@@ -58,6 +58,20 @@ public struct TimeLimits: Hashable, Sendable, Codable {
     self.cleanup = cleanup
   }
 
+  /// The most that any job gets (ADR-0009).
+  public static let maximum = TimeLimits(
+    queue: 24 * 60 * 60, preparation: 5 * 60, run: 60 * 60, cleanup: 2 * 60)
+
+  /// These limits, but none above the maximum. A runner does not trust what it receives.
+  public var withinMaximum: TimeLimits {
+    func limit(_ value: KeyPath<TimeLimits, Int>) -> Int {
+      min(Self.maximum[keyPath: value], max(0, self[keyPath: value]))
+    }
+    return TimeLimits(
+      queue: limit(\.queue), preparation: limit(\.preparation), run: limit(\.run),
+      cleanup: limit(\.cleanup))
+  }
+
   /// Applies the wishes of a job. A job can shorten a limit but never extend it.
   public func shortened(by request: RequestedTimeLimits) -> TimeLimits {
     func limit(_ maximum: Int, _ requested: Int?) -> Int {

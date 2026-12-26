@@ -86,10 +86,13 @@ public struct GoIOS: Sendable {
   struct App: Decodable, Hashable {
     let identifier: String
     let name: String?
+    /// Every installation has a directory of its own.
+    let path: String
 
     private enum CodingKeys: String, CodingKey {
       case identifier = "CFBundleIdentifier"
       case name = "CFBundleName"
+      case path = "Path"
     }
 
     /// Any app on the iPhone chooses its own name. Comparing one with very many marks takes minutes.
@@ -97,23 +100,32 @@ public struct GoIOS: Sendable {
       let container = try decoder.container(keyedBy: CodingKeys.self)
       identifier = try container.decode(String.self, forKey: .identifier).bounded(to: 1000)
       name = try container.decodeIfPresent(String.self, forKey: .name)?.bounded(to: 1000)
+      path = GoIOS.withoutLink(try container.decode(String.self, forKey: .path))
     }
   }
 
   struct RunningProcess: Decodable, Hashable {
     let name: String
     let id: Int
+    let path: String
 
     private enum CodingKeys: String, CodingKey {
       case name = "Name"
       case id = "Pid"
+      case path = "RealAppName"
     }
 
     init(from decoder: any Decoder) throws {
       let container = try decoder.container(keyedBy: CodingKeys.self)
       name = try container.decode(String.self, forKey: .name).bounded(to: 1000)
       id = try container.decode(Int.self, forKey: .id)
+      path = GoIOS.withoutLink(try container.decode(String.self, forKey: .path))
     }
+  }
+
+  /// The iPhone writes the same directory with and without the link `/var`.
+  private static func withoutLink(_ path: String) -> String {
+    path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
   }
 
   /// A connection to the iPhone. One that starts again has another random address.

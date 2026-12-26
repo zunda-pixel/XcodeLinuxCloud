@@ -92,7 +92,7 @@ final class FakeGoIOS: Sendable {
     if [ -f "$S/before-$1" ]; then . "$S/before-$1"; fi
     list() {
       separator='['
-      while read -r first second; do printf "$separator$1" "$first" "$second"; separator=','; done
+      while read -r first second; do printf "$separator$1" "$first" "$second" "$first"; separator=','; done
       if [ "$separator" = '[' ]; then echo null; else echo ']'; fi
     }
     case $1 in
@@ -101,8 +101,17 @@ final class FakeGoIOS: Sendable {
       echo '{"DeviceName":"text","ProductType":"iPhone16,1","ProductVersion":"18.5",' \
         '"PasswordProtected":false}' ;;
     image) echo '{"level":"INFO","msg":"image signature","signature":"00"}' >&2 ;;
-    apps) list '{"CFBundleIdentifier":"%s","CFBundleName":"%s"}' < "$S/installed" ;;
-    ps) list '{"Pid":%s,"Name":"%s"}' < "$S/running" ;;
+    apps)
+      # The two commands write the same place in two ways, like on an iPhone.
+      list '{"CFBundleIdentifier":"%s","CFBundleName":"%s","Path":"/private/var/containers/%s"}' \
+        < "$S/installed" ;;
+    ps)
+      separator='['
+      while read -r id path; do
+        printf "$separator"'{"Pid":%s,"Name":"%s","RealAppName":"%s"}' "$id" "${path##*/}" "$path"
+        separator=','
+      done < "$S/running"
+      echo ']' ;;
     install)
       case $2 in
       */App.app) echo 'com.example.App App' >> "$S/installed" ;;

@@ -10,11 +10,12 @@ public final class DeviceLeases: Sendable {
   private let lock: DirectoryLock
 
   struct Lease: Codable, Hashable {
+    /// The apps that the job may have installed. Empty as soon as they are gone for good, because the
+    /// owner can install one of them afterwards.
     var bundles: [BundleIdentifier]
-    /// The names of the programs in the apps. Their processes must be gone in the end.
-    var executables: Set<String>
-    /// The processes that ran before the job, so they do not belong to it.
-    var processesBefore: Set<Int>
+    /// Where the iPhone stored these apps. No program may run from there in the end. The names of the
+    /// programs would not do, because a job can choose the name of a program of the system.
+    var paths: Set<String> = []
     /// Until this is true, the iPhone could still finish an installation that was stopped here.
     var isInstalled = false
   }
@@ -46,8 +47,16 @@ public final class DeviceLeases: Sendable {
     }
   }
 
-  /// Returns only after the lease is on the disk, so call this before the first installation.
+  /// Returns only after the lease is on the disk, so call this before the first installation. Fails if
+  /// something of an earlier job may still be on the iPhone.
   func take(_ lease: Lease, of udid: String) throws {
+    guard try self.lease(of: udid) == nil else {
+      throw GoIOS.Problem.failed("Something of an earlier job may still be on the iPhone")
+    }
+    try update(lease, of: udid)
+  }
+
+  func update(_ lease: Lease, of udid: String) throws {
     try directory.write(try JSONEncoder().encode(lease), to: try name(udid), at: Date())
   }
 

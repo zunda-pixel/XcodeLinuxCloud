@@ -4,6 +4,13 @@ import XcodeLinuxCloudRunner
 
 func checkSurroundings() throws {
   guard geteuid() != 0 else { throw UsageError("Do not run this as root.") }
+  guard try !hasCapabilities() else {
+    throw UsageError(
+      """
+      This process has special rights of the system, which it does not need. Start it with setpriv, \
+      see "xlc-runner test --help".
+      """)
+  }
   guard NetworkIsolation.isIsolated else {
     throw UsageError(
       """
@@ -11,6 +18,21 @@ func checkSurroundings() throws {
       iPhone. See "xlc-runner test --help".
       """)
   }
+}
+
+/// Whether this process can do something that an ordinary one cannot, such as changing its network.
+private func hasCapabilities() throws -> Bool {
+  #if os(Linux)
+    let status = try String(contentsOfFile: "/proc/self/status", encoding: .utf8)
+    let sets = status.split(separator: "\n").compactMap { line -> Substring? in
+      let parts = line.split(whereSeparator: \.isWhitespace)
+      let names = ["CapInh:", "CapPrm:", "CapEff:", "CapAmb:"]
+      return parts.count == 2 && names.contains(String(parts[0])) ? parts[1] : nil
+    }
+    return sets.count != 4 || !sets.allSatisfy { $0.allSatisfy { $0 == "0" } }
+  #else
+    return false
+  #endif
 }
 
 /// The files of this program. Only this user can enter the directories.
