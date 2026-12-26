@@ -462,9 +462,12 @@ struct GoIOSTestOutputTests {
 
   @Test("A test of Swift Testing does not take the place of a missing one of XCTest")
   func missingXCTest() {
-    let (conclusion, _) = Self.readSwiftTesting(
-      Self.passedRun, goIOS: [Self.test("a()", "passed")], executed: 2)
-    #expect(conclusion.outcome == .infrastructureError)
+    // The second one has a display name in the output.
+    for name in ["a()", "b()"] {
+      let (conclusion, _) = Self.readSwiftTesting(
+        Self.passedRun, goIOS: [Self.test(name, "passed")], executed: 2)
+      #expect(conclusion.outcome == .infrastructureError)
+    }
   }
 
   @Test("Without a single test of Swift Testing, the result is unclear")

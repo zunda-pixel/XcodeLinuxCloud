@@ -158,7 +158,7 @@ public struct GoIOSTestOutput: Sendable {
     var failed: Set<String> = []
     for test in others {
       switch test.status {
-      // go-ios can lose the end of a test after a nested suite. The output is complete by now.
+      // go-ios loses the end of a test after a nested suite (issue #65). The output is complete by now.
       case .unknown(""): break
       case .unknown, .stalled, .crashed: return false
       case .failed:
@@ -167,10 +167,9 @@ public struct GoIOSTestOutput: Sendable {
       case .passed, .skipped, .expectedFailure: break
       }
     }
-    // If go-ios had left out a test of XCTest, one of these would have taken its place.
-    let isMixedUp = xcTests.contains {
-      $0.methodName.hasSuffix(")") && names.contains($0.methodName)
-    }
+    // If go-ios had left out a test of XCTest, one of these would have taken its place. The names of
+    // XCTest have no parentheses, also for an asynchronous test.
+    let isMixedUp = xcTests.contains { $0.methodName.hasSuffix(")") }
     return !isMixedUp && failed.count <= output.cases.count { $0.status == .failed }
   }
 
