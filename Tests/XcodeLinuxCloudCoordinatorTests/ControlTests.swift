@@ -1,12 +1,14 @@
 import Foundation
 import Hummingbird
 import Logging
+import NIOConcurrencyHelpers
 import ServiceLifecycleTestKit
 import Testing
 import XcodeLinuxCloudCore
 import XcodeLinuxCloudFiles
 
 @testable import XcodeLinuxCloudCoordinator
+@testable import XcodeLinuxCloudRunner
 
 /// A complete coordinator, as the command `serve` runs it.
 final class CoordinatorFixture: Sendable {
@@ -25,6 +27,7 @@ final class CoordinatorFixture: Sendable {
     logger.logLevel = .critical
     let coordinator = try Coordinator(
       directories: directories, controlDirectory: control,
+      runnerDirectory: root.appending(path: "runners"),
       configuration: .init(
         address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
       logger: logger)
@@ -343,6 +346,7 @@ struct ControlTests {
       #expect(throws: Coordinator.Failure.controlPathTooLong) {
         try Coordinator(
           directories: directories, controlDirectory: url,
+          runnerDirectory: coordinator.root.appending(path: "other runners"),
           configuration: .init(
             address: PrivateAddress("127.0.0.1")!, port: 0, limits: .standard),
           logger: Logger(label: "test"))
@@ -359,12 +363,102 @@ struct ControlTests {
       #expect(throws: Coordinator.Failure.controlDirectoryInUse) {
         try Coordinator(
           directories: directories, controlDirectory: coordinator.root.appending(path: "control"),
+          runnerDirectory: coordinator.root.appending(path: "other runners"),
+          configuration: .init(
+            address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
+          logger: Logger(label: "test"))
+      }
+      let other = coordinator.root.appending(path: "other control")
+      let runners = coordinator.root.appending(path: "runners")
+      #expect(throws: Coordinator.Failure.runnerDirectoryInUse) {
+        try Coordinator(
+          directories: directories, controlDirectory: other, runnerDirectory: runners,
           configuration: .init(
             address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
           logger: Logger(label: "test"))
       }
       #expect(try await coordinator.client.credentials().isEmpty)
     }
+  }
+
+  @Test("The owner creates a token for the runner, which can use its socket and nothing else")
+  func addRunner() async throws {
+    try await withCoordinator { coordinator async throws in
+      let token = try await coordinator.client.addRunner(named: MachineName("My PC")!)
+      let summary = try #require(try await coordinator.client.credentials().first)
+      #expect(summary.kind == .runner)
+      #expect(summary.name.description == "My PC")
+      let runner = RunnerConnection(
+        directory: coordinator.root.appending(path: "runners"), token: token)
+      try await runner.begin()
+      try await coordinator.client.revoke(summary.id)
+      // This also closes the connection that both had kept open.
+      _ = try? await runner.begin()
+      await #expect(throws: RunnerConnection.Failure.refused(APIError(.unauthorized))) {
+        try await runner.begin()
+      }
+    }
+  }
+
+  @Test("The coordinator deletes old jobs, notices lost runners, and ends quickly")
+  func services() async throws {
+    let root = URL(filePath: "/tmp").appending(path: "xlc-\(UUID().uuidString.prefix(8))")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let directories = try Coordinator.Directories(root: root)
+    _ = try Coordinator.setUp(directories)
+    let (client, runner) = (ClientID(), RunnerID())
+    let clock = NIOLockedValueBox(Date() - 31 * 24 * 60 * 60)
+    let (old, lost) = try await {
+      let store = try Store(
+        directory: directories.store, limits: .standard,
+        now: { clock.withLockedValue { $0 } }, freeBytes: { .max })
+      let artifact = try await RunnerFixture.upload(to: store, client)
+      let request = JobRequest(work: .iOSDeviceTests(artifact: artifact, deviceRequirements: [:]))
+      let old = try await store.submit(request, from: client).id
+      _ = try await store.cancel(old, of: client)
+      clock.withLockedValue { $0 = Date() }
+      let lost = try await store.submit(request, from: client).id
+      _ = try await store.update(lost) {
+        try $0.assign(to: runner, placement: .device(DeviceID()))
+      }
+      return (old, lost)
+    }()
+    var logger = Logger(label: "test")
+    logger.logLevel = .critical
+    var runners = RunnerFixture.configuration
+    runners.patience = .milliseconds(500)
+    runners.waitingTime = .seconds(30)
+    let coordinator = try Coordinator(
+      directories: directories, controlDirectory: root.appending(path: "control"),
+      runnerDirectory: root.appending(path: "runners"),
+      configuration: .init(address: PrivateAddress("127.0.0.1")!, port: 0, limits: .standard),
+      runners: runners, logger: logger)
+    let start = try await testGracefulShutdown { trigger in
+      let (running, continuation) = AsyncStream<Void>.makeStream()
+      return try await withThrowingTaskGroup(of: Void.self) { group in
+        group.addTask { try await coordinator.run { _ in continuation.finish() } }
+        for await _ in running {}
+        let token = try await ControlClient(directory: root.appending(path: "control"))
+          .addRunner(named: MachineName("PC")!)
+        let connection = RunnerConnection(
+          directory: root.appending(path: "runners"), token: token)
+        try await connection.begin()
+        group.addTask {
+          _ = try? await connection.instructions(
+            RunnerPoll(capabilities: .init(host: [:], devices: []), active: []))
+        }
+        try await Task.sleep(for: .seconds(2))
+        let start = ContinuousClock.now
+        trigger.triggerGracefulShutdown()
+        try await group.waitForAll()
+        return start
+      }
+    }
+    #expect(ContinuousClock.now - start < .seconds(5))
+    let jobs = root.appending(path: "store/jobs")
+    #expect(!FileManager.default.fileExists(atPath: jobs.appending(path: "\(old).json").path()))
+    let data = try Data(contentsOf: jobs.appending(path: "\(lost).json"))
+    #expect(String(decoding: data, as: UTF8.self).contains("requeuedAt"))
   }
 
   /// Something else that answers on the socket.
@@ -526,6 +620,7 @@ struct ControlTests {
       #expect(throws: StorageError.unsafeDirectory(url.path())) {
         try Coordinator(
           directories: directories, controlDirectory: url,
+          runnerDirectory: root.appending(path: "runners"),
           configuration: .init(
             address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
           logger: Logger(label: "test"))

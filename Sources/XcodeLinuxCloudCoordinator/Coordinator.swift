@@ -32,6 +32,9 @@ public struct Coordinator: Sendable {
   private let address: PrivateAddress
   private let controlDirectory: URL
   private let controlLock: DirectoryLock
+  private let runners: RunnerService
+  private let runnerLock: DirectoryLock
+  private let desk: RunnerDesk
   private let logger: Logger
 
   /// Creates the certificate. Call this once, when the coordinator is installed.
@@ -39,10 +42,23 @@ public struct Coordinator: Sendable {
     try CoordinatorIdentity.create(in: directories.identity)
   }
 
-  /// - Parameter controlDirectory: Only the user of the coordinator may have access.
+  /// - Parameters:
+  ///   - controlDirectory: Only the user of the coordinator may have access.
+  ///   - runnerDirectory: The runner may enter it, but only the coordinator may change it.
   public init(
-    directories: Directories, controlDirectory: URL,
+    directories: Directories, controlDirectory: URL, runnerDirectory: URL,
     configuration: CoordinatorServer.Configuration, logger: Logger
+  ) throws {
+    try self.init(
+      directories: directories, controlDirectory: controlDirectory,
+      runnerDirectory: runnerDirectory, configuration: configuration, runners: .init(),
+      logger: logger)
+  }
+
+  init(
+    directories: Directories, controlDirectory: URL, runnerDirectory: URL,
+    configuration: CoordinatorServer.Configuration, runners: RunnerDesk.Configuration,
+    logger: Logger
   ) throws {
     identity = try CoordinatorIdentity.load(from: directories.identity)
     store = try Store(directory: directories.store, limits: configuration.limits)
@@ -52,7 +68,18 @@ public struct Coordinator: Sendable {
       configuration: configuration, identity: identity, store: store, credentials: credentials,
       pairing: pairing, logger: logger)
     address = configuration.address
-    guard Self.fitsSocketAddress(controlDirectory) else { throw Failure.controlPathTooLong }
+    guard Self.fitsSocketAddress(controlDirectory),
+      RunnerService.socket(in: runnerDirectory).utf8.count < 104
+    else { throw Failure.controlPathTooLong }
+    try RunnerService.prepare(runnerDirectory)
+    do {
+      runnerLock = try DirectoryLock(
+        file: runnerDirectory.appending(path: "lock").path(percentEncoded: false))
+    } catch StorageError.alreadyInUse { throw Failure.runnerDirectoryInUse }
+    desk = RunnerDesk(store: store, configuration: runners, logger: logger)
+    self.runners = RunnerService(
+      directory: runnerDirectory, store: store, desk: desk, credentials: credentials,
+      limits: configuration.limits, logger: logger)
     // Refuses a directory that others can enter. The socket itself is open to everybody.
     // The lock keeps a second coordinator from taking over the socket. The owner would then control
     // that one without noticing.
@@ -66,11 +93,19 @@ public struct Coordinator: Sendable {
   public enum Failure: Error, Hashable, Sendable, CustomStringConvertible {
     case controlPathTooLong
     case controlDirectoryInUse
+    case unsafeRunnerDirectory(String)
+    case runnerDirectoryInUse
 
     public var description: String {
       switch self {
-      case .controlPathTooLong: "The path of the control directory is too long for a socket."
+      case .controlPathTooLong: "The path of the directory is too long for a socket."
       case .controlDirectoryInUse: "Another coordinator uses the same control directory."
+      case .runnerDirectoryInUse: "Another coordinator uses the same directory for runners."
+      case .unsafeRunnerDirectory(let path):
+        """
+        The directory \(path) must belong to the user of the coordinator. Its group may only enter \
+        it, and others must have no access.
+        """
       }
     }
   }
@@ -108,7 +143,15 @@ public struct Coordinator: Sendable {
           address: address, port: port, certificate: identity.certificate))
     }
     var group = ServiceGroupConfiguration(
-      services: [network, control, CertificateWatch(identity: identity, logger: logger)],
+      services: [
+        network, control, runners, CertificateWatch(identity: identity, logger: logger),
+        RepeatingService(pause: .seconds(1)) { [desk] in await desk.checkTimes() },
+        RepeatingService(pause: .seconds(60 * 60)) { [store, logger] in
+          do { try await store.expire(.standard) } catch {
+            logger.error("Something old could not be deleted", metadata: ["error": "\(error)"])
+          }
+        },
+      ],
       gracefulShutdownSignals: [.sigterm, .sigint], logger: logger)
     // A slow upload could otherwise keep the service from ending. Everything on the disk is safe
     // at any moment (ADR-0008).

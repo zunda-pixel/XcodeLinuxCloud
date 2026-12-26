@@ -442,17 +442,51 @@ struct UploadTests {
     _ = try await store.submit(request, from: fixture.client)
   }
 
-  @Test("The number of manifests is limited")
+  @Test("A new manifest replaces the oldest one that no job needs")
   func manifestCount() async throws {
     let store = try fixture.open(limits: StoreFixture.limits { $0.client.manifests = 1 })
-    _ = try await fixture.request(to: store)
+    let request = try await fixture.request(to: store)
+    let job = try await store.submit(request, from: fixture.client)
     let changed = Data(
       String(decoding: try StoreFixture.manifest().data, as: UTF8.self)
         .replacing("\"sdkVersion\":\"27.1\"", with: "\"sdkVersion\":\"27.2\"").utf8)
+    let id = ContentDigest(of: changed)
     await #expect(throws: StoreError.limitReached(.manifests)) {
+      try await store.acceptManifest(changed, id: id, from: fixture.client)
+    }
+    _ = try await store.cancel(job.id, of: fixture.client)
+    try await store.acceptManifest(changed, id: id, from: fixture.client)
+    #expect(try await store.manifestData(ArtifactKey(client: fixture.client, id: id)) == changed)
+    await #expect(throws: StoreError.unknownArtifact) {
+      try await store.manifestData(job.artifact)
+    }
+  }
+
+  @Test("A new manifest without space does not delete the old one")
+  func manifestWithoutSpace() async throws {
+    let used: Int64
+    let artifact: ArtifactKey
+    do {
+      let store = try fixture.open()
+      let request = try await fixture.request(to: store)
+      let job = try await store.submit(request, from: fixture.client)
+      _ = try await store.cancel(job.id, of: fixture.client)
+      artifact = job.artifact
+      used = await store.usedBytes(by: fixture.client)
+    }
+    let store = try fixture.open(
+      limits: StoreFixture.limits {
+        $0.client.manifests = 1
+        $0.client.bytes = used
+      })
+    let changed = Data(
+      String(decoding: try StoreFixture.manifest().data, as: UTF8.self)
+        .replacing("\"sdkVersion\":\"27.1\"", with: "\"sdkVersion\":\"27.2\"").utf8)
+    await #expect(throws: StoreError.limitReached(.space)) {
       try await store.acceptManifest(
         changed, id: ContentDigest(of: changed), from: fixture.client)
     }
+    _ = try await store.manifestData(artifact)
   }
 
   @Test("A manifest that breaks the rules is rejected")

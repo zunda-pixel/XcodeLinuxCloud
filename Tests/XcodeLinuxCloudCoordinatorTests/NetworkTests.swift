@@ -451,6 +451,42 @@ struct CoordinatorServerTests {
     }
   }
 
+  @Test("A client reads the results of its own jobs")
+  func results() async throws {
+    try await withServer { server async throws in
+      let artifact = try await RunnerFixture.upload(to: server.store, server.client)
+      let request = JobRequest(work: .iOSDeviceTests(artifact: artifact, deviceRequirements: [:]))
+      let job = try await server.store.submit(request, from: server.client).id
+      for name in ["report", "log"] {
+        #expect(try await server.send("GET", "v1/jobs/\(job)/\(name)").error == .noResults)
+      }
+      let runner = RunnerID()
+      _ = try await server.store.update(job) {
+        try $0.assign(to: runner, placement: .device(DeviceID()))
+      }
+      let attempt = AttemptReference(job: job, number: 1)
+      try await server.store.saveReport(RunnerTests.report, of: attempt, from: runner)
+      let log = Data(repeating: 7, count: 700_000)
+      try await server.store.saveLog(
+        size: Int64(log.count), of: attempt, from: runner,
+        body: AsyncStream {
+          $0.yield(log)
+          $0.finish()
+        })
+      let report = try await server.send("GET", "v1/jobs/\(job)/report")
+      #expect(report.headers["content-type"] == "application/json")
+      #expect(try APICoding.decode(TestReport.self, from: report.body) == RunnerTests.report)
+      #expect(try await server.send("GET", "v1/jobs/\(job)/log").body == log)
+      let (_, other) = try await server.credentials.issue(
+        .client(ClientID()), name: MachineName("Other")!)
+      for name in ["report", "log"] {
+        let answer = try await server.send(
+          "GET", "v1/jobs/\(job)/\(name)", authorization: ["Bearer \(other.text)"])
+        #expect(answer.error == .unknownJob)
+      }
+    }
+  }
+
   @Test("Without a valid token, every request gets the same answer")
   func unauthorized() async throws {
     try await withServer { server async throws in

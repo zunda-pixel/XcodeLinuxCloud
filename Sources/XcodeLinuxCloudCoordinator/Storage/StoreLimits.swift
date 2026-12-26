@@ -13,13 +13,18 @@ public struct StoreLimits: Hashable, Sendable {
     public var jobs: Int
     /// Uploads at the same time.
     public var uploads: Int
+    /// Jobs whose output of the tests is kept. The oldest one goes first.
+    public var logs: Int
 
-    public init(bytes: Int64, files: Int, manifests: Int, jobs: Int, uploads: Int) {
+    public init(
+      bytes: Int64, files: Int, manifests: Int, jobs: Int, uploads: Int, logs: Int = 100
+    ) {
       self.bytes = bytes
       self.files = files
       self.manifests = manifests
       self.jobs = jobs
       self.uploads = uploads
+      self.logs = logs
     }
   }
 
@@ -35,10 +40,15 @@ public struct StoreLimits: Hashable, Sendable {
   /// of a running upload that is already written counts twice until the upload ends.
   public var freeBytes: Int64
   public var attemptsPerJob: Int
+  /// The results of one job as JSON.
+  public var reportBytes: Int
+  /// What the tests of one job printed. The runner shortens a longer output.
+  public var logBytes: Int64
 
   public init(
     manifest: ArtifactManifest.Limits, client: Client, totalBytes: Int64, uploads: Int,
-    jobRequestBytes: Int, freeBytes: Int64, attemptsPerJob: Int
+    jobRequestBytes: Int, freeBytes: Int64, attemptsPerJob: Int, reportBytes: Int = 4 << 20,
+    logBytes: Int64 = 16 << 20
   ) {
     self.manifest = manifest
     self.client = client
@@ -47,12 +57,14 @@ public struct StoreLimits: Hashable, Sendable {
     self.jobRequestBytes = jobRequestBytes
     self.freeBytes = freeBytes
     self.attemptsPerJob = attemptsPerJob
+    self.reportBytes = reportBytes
+    self.logBytes = logBytes
   }
 
   /// Enough for a few apps of one owner.
   public static let standard = StoreLimits(
     manifest: .standard,
-    client: .init(bytes: 20 << 30, files: 100_000, manifests: 50, jobs: 1000, uploads: 4),
+    client: .init(bytes: 20 << 30, files: 100_000, manifests: 50, jobs: 500, uploads: 4),
     totalBytes: 50 << 30, uploads: 16, jobRequestBytes: 64 << 10, freeBytes: 5 << 30,
     attemptsPerJob: 3)
 
@@ -61,5 +73,6 @@ public struct StoreLimits: Hashable, Sendable {
   var areConsistent: Bool {
     client.bytes < totalBytes && totalBytes <= 1 << 60 && manifest.fileBytes <= totalBytes
       && client.uploads < uploads && manifest.fileBytes >= 0 && attemptsPerJob >= 1
+      && reportBytes >= 0 && logBytes >= 0 && client.logs >= 1
   }
 }

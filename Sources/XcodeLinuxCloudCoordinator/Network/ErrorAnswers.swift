@@ -42,6 +42,7 @@ extension APIError {
     switch error {
     case let error as APIError: self = error
     case let error as StoreError: self.init(from: error)
+    case is Job.TransitionError: self.init(.staleAttempt)
     case let error as HTTPError:
       switch error.status {
       case .notFound: self.init(.notFound)
@@ -71,6 +72,7 @@ extension APIError {
       self.init(.missingFiles, missingFiles: Array(sorted.prefix(Self.maximumMissingFiles)))
     case .unknownArtifact: self.init(.unknownArtifact)
     case .unknownJob: self.init(.unknownJob)
+    case .noResults: self.init(.noResults)
     }
   }
 
@@ -78,7 +80,7 @@ extension APIError {
     switch code {
     case .unauthorized: .unauthorized
     case .forbidden: .forbidden
-    case .notFound, .unknownArtifact, .unknownJob: .notFound
+    case .notFound, .unknownArtifact, .unknownJob, .noResults: .notFound
     case .malformedRequest, .sizeMismatch, .digestMismatch, .manifestRejected: .badRequest
     case .limitReached:
       switch limit {
@@ -88,7 +90,8 @@ extension APIError {
       case .uploads, nil: .tooManyRequests
       }
     case .tooSlow: .requestTimeout
-    case .missingFiles, .pairingAlreadyUsed: .conflict
+    case .missingFiles, .pairingAlreadyUsed, .staleAttempt, .unknownSession, .replacedSession:
+      .conflict
     case .pairingDeclined: .forbidden
     case .pairingExpired: .gone
     case .unavailable: .serviceUnavailable
@@ -108,7 +111,7 @@ extension APIError.Limit {
     self =
       switch limit {
       case .fileSize: .fileSize
-      case .jobRequestSize: .bodySize
+      case .jobRequestSize, .resultSize: .bodySize
       case .space: .space
       case .files: .files
       case .manifests: .manifests

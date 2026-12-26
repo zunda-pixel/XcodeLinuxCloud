@@ -2,8 +2,13 @@
 package final class DirectoryLock: Sendable {
   private let file: FileDescriptor
 
-  package init(in directory: StorageDirectory) throws {
-    guard let file = try FileDescriptor.lock(directory.path("lock")) else {
+  package convenience init(in directory: StorageDirectory) throws {
+    try self.init(file: directory.path("lock"))
+  }
+
+  /// - Parameter file: Only this user may be able to create or replace it.
+  package init(file: String) throws {
+    guard let file = try FileDescriptor.lock(file) else {
       throw StorageError.alreadyInUse
     }
     self.file = file

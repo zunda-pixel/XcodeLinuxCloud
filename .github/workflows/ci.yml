@@ -42,7 +42,8 @@ jobs:
       - name: Check the Swift version
         run: swift --version 2>&1 | grep -F "Swift version $(cat .swift-version) "
       - run: swift build --build-tests --force-resolved-versions
-      - run: swift test --skip-build --force-resolved-versions
+      # One after another. The machine has few cores, and some tests measure time.
+      - run: swift test --skip-build --force-resolved-versions --no-parallel
 
   workflows:
     name: Workflows

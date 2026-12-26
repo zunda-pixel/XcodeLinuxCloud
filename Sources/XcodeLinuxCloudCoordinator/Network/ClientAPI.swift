@@ -28,6 +28,8 @@ struct ClientAPI: Sendable {
     group.get("jobs", use: jobs)
     group.get("jobs/{job}", use: job)
     group.post("jobs/{job}/cancellation", use: cancel)
+    group.get("jobs/{job}/report", use: report)
+    group.get("jobs/{job}/log", use: log)
   }
 
   // MARK: Artifacts
@@ -117,6 +119,24 @@ struct ClientAPI: Sendable {
   ) async throws -> Response {
     let decision = try await store.cancel(try context.job(), of: context.client)
     return try .json(JobCancellation(decision: decision))
+  }
+
+  // MARK: Results
+
+  @Sendable
+  private func report(
+    _ request: Request, _ context: ClientRequestContext
+  ) async throws -> Response {
+    let file = try await store.report(of: try context.job(), client: context.client)
+    return .file(file, type: "application/json")
+  }
+
+  /// The tests can print anything, so this is not a text that a program may trust.
+  @Sendable
+  private func log(
+    _ request: Request, _ context: ClientRequestContext
+  ) async throws -> Response {
+    .file(try await store.log(of: try context.job(), client: context.client))
   }
 }
 

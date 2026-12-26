@@ -12,6 +12,7 @@ An ADR records one decision, its reasons, and its cost. Write one before you add
 | [0006](0006-dependencies.md) | Swift packages and how they are chosen |
 | [0007](0007-authentication-and-isolation.md) | How callers prove who they are, and what keeps others away from the iPhone |
 | [0008](0008-coordinator-storage.md) | How the coordinator keeps jobs and artifacts on disk |
+| [0009](0009-runner-protocol.md) | How a runner gets its jobs and reports on them |
 
 ## Rules
 
