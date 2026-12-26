@@ -328,6 +328,16 @@ struct TimeLimitsTests {
         == TimeLimits(queue: 10, preparation: 50, run: 200, cleanup: 30))
   }
 
+  @Test("Nothing that a runner receives exceeds the maximum")
+  func received() {
+    let limits = TimeLimits(queue: .max, preparation: .max, run: -1, cleanup: 5).withinMaximum
+    #expect(
+      limits
+        == TimeLimits(
+          queue: TimeLimits.maximum.queue, preparation: TimeLimits.maximum.preparation, run: 0,
+          cleanup: 5))
+  }
+
   @Test("A negative wish counts as zero")
   func negative() {
     #expect(maximum.shortened(by: RequestedTimeLimits(run: -5)).run == 0)

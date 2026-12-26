@@ -731,6 +731,22 @@ struct RunnerTests {
     }
   }
 
+  @Test("A job that the runner did not take goes back to the queue if its device has changed")
+  func refusedAssignment() async throws {
+    try await withFixture { fixture in
+      let job = try await fixture.submit()
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let attempt = try #require(try await runner.instructions(fixture.poll()).assignment).attempt
+      // An answer that got lost is given again.
+      #expect(try await runner.instructions(fixture.poll()).assignment?.attempt == attempt)
+      let poll = fixture.poll([], .unavailable(reason: "Locked"))
+      #expect(try await runner.instructions(poll).assignment == nil)
+      #expect(try await fixture.state(job) == .queued)
+      #expect(try await runner.instructions(fixture.poll()).assignment?.attempt.number == 2)
+    }
+  }
+
   @Test("Every attempt that went back to the queue keeps its device busy, not only the last one")
   func busyWithTwoRequeuedAttempts() async throws {
     try await withFixture { fixture in
@@ -1101,13 +1117,14 @@ struct RunnerTests {
     #expect(!FileManager.default.fileExists(atPath: file.path()))
   }
 
-  @Test("Others must not be able to change the directory of the socket")
+  @Test("The directory of the socket is useful for its group, and nobody else can use it")
   func directory() throws {
     let url = FileManager.default.temporaryDirectory.appending(path: "runners-\(UUID())")
     defer { try? FileManager.default.removeItem(at: url) }
     try RunnerService.prepare(url)
     try RunnerService.prepare(url)
-    for mode in [0o770, 0o755, 0o751] {
+    #expect(try FileManager.default.contentsOfDirectory(atPath: url.path()).isEmpty)
+    for mode in [0o770, 0o755, 0o751, 0o710, 0o740] {
       try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path())
       #expect(throws: Coordinator.Failure.unsafeRunnerDirectory(url.path())) {
         try RunnerService.prepare(url)

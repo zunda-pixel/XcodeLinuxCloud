@@ -45,18 +45,26 @@ public struct DeviceTestRun: Sendable {
   /// - Parameters:
   ///   - confirmStart: Asks whether the job may change the iPhone. After `false`, nothing happens.
   ///   - onConclusion: Hears how the job ended before the apps are removed. Nothing changes that
-  ///     afterwards.
+  ///     afterwards. It must return soon, because the apps stay until then.
   /// - Returns: The result, also after a cancellation. The iPhone is clean by then, or
   ///   ``Result/deviceProblem`` says why not.
   public func run(
-    confirmStart: @Sendable () async throws -> Bool = { true },
+    confirmStart: @escaping @Sendable () async throws -> Bool = { true },
     onConclusion: @Sendable (JobConclusion) async -> Void = { _ in }
   ) async -> Result {
     let empty = TestReport(cases: [])
-    let plan: Plan
+    var plan: Plan
+    let deadline: Deadline
     do {
-      plan = try await prepare(Deadline(limits.preparation))
-      guard try await confirmStart() else { throw CancellationError() }
+      let preparation = Deadline(limits.preparation)
+      plan = try await prepare(preparation)
+      guard let mayStart = try await withTimeout(try preparation.remaining(), confirmStart) else {
+        throw GoIOS.Problem.timedOut
+      }
+      guard mayStart else { throw CancellationError() }
+      deadline = Deadline(limits.run)
+      // The answer can take a while, and the owner can install an app in the meantime.
+      plan.installedBefore = try await installedApps(besides: plan.apps, deadline)
       try leases.take(plan.lease, of: goIOS.udid)
     } catch {
       let conclusion = Self.conclusion(for: Task.isCancelled ? CancellationError() : error)
@@ -68,10 +76,9 @@ public struct DeviceTestRun: Sendable {
     var lease = plan.lease
     let conclusion: JobConclusion
     do {
-      let deadline = Deadline(limits.run)
-      try await install(plan, deadline)
+      lease.paths = try await install(plan, deadline)
       lease.isInstalled = true
-      try leases.take(lease, of: goIOS.udid)
+      try leases.update(lease, of: goIOS.udid)
       (conclusion, report) = try await test(plan, deadline)
     } catch {
       // Whatever else went wrong at the same time, the user wanted the end.
@@ -85,8 +92,8 @@ public struct DeviceTestRun: Sendable {
 
   /// Removes what an earlier run of this program left on the iPhone. Call this before the first job.
   ///
-  /// The iPhone does not say who installed an app. If the owner has installed one of these apps in the
-  /// meantime, it is removed too.
+  /// The iPhone does not say who installed an app. If the installation was interrupted and the owner has
+  /// installed one of these apps since, it is removed too.
   ///
   /// - Parameter onRemoval: Hears which apps are removed, if there are any.
   /// - Returns: Why the iPhone cannot take a job, or `nil`.
@@ -97,7 +104,7 @@ public struct DeviceTestRun: Sendable {
   ) async throws(CancellationError) -> String? {
     do {
       guard let lease = try leases.lease(of: goIOS.udid) else { return nil }
-      onRemoval(lease.bundles)
+      if !lease.bundles.isEmpty { onRemoval(lease.bundles) }
       try await cleanUp(lease, on: goIOS, leases, settlingTime, Deadline(limit))
       return nil
     } catch {
@@ -113,7 +120,7 @@ public struct DeviceTestRun: Sendable {
     let lease: DeviceLeases.Lease
     let settings: XCTestRunFile
     let uiTargetAppName: String?
-    let installedBefore: Set<String>
+    var installedBefore: Set<String>
   }
 
   /// Changes nothing on the iPhone.
@@ -124,32 +131,38 @@ public struct DeviceTestRun: Sendable {
       throw Refusal("The tests use Swift Testing, so go-ios would leave some of them out")
     }
     var apps: [ArtifactManifest.AppNames] = []
-    var executables: Set<String> = []
     var uiTargetAppName: String?
+    // go-ios lists the content of all of them. The list must not become too large to be read.
+    guard manifest.bundles.count <= 50 else { throw Refusal("The job has more than 50 apps") }
+    var size = 0
     for bundle in manifest.bundles {
       let infoPlist = try read(bundle.path.appending("Info.plist"))
+      size += infoPlist.count
+      guard size <= 4 << 20 else {
+        throw Refusal("The Info.plist files of the apps have more than 4 MB")
+      }
       let names = try manifest.appNames(infoPlist: infoPlist, of: bundle)
       if let name = names.bundleName, apps.contains(where: { $0.bundleName == name }) {
         throw Refusal("Two apps of the job have the name \(name.neutralizedForTerminal)")
       }
       if bundle.path == settings.uiTargetAppPath { uiTargetAppName = names.bundleName }
-      let content = try? PropertyListValue(untrusted: infoPlist).dictionary
-      if let executable = content?["CFBundleExecutable"]?.string { executables.insert(executable) }
       apps.append(names)
     }
 
     // go-ios would only say that it got no process ID.
-    guard try await !goIOS.isLocked(timeout: try deadline.remaining()) else {
+    guard try await !goIOS.info(timeout: try deadline.remaining()).isLocked else {
       throw Refusal("The iPhone is locked. Unlock it, and keep it from locking itself")
     }
-    // The extensions of the apps are programs of their own.
-    for file in manifest.files where file.path.hasName(endingIn: "Info.plist") {
-      guard file.path.parent?.hasName(endingIn: ".appex") == true,
-        let content = try? PropertyListValue(untrusted: read(file.path)).dictionary,
-        let executable = content["CFBundleExecutable"]?.string
-      else { continue }
-      executables.insert(executable)
-    }
+    return Plan(
+      apps: apps, lease: .init(bundles: apps.map(\.bundleIdentifier)), settings: settings,
+      uiTargetAppName: uiTargetAppName,
+      installedBefore: try await installedApps(besides: apps, deadline))
+  }
+
+  /// The identifiers of the apps on the iPhone. Fails if one could be taken for an app of the job.
+  private func installedApps(
+    besides apps: [ArtifactManifest.AppNames], _ deadline: Deadline
+  ) async throws -> Set<String> {
     let installed = try await goIOS.apps(timeout: try deadline.remaining())
     for app in installed {
       guard let conflict = apps.first(where: { $0.conflicts(with: app) }) else { continue }
@@ -160,17 +173,11 @@ public struct DeviceTestRun: Sendable {
         its name. Remove it first
         """)
     }
-    let processes = try await goIOS.processes(timeout: try deadline.remaining())
-    return Plan(
-      apps: apps,
-      lease: .init(
-        bundles: apps.map(\.bundleIdentifier), executables: executables,
-        processesBefore: Set(processes.map(\.id))),
-      settings: settings, uiTargetAppName: uiTargetAppName,
-      installedBefore: Set(installed.map(\.identifier)))
+    return Set(installed.map(\.identifier))
   }
 
-  private func install(_ plan: Plan, _ deadline: Deadline) async throws {
+  /// Returns where the iPhone has stored the apps.
+  private func install(_ plan: Plan, _ deadline: Deadline) async throws -> Set<String> {
     for bundle in manifest.bundles {
       let path = artifact.appending(path: bundle.path.string, directoryHint: .isDirectory)
       try await goIOS.install(path, timeout: try deadline.remaining())
@@ -187,6 +194,9 @@ public struct DeviceTestRun: Sendable {
           }
       })
     else { throw Refusal("Other apps than expected are on the iPhone after the installation") }
+    let paths = new.compactMap(\.path)
+    guard paths.count == new.count else { throw Refusal("The iPhone does not say where an app is") }
+    return Set(paths)
   }
 
   private func test(
@@ -229,17 +239,24 @@ public struct DeviceTestRun: Sendable {
     _ lease: DeviceLeases.Lease, on goIOS: GoIOS, _ leases: DeviceLeases,
     _ settlingTime: Duration, _ deadline: Deadline
   ) async throws {
-    try await remove(lease.bundles, from: goIOS, deadline)
+    var lease = lease
+    try await remove(&lease, from: goIOS, leases, deadline)
     if !lease.isInstalled {
       let end = ContinuousClock.now + settlingTime
       while ContinuousClock.now < end {
         try await Task.sleep(for: min(.seconds(1), settlingTime))
-        try await remove(lease.bundles, from: goIOS, deadline)
+        try await remove(&lease, from: goIOS, leases, deadline)
       }
     }
+    // If the rest takes longer, the next attempt must not remove an app that the owner installs now.
+    lease.bundles = []
+    lease.isInstalled = true
+    try leases.update(lease, of: goIOS.udid)
+    let paths = lease.paths
     try await deadline.retry {
-      let left = try await goIOS.processes(timeout: try deadline.remaining()).contains {
-        lease.executables.contains($0.name) && !lease.processesBefore.contains($0.id)
+      let left = try await goIOS.processes(timeout: try deadline.remaining()).contains { process in
+        // Bytes, because a mark at the beginning of a name would join the slash.
+        paths.contains { process.path.utf8.starts(with: ($0 + "/").utf8) }
       }
       if left { throw Refusal("A program of the job is still running") }
     }
@@ -248,13 +265,38 @@ public struct DeviceTestRun: Sendable {
 
   /// `uninstall` reports success also for a missing app, so only the list shows what happened.
   private static func remove(
-    _ bundles: [BundleIdentifier], from goIOS: GoIOS, _ deadline: Deadline
+    _ lease: inout DeviceLeases.Lease, from goIOS: GoIOS, _ leases: DeviceLeases,
+    _ deadline: Deadline
   ) async throws {
+    guard !lease.bundles.isEmpty else { return }
     try await deadline.retry {
-      let installed = Set(
-        try await goIOS.apps(timeout: try deadline.remaining()).map(\.identifier))
-      let left = bundles.filter { installed.contains($0.string) }
+      let installed: [GoIOS.App]
+      do {
+        installed = try await goIOS.apps(timeout: min(try deadline.remaining(), .seconds(15)))
+      } catch {
+        // One of the apps can be the reason, so nobody could ever remove it.
+        switch error {
+        case GoIOS.Problem.unreadable, GoIOS.Problem.tooMuchOutput, GoIOS.Problem.timedOut:
+          for bundle in lease.bundles {
+            try await goIOS.uninstall(bundle, timeout: try deadline.remaining())
+          }
+        default: break
+        }
+        throw error
+      }
+      // An app of the owner that has replaced one of the job is somewhere else.
+      let own = installed.filter { app in
+        !lease.isInstalled || lease.paths.isEmpty || app.path.map(lease.paths.contains) ?? true
+      }
+      let left = lease.bundles.filter { bundle in own.contains { $0.identifier == bundle.string } }
       guard !left.isEmpty else { return }
+      // Afterwards, the iPhone no longer says where they were.
+      let paths = own.filter { app in left.contains { $0.string == app.identifier } }
+        .compactMap(\.path)
+      if !lease.paths.isSuperset(of: paths) {
+        lease.paths.formUnion(paths)
+        try leases.update(lease, of: goIOS.udid)
+      }
       for bundle in left { try await goIOS.uninstall(bundle, timeout: try deadline.remaining()) }
       throw Refusal("An app of the job is still on the iPhone")
     }
@@ -282,7 +324,7 @@ public struct DeviceTestRun: Sendable {
     return data
   }
 
-  private static func conclusion(for error: any Error) -> JobConclusion {
+  static func conclusion(for error: any Error) -> JobConclusion {
     switch error {
     case is CancellationError: JobConclusion(.cancelled)
     case GoIOS.Problem.timedOut: JobConclusion(.timedOut)
@@ -290,11 +332,15 @@ public struct DeviceTestRun: Sendable {
     }
   }
 
-  private static func describe(_ error: any Error) -> String {
+  static func describe(_ error: any Error) -> String {
     switch error {
     case let refusal as Refusal: refusal.reason
     case let problem as GoIOS.Problem: problem.description
     case let problem as XCTestRunFile.Refusal: "The test settings cannot be used: \(problem)"
+    // These contain paths of this PC, and the client gets to see the text.
+    case let error as CocoaError: "A file on the PC could not be used (\(error.code.rawValue))"
+    case let error as NSError where type(of: error) == NSError.self:
+      "The PC refused an operation (\(error.domain) \(error.code))"
     default: String(describing: error).bounded(to: 500)
     }
   }
@@ -322,10 +368,13 @@ private struct Deadline: Sendable {
   }
 
   /// Repeats the operation until it works. At the end, throws what went wrong last.
-  func retry(_ operation: @Sendable () async throws -> Void) async throws {
+  func retry(_ operation: () async throws -> Void) async throws {
+    var problem: (any Error)?
     while true {
       do { return try await operation() } catch {
-        guard end - .now > .seconds(1), !Task.isCancelled else { throw error }
+        // The last attempt can run out of time. What went wrong before says more.
+        if problem == nil || error as? GoIOS.Problem != .timedOut { problem = error }
+        guard end - .now > .seconds(1), !Task.isCancelled else { throw problem ?? error }
       }
       try? await Task.sleep(for: .milliseconds(500))
     }

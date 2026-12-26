@@ -32,7 +32,7 @@ A runner changes the device only after the coordinator has recorded `running` an
 
 Anything unclear is an `infrastructureError`, never `passed`. A test run without tests is unclear.
 
-The first cause decides the outcome: the end of the run, a time limit, or a cancellation. The runner reports it before cleanup begins, and the coordinator stores it. A stored outcome wins over everything that happens later. Cleanup affects only whether the device becomes available again. The job is `finished` when cleanup ends or reaches its own time limit.
+The first cause decides the outcome: the end of the run, a time limit, or a cancellation. The runner reports it as soon as it is known, and cleans up without waiting for the answer. The coordinator stores it. A stored outcome wins over everything that happens later. Cleanup affects only whether the device becomes available again. The job is `finished` when cleanup ends or reaches its own time limit.
 
 Logs, and any results collected so far, are kept and shown for every outcome. After a timeout or a cancellation, structured results may be missing, because go-ios prints them only at the end of a run.
 
@@ -72,7 +72,7 @@ Waiting in the queue, preparing, running, and cleaning up have separate limits. 
 
 ### Cancellation
 
-The coordinator stores a cancellation before it answers the user. A `queued` job finishes at once. For an `assigned` or `running` job, the runner stops the work and cleans up first. Pressing Ctrl-C in `xlc` cancels the job that it is following.
+The coordinator stores a cancellation before it answers the user. A `queued` job finishes at once. For an `assigned` or `running` job, the runner stops the work and cleans up first. Pressing Ctrl-C in `xlc submit --wait` cancels the job. In `xlc wait`, it ends only the waiting, because somebody else may have submitted the job.
 
 ### Lost runners
 

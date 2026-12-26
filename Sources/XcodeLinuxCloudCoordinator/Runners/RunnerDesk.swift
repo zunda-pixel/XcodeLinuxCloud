@@ -7,8 +7,7 @@ import XcodeLinuxCloudCore
 actor RunnerDesk {
   struct Configuration: Sendable {
     /// The most that a job can get. It can ask for less.
-    var limits = TimeLimits(
-      queue: 24 * 60 * 60, preparation: 5 * 60, run: 60 * 60, cleanup: 2 * 60)
+    var limits = TimeLimits.maximum
     /// How long a runner may exceed the limits before the coordinator ends the job itself.
     var margin: TimeInterval = 60
     /// A runner that did not ask for instructions for this long is lost. The same time passes after a
@@ -122,9 +121,12 @@ actor RunnerDesk {
       if attempt.hasStarted || attempt.conclusion != nil {
         // The runner has forgotten it. Whatever it did on the iPhone is over or unknown.
         await lose(stored, attempt)
-      } else {
+      } else if poll.isAvailable(attempt.placement) {
         // The answer with this job got lost.
         result.assignment = assignment(stored, attempt)
+      } else {
+        // The runner could not take it, because the device has changed. The job waits for another one.
+        await lose(stored, attempt)
       }
     }
     if result.assignment == nil, canAssign {
@@ -221,6 +223,14 @@ actor RunnerDesk {
       guard failing.insert(stored.id).inserted else { return }
       logger.error(
         "A job could not be changed", metadata: ["job": "\(stored.id)", "error": "\(error)"])
+    }
+  }
+}
+
+extension RunnerPoll {
+  fileprivate func isAvailable(_ placement: JobPlacement) -> Bool {
+    capabilities.devices.contains {
+      .device($0.id) == placement && $0.capabilities.availability == .available
     }
   }
 }

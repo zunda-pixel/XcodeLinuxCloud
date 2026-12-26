@@ -88,6 +88,12 @@ public struct RunnerInstructions: Hashable, Sendable, Codable {
   public var isEmpty: Bool { assignment == nil && cancelled.isEmpty && abandoned.isEmpty }
 }
 
+/// How much a runner may send about one job.
+public enum ResultLimits {
+  public static let reportBytes = 4 << 20
+  public static let logBytes = 16 << 20
+}
+
 /// Whether the runner may change the device now.
 public struct StartAnswer: Hashable, Sendable, Codable {
   public var mayStart: Bool

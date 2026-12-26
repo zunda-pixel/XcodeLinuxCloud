@@ -33,6 +33,11 @@ public struct RunnerConnection: Sendable {
       }
     }
 
+    /// After a restart, the coordinator knows this process only when it has announced itself again.
+    var isBeforeGreeting: Bool {
+      if case .refused(let error) = self { error.code == .unknownSession } else { false }
+    }
+
     /// Whether asking again can help.
     var isTemporary: Bool {
       switch self {

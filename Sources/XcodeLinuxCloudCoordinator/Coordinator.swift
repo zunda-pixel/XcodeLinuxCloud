@@ -94,6 +94,7 @@ public struct Coordinator: Sendable {
     case controlPathTooLong
     case controlDirectoryInUse
     case unsafeRunnerDirectory(String)
+    case foreignRunnerGroup(String)
     case runnerDirectoryInUse
 
     public var description: String {
@@ -104,7 +105,12 @@ public struct Coordinator: Sendable {
       case .unsafeRunnerDirectory(let path):
         """
         The directory \(path) must belong to the user of the coordinator. Its group may only enter \
-        it, and others must have no access.
+        and read it, and others must have no access. The mode 750 is right.
+        """
+      case .foreignRunnerGroup(let path):
+        """
+        The user of the coordinator must be a member of the group of \(path), so that it can open \
+        the socket to the runner.
         """
       }
     }

@@ -14,6 +14,8 @@ public struct GoIOS: Sendable {
     case unknownProgram
     case timedOut
     case tooMuchOutput
+    /// The answer of this command cannot be read.
+    case unreadable(command: String)
     case failed(String)
 
     public var description: String {
@@ -21,6 +23,7 @@ public struct GoIOS: Sendable {
       case .unknownProgram: "This is not go-ios 1.3.2 for Linux on x86_64."
       case .timedOut: "The iPhone did not answer in time"
       case .tooMuchOutput: "The tests or go-ios wrote too much output"
+      case .unreadable(let command): "go-ios \(command) printed something unexpected"
       case .failed(let reason): reason
       }
     }
@@ -86,34 +89,52 @@ public struct GoIOS: Sendable {
   struct App: Decodable, Hashable {
     let identifier: String
     let name: String?
+    /// Every installation has a directory of its own.
+    let path: String?
 
     private enum CodingKeys: String, CodingKey {
       case identifier = "CFBundleIdentifier"
       case name = "CFBundleName"
+      case path = "Path"
     }
 
-    /// Any app on the iPhone chooses its own name. Comparing one with very many marks takes minutes.
+    /// Any app on the iPhone chooses its own name. Comparing one with very many marks takes minutes,
+    /// and one strange entry must not hide the others.
     init(from decoder: any Decoder) throws {
       let container = try decoder.container(keyedBy: CodingKeys.self)
-      identifier = try container.decode(String.self, forKey: .identifier).bounded(to: 1000)
-      name = try container.decodeIfPresent(String.self, forKey: .name)?.bounded(to: 1000)
+      func text(_ key: CodingKeys) -> String? {
+        (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil
+      }
+      identifier = text(.identifier)?.bounded(to: 1000) ?? ""
+      name = text(.name)?.bounded(to: 1000)
+      path = text(.path).map(GoIOS.comparable)
     }
   }
 
   struct RunningProcess: Decodable, Hashable {
     let name: String
     let id: Int
+    let path: String
 
     private enum CodingKeys: String, CodingKey {
       case name = "Name"
       case id = "Pid"
+      case path = "RealAppName"
     }
 
     init(from decoder: any Decoder) throws {
       let container = try decoder.container(keyedBy: CodingKeys.self)
       name = try container.decode(String.self, forKey: .name).bounded(to: 1000)
       id = try container.decode(Int.self, forKey: .id)
+      path = GoIOS.comparable(try container.decode(String.self, forKey: .path))
     }
+  }
+
+  /// The iPhone writes the same directory with and without the link `/var`. The same letter can also
+  /// have two forms, so this uses one of them.
+  private static func comparable(_ path: String) -> String {
+    let path = path.bounded(to: 4000).decomposedStringWithCanonicalMapping
+    return path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
   }
 
   /// A connection to the iPhone. One that starts again has another random address.
@@ -132,16 +153,37 @@ public struct GoIOS: Sendable {
     return try await program.answer(Answer.self, ["list"], timeout: .seconds(10)).deviceList ?? []
   }
 
-  /// Whether the iPhone needs its passcode before it can start an app.
-  func isLocked(timeout: Duration) async throws -> Bool {
-    struct Answer: Decodable {
-      let isLocked: Bool
+  /// What decides whether the iPhone fits a job and can run it now.
+  struct DeviceInfo: Decodable, Hashable {
+    /// Such as `iPhone16,1`.
+    let model: String
+    let version: String
+    /// Whether the iPhone needs its passcode before it can start an app.
+    let isLocked: Bool
 
-      private enum CodingKeys: String, CodingKey {
-        case isLocked = "PasswordProtected"
-      }
+    private enum CodingKeys: String, CodingKey {
+      case model = "ProductType"
+      case version = "ProductVersion"
+      case isLocked = "PasswordProtected"
     }
-    return try await answer(Answer.self, ["info"], timeout: timeout).isLocked
+  }
+
+  func info(timeout: Duration) async throws -> DeviceInfo {
+    try await answer(DeviceInfo.self, ["info"], timeout: timeout)
+  }
+
+  /// Whether a developer disk image is mounted. Without one, no test can start.
+  func hasDeveloperImage(timeout: Duration) async throws -> Bool {
+    struct Record: Decodable {
+      let msg: String
+    }
+    let result = try await run(process, ["image", "list"], timeout: timeout)
+    guard result.exitCode == 0 else {
+      throw Problem.failed("go-ios image failed\(Self.reason(in: result.log, udid: udid))")
+    }
+    // go-ios writes the answer to its log.
+    return result.log.split(separator: UInt8(ascii: "\n"))
+      .contains { (try? JSONDecoder().decode(Record.self, from: $0))?.msg == "image signature" }
   }
 
   /// The apps that a person or a job installed. The list is private to the owner, so keep only what
@@ -214,7 +256,7 @@ public struct GoIOS: Sendable {
   ) async throws -> Answer {
     let output = try await command(arguments, timeout: timeout)
     do { return try JSONDecoder().decode(type, from: output) } catch {
-      throw Problem.failed("go-ios \(arguments[0]) printed something unexpected")
+      throw Problem.unreadable(command: arguments[0])
     }
   }
 

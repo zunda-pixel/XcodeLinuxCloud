@@ -55,7 +55,13 @@ extension ArtifactManifest {
     guard identifier.utf8.elementsEqual(bundle.bundleIdentifier.string.utf8) else {
       throw .bundleIdentifierMismatch(bundle.path)
     }
-    return AppNames(
-      bundleIdentifier: bundle.bundleIdentifier, bundleName: content?["CFBundleName"]?.string)
+    // Once the app is installed, go-ios puts all of this into its list of apps, as JSON. A name of
+    // another type or a number that JSON does not know would make the whole list useless, and with it
+    // every attempt to remove the app.
+    let name = content?["CFBundleName"]
+    guard name == nil || name?.string != nil, content?.values.allSatisfy(\.isFinite) == true else {
+      throw .unreadableInfoPlist(bundle.path)
+    }
+    return AppNames(bundleIdentifier: bundle.bundleIdentifier, bundleName: name?.string)
   }
 }

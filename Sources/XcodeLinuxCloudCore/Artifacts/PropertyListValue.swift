@@ -47,7 +47,7 @@ package enum PropertyListValue: Hashable, Sendable {
     else { throw .ambiguous }
   }
 
-  /// Whether another reader found the same structure and the same strings.
+  /// Whether another reader found the same structure and the same strings, and no strange dates.
   private func agrees(with other: Any) -> Bool {
     switch self {
     case .string(let value):
@@ -63,6 +63,10 @@ package enum PropertyListValue: Hashable, Sendable {
           && values[index].value.agrees(with: other)
       }
     case .boolean, .integer, .real, .other:
+      // From the year 1 to 9999. Others do not exist in RFC 3339, which go-ios uses for its output.
+      if let date = other as? Date {
+        return (-62_135_596_800..<253_402_300_800).contains(date.timeIntervalSince1970)
+      }
       return !(other is String || other is [Any] || other is [String: Any])
     }
   }
@@ -77,6 +81,16 @@ package enum PropertyListValue: Hashable, Sendable {
 
   package var dictionary: [String: PropertyListValue]? {
     if case .dictionary(let value) = self { value } else { nil }
+  }
+
+  /// Whether every number in it exists in JSON.
+  var isFinite: Bool {
+    switch self {
+    case .real(let value): value.isFinite
+    case .array(let values): values.allSatisfy(\.isFinite)
+    case .dictionary(let values): values.values.allSatisfy(\.isFinite)
+    case .boolean, .integer, .string, .other: true
+    }
   }
 
   var isEmpty: Bool {

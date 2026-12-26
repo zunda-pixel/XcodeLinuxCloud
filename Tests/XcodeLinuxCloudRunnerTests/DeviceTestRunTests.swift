@@ -53,7 +53,7 @@ struct DeviceTestRunTests {
     try expectClean(result)
     #expect(
       fake.calls == [
-        "info", "apps", "ps", "install", "install", "apps", "tunnel", "runxctest", "apps",
+        "info", "apps", "apps", "install", "install", "apps", "tunnel", "runxctest", "apps",
         "uninstall",
         "uninstall", "apps", "ps",
       ])
@@ -124,7 +124,9 @@ struct DeviceTestRunTests {
 
   @Test("A locked iPhone cannot run tests, so nothing is installed")
   func locked() async throws {
-    try fake.before("info", "echo '{\"PasswordProtected\":true}'; exit")
+    try fake.before(
+      "info",
+      "echo '{\"ProductType\":\"a\",\"ProductVersion\":\"18\",\"PasswordProtected\":true}'; exit")
     let result = try await run().run()
     #expect(result.conclusion.outcome == .infrastructureError)
     #expect(result.conclusion.reason?.contains("locked") == true)
@@ -211,7 +213,7 @@ struct DeviceTestRunTests {
   @Test("Recovery can be cancelled, and a damaged lease is explained")
   func recoveryProblems() async throws {
     try leases.take(
-      .init(bundles: [BundleIdentifier(FakeGoIOS.app)!], executables: [], processesBefore: []),
+      .init(bundles: [BundleIdentifier(FakeGoIOS.app)!]),
       of: FakeGoIOS.udid)
     try fake.before("apps", "echo > \"$S/started\"; exec sleep 60")
     let (goIOS, leases) = (fake.goIOS(), leases)
@@ -375,10 +377,10 @@ struct DeviceTestRunTests {
 
   @Test("A program of the job that keeps running makes the iPhone unavailable")
   func leftoverProcess() async throws {
-    // One with the same name ran before, so it does not belong to the job.
-    try fake.before("runxctest", "echo '9 App' >> \"$S/running\"")
+    try fake.before(
+      "runxctest", "echo '9 /var/containers/com.example.App/PlugIns/Extension' >> \"$S/running\"")
     let result = try await run(
-      limits: TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 2)
+      limits: TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 6)
     ).run()
     #expect(result.conclusion == JobConclusion(.passed))
     #expect(result.deviceProblem?.contains("still running") == true)
@@ -387,9 +389,117 @@ struct DeviceTestRunTests {
       try await DeviceTestRun.recover(fake.goIOS(), leases: leases, limit: .seconds(2))?
         .contains("still running") == true)
     #expect(try leases.lease(of: FakeGoIOS.udid) != nil)
+    // The app of the job is gone, so one with its identifier belongs to the owner now.
+    let installed = "com.example.Other Other\ncom.example.App App\n"
+    try fake.write("installed", installed)
     try fake.write("running", "1 SpringBoard\n7 App\n")
     #expect(try await DeviceTestRun.recover(fake.goIOS(), leases: leases) == nil)
-    try expectClean(result.withoutProblem)
+    #expect(fake.read("installed") == installed)
+    #expect(try leases.lease(of: FakeGoIOS.udid) == nil)
+  }
+
+  @Test(
+    "Marks in a path do not hide a program of the job",
+    arguments: [("", "/\u{301}Tool"), ("\u{E9}/", "/Tool")])
+  func pathWithMark(directory: String, program: String) async throws {
+    try fake.before("apps", "directory='\(directory)'")
+    let path = "\(directory.decomposedStringWithCanonicalMapping)com.example.App\(program)"
+    try fake.before("runxctest", "echo '9 /var/containers/\(path)' >> \"$S/running\"")
+    let result = try await run(
+      limits: TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 6)
+    ).run()
+    #expect(result.deviceProblem?.contains("still running") == true)
+  }
+
+  @Test(
+    "An app that makes the list of apps unreadable or too large is removed",
+    arguments: ["echo 'json: NaN'", "head -c 2000000 /dev/zero; sleep 1"])
+  func unreadableList(script: String) async throws {
+    try fake.before(
+      "apps", "if grep -q com.example.App \"$S/installed\"; then \(script); exit; fi")
+    let result = await (try run()).run()
+    #expect(result.conclusion.outcome == .infrastructureError)
+    try expectClean(result)
+  }
+
+  @Test("After a cable was pulled, a new copy that the owner has installed stays")
+  func copyOfOwner() async throws {
+    try fake.before("uninstall", "fail 'no device'")
+    let result = try await run(
+      limits: TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 2)
+    ).run()
+    #expect(result.deviceProblem != nil)
+    try fake.before("uninstall", "")
+    // Another installation has another directory.
+    try fake.before("apps", "directory=new-")
+    try fake.write("installed", "com.example.Other Other\ncom.example.App App\n")
+    #expect(try await DeviceTestRun.recover(fake.goIOS(), leases: leases) == nil)
+    #expect(fake.installed.count == 2)
+    #expect(try leases.lease(of: FakeGoIOS.udid) == nil)
+  }
+
+  @Test("One strange entry does not hide the other apps")
+  func strangeApp() throws {
+    let list = #"[{"CFBundleName":5},{"CFBundleIdentifier":"a","CFBundleName":5,"Path":"/p"}]"#
+    let apps = try JSONDecoder().decode([GoIOS.App].self, from: Data(list.utf8))
+    #expect(apps.map(\.identifier) == ["", "a"])
+    #expect(apps.map(\.name) == [nil, nil])
+    #expect(apps.map(\.path) == [nil, "/p"])
+  }
+
+  /// A job chooses the names of its programs. The processes of the system start again now and then.
+  @Test("A program of the system with the name of one of the job does not keep the iPhone busy")
+  func sameName() async throws {
+    try fake.before(
+      "install", "echo '99 /usr/libexec/App' >> \"$S/running\"; fail 'not signed'")
+    let result = await (try run()).run()
+    #expect(result.conclusion.outcome == .infrastructureError)
+    try expectClean(result)
+  }
+
+  @Test("The time to prepare also limits how long the coordinator may take to answer")
+  func slowAnswer() async throws {
+    let result = try await run(
+      limits: TimeLimits(queue: 0, preparation: 2, run: 20, cleanup: 5)
+    ).run(confirmStart: {
+      try await Task.sleep(for: .seconds(50))
+      return true
+    })
+    #expect(result.conclusion == JobConclusion(.timedOut))
+    try expectClean(result)
+  }
+
+  @Test("An app that the owner installs before the answer of the coordinator stays")
+  func appDuringQuestion() async throws {
+    let installed = "com.example.Other Other\ncom.example.App App\n"
+    let result = try await run().run(confirmStart: { [fake] in
+      try fake.write("installed", installed)
+      return true
+    })
+    #expect(result.conclusion.reason?.contains("already on the iPhone") == true)
+    #expect(fake.read("installed") == installed)
+    #expect(try leases.lease(of: FakeGoIOS.udid) == nil)
+  }
+
+  @Test("A job cannot replace the lease of an earlier one")
+  func secondLease() async throws {
+    let lease = DeviceLeases.Lease(bundles: [BundleIdentifier("com.example.Old")!])
+    try leases.take(lease, of: FakeGoIOS.udid)
+    let result = await (try run()).run()
+    #expect(result.conclusion.outcome == .infrastructureError)
+    #expect(try leases.lease(of: FakeGoIOS.udid) == lease)
+    #expect(!fake.read("calls").contains("install"))
+  }
+
+  @Test("The reason of a file error contains no path")
+  func fileError() throws {
+    let url = URL(filePath: "/nonexistent-directory/file")
+    let error = #expect(throws: (any Error).self) {
+      try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+    }
+    #expect(try !DeviceTestRun.describe(#require(error)).contains("nonexistent"))
+    let readError = #expect(throws: (any Error).self) { try Data(contentsOf: url) }
+    #expect(try !DeviceTestRun.describe(#require(readError)).contains("nonexistent"))
   }
 
   @Test("Only one process can hold the leases, and only the known program is accepted")

@@ -19,7 +19,12 @@ package func prepareStreams() {
 ///
 /// - Parameter message: What the user must know even then.
 package func show(_ text: String, otherwise message: String? = nil) {
-  guard let error = write(text + "\n", to: STDOUT_FILENO) else { return }
+  show(Data((text + "\n").utf8), otherwise: message)
+}
+
+/// Prints data as it is.
+package func show(_ data: Data, otherwise message: String? = nil) {
+  guard let error = write(data, to: STDOUT_FILENO) else { return }
   // Nothing is wrong if a reader such as `head` has seen enough, but the result is not complete.
   if error != EPIPE {
     warn("Error: The output cannot be written. \(String(cString: strerror(error)))")
@@ -30,12 +35,12 @@ package func show(_ text: String, otherwise message: String? = nil) {
 
 /// Prints a message for the user. There is nobody to tell if that fails.
 package func warn(_ text: String) {
-  _ = write(text + "\n", to: STDERR_FILENO)
+  _ = write(Data((text + "\n").utf8), to: STDERR_FILENO)
 }
 
 /// Returns the error, if there is one. `print` hides it, and `FileHandle` ends the process.
-private func write(_ text: String, to stream: Int32) -> Int32? {
-  var rest = Array(text.utf8)[...]
+private func write(_ data: Data, to stream: Int32) -> Int32? {
+  var rest = data[...]
   while !rest.isEmpty {
     let count = rest.withUnsafeBytes { Foundation.write(stream, $0.baseAddress, $0.count) }
     if count >= 0 {

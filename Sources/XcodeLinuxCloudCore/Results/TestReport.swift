@@ -3,6 +3,8 @@ public struct TestReport: Hashable, Sendable, Codable {
   public var cases: [Case]
   /// Failures that belong to no single test, such as one in the setup of a class.
   public var failuresOutsideTests: Int
+  /// How many cases are left out, because the report would be too large. `nil` if there are none.
+  public var omittedCases: Int?
 
   public struct Case: Hashable, Sendable, Codable {
     public var className: String

@@ -24,6 +24,8 @@ final class FakeGoIOS: Sendable {
     try write("installed", "com.example.Other Other\n")
     try write("running", "1 SpringBoard\n7 App\n")
     try write("tunnel", Self.tunnel("fd00::1"))
+    try write("new-tunnel", Self.tunnel("fd00::1"))
+    try write("devices", Self.udid)
     try write("result", GoIOSTestOutputTests.suites(GoIOSTestOutputTests.test("a", "passed")))
     try write("log", GoIOSTestOutputTests.log)
     try write("tests", GoIOSTestOutputTests.summary(1))
@@ -44,7 +46,7 @@ final class FakeGoIOS: Sendable {
       process.executableURL = executable
       process.environment = [:]
       do {
-        try process.run()
+        try ChildProcess.start(process)
         while process.isRunning { usleep(1000) }
         try write("calls", "")
         return
@@ -90,14 +92,26 @@ final class FakeGoIOS: Sendable {
     if [ -f "$S/before-$1" ]; then . "$S/before-$1"; fi
     list() {
       separator='['
-      while read -r first second; do printf "$separator$1" "$first" "$second"; separator=','; done
+      while read -r first second; do printf "$separator$1" "$first" "$second" "$directory$first"; separator=','; done
       if [ "$separator" = '[' ]; then echo null; else echo ']'; fi
     }
     case $1 in
     list) echo "{\"deviceList\":[\"$(cat "$S/devices")\"]}" ;;
-    info) echo '{"DeviceName":"text","PasswordProtected":false}' ;;
-    apps) list '{"CFBundleIdentifier":"%s","CFBundleName":"%s"}' < "$S/installed" ;;
-    ps) list '{"Pid":%s,"Name":"%s"}' < "$S/running" ;;
+    info)
+      echo '{"DeviceName":"text","ProductType":"iPhone16,1","ProductVersion":"18.5",' \
+        '"PasswordProtected":false}' ;;
+    image) echo '{"level":"INFO","msg":"image signature","signature":"00"}' >&2 ;;
+    apps)
+      # The two commands write the same place in two ways, like on an iPhone.
+      list '{"CFBundleIdentifier":"%s","CFBundleName":"%s","Path":"/private/var/containers/%s"}' \
+        < "$S/installed" ;;
+    ps)
+      separator='['
+      while read -r id path; do
+        printf "$separator"'{"Pid":%s,"Name":"%s","RealAppName":"%s"}' "$id" "${path##*/}" "$path"
+        separator=','
+      done < "$S/running"
+      echo ']' ;;
     install)
       case $2 in
       */App.app) echo 'com.example.App App' >> "$S/installed" ;;
@@ -142,10 +156,12 @@ struct SampleArtifact {
     let contents: [String: Any] = [
       "App.xctestrun": settings,
       "\(app)/Info.plist": [
-        "CFBundleIdentifier": FakeGoIOS.app, "CFBundleName": names.app, "CFBundleExecutable": "App",
+        "MinimumOSVersion": "18.0", "CFBundleIdentifier": FakeGoIOS.app, "CFBundleName": names.app,
+        "CFBundleExecutable": "App",
       ],
       "\(runner)/Info.plist": [
-        "CFBundleIdentifier": FakeGoIOS.runner, "CFBundleName": names.runner,
+        "MinimumOSVersion": "18.0", "CFBundleIdentifier": FakeGoIOS.runner,
+        "CFBundleName": names.runner,
         "CFBundleExecutable": "AppUITests-Runner",
       ],
       "\(runner)/PlugIns/AppUITests.xctest/Info.plist": [String: Any](),

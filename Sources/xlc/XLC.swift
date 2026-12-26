@@ -8,7 +8,11 @@ struct XLC: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "xlc",
     abstract: "Runs tests on an iPhone that is connected to a Linux PC.",
-    subcommands: [Pair.self, Unpair.self, Submit.self, Jobs.self, Status.self, Cancel.self])
+    subcommands: [
+      Pair.self, Unpair.self, Submit.self, Jobs.self, Status.self, Wait.self, Results.self,
+      Log.self,
+      Cancel.self,
+    ])
 }
 
 @main
