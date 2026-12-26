@@ -65,6 +65,14 @@ let package = Package(
       ]
     ),
     .target(
+      name: "XcodeLinuxCloudRunner",
+      dependencies: ["XcodeLinuxCloudCore"]
+    ),
+    .testTarget(
+      name: "XcodeLinuxCloudRunnerTests",
+      dependencies: ["XcodeLinuxCloudRunner"]
+    ),
+    .target(
       name: "XcodeLinuxCloudCoordinator",
       dependencies: [
         "XcodeLinuxCloudCore",

@@ -72,5 +72,5 @@ Artifacts and results are private to the submitting user, the coordinator, and t
 ## Consequences
 
 - Repeated uploads from one client send only changed files.
-- That bundles built for iOS devices contain no links is an assumption. [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) must check it.
-- Extended attributes are lost. Whether a bundle copied this way still installs is also for issue #5 to check.
+- Extended attributes are lost.
+- On 2026-12-26, the products of a small app with unit and UI tests, built by Xcode 27.3, contained no links. Copied without extended attributes, both apps were installed on an iPhone with iOS 18.5 and ran ([issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5)). Whether that holds for apps with embedded frameworks is unknown.

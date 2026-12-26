@@ -12,7 +12,7 @@ A self-hosted system that offloads builds and tests for Apple platform apps to y
 3. The runner uses [go-ios](https://github.com/danielpaulus/go-ios) to install the products on a physical iPhone with iOS 18 or later and run the tests.
 4. The results and logs return to the Mac.
 
-None of these steps has been implemented or verified. [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) checks the go-ios step on real hardware before we build on it.
+Step 3 works by hand: on 2026-12-26, unit and UI tests that a Mac had built ran on an iPhone 15 Pro from Linux ([issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5)). The program that does it is not finished. Steps 1, 2, and 4 are implemented only in the parts that the table below names, and nobody has tried them between two machines.
 
 Out of scope for the MVP:
 
@@ -29,7 +29,7 @@ Out of scope for the MVP:
 | Runner | Run jobs on a host and report its capabilities | Not started |
 | Xcode backend | Build and sign tests on a Mac | Not started |
 | SwiftPM backend | Build and test Swift packages | Not started |
-| go-ios backend | Run tests on a physical device | Not started |
+| go-ios backend | Run tests on a physical device | Reads the results of go-ios. Does not start it yet |
 | xtool backend | Experimental builds on Linux | Not started |
 
 The [architecture decision records](docs/adr/README.md) explain how the components fit together. The [issues](https://github.com/zunda-pixel/XcodeLinuxCloud/issues) track progress.

@@ -34,6 +34,24 @@ extension String {
     var run = MarkRun()
     return unicodeScalars.allSatisfy { run.accepts($0) }
   }
+
+  /// This text without the marks that are too many, and cut off after a number of scalars.
+  ///
+  /// Use it for text of a test. Its result must stay readable, whatever the test prints.
+  package func bounded(to maximum: Int) -> String {
+    var run = MarkRun()
+    var result = String.UnicodeScalarView()
+    var count = 0
+    for scalar in unicodeScalars where run.accepts(scalar) {
+      guard count < maximum else {
+        result.append("…")
+        break
+      }
+      result.append(scalar)
+      count += 1
+    }
+    return String(result)
+  }
 }
 
 extension JSONDecoder {

@@ -24,7 +24,7 @@ A runner changes the device only after the coordinator has recorded `running` an
 | Outcome | Meaning |
 | --- | --- |
 | `passed` | The job did all it was asked to do. For tests, at least one test ran, and none failed |
-| `testsFailed` | The run completed, and at least one test failed |
+| `testsFailed` | The run completed, and at least one test failed. Or a test ended the run with a crash |
 | `buildFailed` | A build job could not compile its package |
 | `infrastructureError` | The result cannot be trusted, for example after a disconnect, a crash of the runner, or unreadable output |
 | `timedOut` | A time limit ended the job |

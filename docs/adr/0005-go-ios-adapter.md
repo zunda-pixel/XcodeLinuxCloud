@@ -1,12 +1,12 @@
 # ADR-0005: go-ios adapter
 
-Status: Accepted, 2026-12-24
+Status: Accepted, 2026-12-24. Updated with results from an iPhone, 2026-12-26
 
 ## Context
 
 The runner needs to install apps and run XCTest on an iPhone from Linux. go-ios (MIT) does both.
 
-The facts below come from reading the source of [go-ios v1.3.2](https://github.com/danielpaulus/go-ios/tree/v1.3.2), the latest release on 2026-12-24. **Nobody has run it against a device for this project yet.** [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) does that.
+The facts below come from reading the source of [go-ios v1.3.2](https://github.com/danielpaulus/go-ios/tree/v1.3.2), the latest release on 2026-12-24. [Verified](#verified) lists what [issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) has confirmed on an iPhone.
 
 **Running tests** ([`cmd_device_testing.go`](https://github.com/danielpaulus/go-ios/blob/v1.3.2/cmd_device_testing.go), [`xctestrunutils.go`](https://github.com/danielpaulus/go-ios/blob/v1.3.2/ios/testmanagerd/xctestrunutils.go))
 
@@ -60,16 +60,27 @@ A run is complete only if all of these are true:
 - go-ios ended by itself with exit code 0.
 - Standard output holds exactly one JSON value.
 - The log has no `Failed running Xctest` record and no record at level ERROR.
-- At least one test case was reported.
+- At least one test case passed or failed. If every test was skipped, the run has shown nothing.
 - Every test case has a known status.
 
 | Result | Outcome |
 | --- | --- |
-| Complete, and every case is `passed` or `expected failure` | `passed` |
+| Complete, every case is `passed`, `expected failure`, or `skipped`, and not all are `skipped` | `passed` |
 | Complete, and at least one case is `failed` | `testsFailed` |
+| Not complete, but a test crashed as described below | `testsFailed` |
 | Anything else, including a `stalled` case without a failed one | `infrastructureError` |
 
-A job has exactly one test target until issue #5 shows how to match results to targets. Otherwise a target that reported nothing would go unnoticed.
+**Crashes.** If the process of the test ends, go-ios loses the connection to it. It logs `lost connection to testmanagerd`, and the running test has an empty status. A pulled cable leaves exactly the same records, so go-ios alone cannot tell the two apart. The adapter therefore compares the tunnel before and after the run. A tunnel that starts again has another random address, also if the iPhone is back by then. The run counts as a crash only if all of these are true:
+
+- The tunnel is the same as before the run.
+- Only the last reported test has no status.
+- The log contains no other error.
+
+A test process that something else ended, for example the owner on the iPhone, also counts as a crash. That is a failure that the user can look into, and never a pass. A crash while no test runs, such as one at the launch of the app, stays an `infrastructureError`, because go-ios says nothing about its cause.
+
+**Attachments.** go-ios 1.3.2 cannot read some attachments. It continues, but reports the run as failed at the end. A report about a test could be missing, so such a run ends as `infrastructureError`. [Issue #41](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/41) tracks the fix, which no release contains yet.
+
+A job has exactly one test target. The results do not name the target, so one that reported nothing would go unnoticed among several.
 
 ### Settings in the `.xctestrun` file
 
@@ -81,7 +92,7 @@ go-ios ignores most settings, and Xcode writes many of them into every file. The
 | Known to be harmless if ignored | Attachment lifetime, Xcode's own environment variables such as `OS_ACTIVITY_DT_MODE`, and the checkers for the main thread and for performance that it turns on by default | Accept. Leave out the libraries and variables of the checkers in the file for go-ios |
 | Changes what the test does | Environment variables that the user set for unit tests, arguments or environment variables for the app under a UI test, a module name of a UI test that differs from the file name of its bundle, another language or region | Refuse, and name the setting |
 
-A setting in none of the groups is refused, so a new Xcode version cannot change a run silently. The groups cover what Xcode 26.2 to 26.4 wrote into files for devices that are public on GitHub, and the settings that public files from Xcode 27 add. Issue #5 confirms them with a build of our own.
+A setting in none of the groups is refused, so a new Xcode version cannot change a run silently. The groups cover what Xcode 26.2 to 26.4 wrote into files for devices that are public on GitHub, and the settings that public files from Xcode 27 add. They also cover everything that Xcode 27.3 wrote for a sample of our own.
 
 Two accepted settings need care later:
 
@@ -102,12 +113,14 @@ The runner writes a new `.xctestrun` file that contains only the checked setting
 - Refuse a job in which two bundles have the same `CFBundleName`, because go-ios could not tell them apart.
 - Install the bundles listed in the manifest. Then list the installed apps again, and continue only if exactly the expected bundle identifiers and names appeared. Start the test after that.
 - After every run, stop the test runner and the app under test, uninstall every bundle that the job installed, and check both. This removes the data in their containers. Keychain items and changes outside the app may remain.
-- Accept that a process is gone only if the process list is not empty and contains a process that always runs. Otherwise the device becomes unavailable.
+- Accept that a process is gone only if the process list is not empty and contains a process that always runs. Otherwise the device becomes unavailable. Read the whole list, because `ps --apps` leaves out the app that hosts the tests.
+- Check a removal in the list of apps. `uninstall` reports success also for an app that is not installed.
 
 ### Tunnel agent
 
 - Run one agent per device, with an explicit loopback address, port, and private directory for its identity. The ports of two agents must not collide. Every go-ios command for that device uses the port of its agent.
-- Use `--userspace` if issue #5 confirms that it works for a whole run. Otherwise the isolation of [ADR-0007](0007-authentication-and-isolation.md) needs a new decision.
+- Use `--userspace`. It works for whole runs, without root and in a network namespace that has only loopback.
+- Stop the agent with a signal. `tunnel stopagent` had no effect in the namespace.
 - Restrict access to the agent and its proxy as [ADR-0004](0004-trust-boundaries.md) requires.
 
 ### Developer disk image
@@ -117,6 +130,8 @@ The owner allows a copy from their own Xcode and a download from a third party, 
 1. Xcode on the Mac mounts the image, if issue #5 shows that it stays usable after the iPhone moves.
 2. go-ios mounts a copy from the owner's Xcode with `image mount`.
 3. The owner downloads an image from a third party, compares its SHA-256 digest with a copy from Xcode if possible, records it, and mounts the image with `image mount`. A recorded digest alone shows only that the file did not change later, not that it is genuine.
+
+go-ios asks `gs.apple.com` for a signature when it mounts the image. That server uses a certificate of Apple's own root, which Ubuntu does not trust. Never turn verification off. Give this one command the certificate of `Apple Root CA` in `SSL_CERT_FILE`, and an empty directory in `SSL_CERT_DIR`, so that it trusts nothing else. Its SHA-256 fingerprint is `B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24`.
 
 The runner never calls `image auto`, because it checks no digest and hides a failed download. Mounting is part of setting up a device, not of a job. The health check of a device covers it.
 
@@ -134,13 +149,25 @@ The runner never calls `image auto`, because it checks no digest and hides a fai
 - Every job pays for an installation and a removal.
 - A developer who has the app under test on the same iPhone must remove it before running a job.
 
-Issue #5 must answer these questions, because the source does not settle them:
+### Verified
 
-1. Which status does a skipped test get?
-2. Do tests written with Swift Testing appear in the results, and how can the Xcode backend detect them?
-3. What do the output and the device look like after go-ios is stopped, and after the cable is pulled?
-4. Does `--userspace` work for a whole run, without root?
-5. Does a UI test run if its module name differs from the file name of its bundle?
-6. Does a healthy run log any record at level ERROR? If so, the rule for a complete run is too strict.
-7. How can results be matched to test targets?
-8. Must the developer disk image be mounted again after the iPhone restarts? Does an image that the Mac mounted stay usable after the iPhone moves to the Linux PC?
+On 2026-12-26 with an iPhone 15 Pro (`iPhone16,1`) on iOS 18.5 (22F76), go-ios 1.3.2, usbmuxd 1.1.1, and Ubuntu 26.04.1 (x86_64), without root. The tests and the disk image came from Xcode 27.3. [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) has the details.
+
+| Question | Answer |
+| --- | --- |
+| Which status does a skipped test get? | `skipped`, without the message |
+| What remains after go-ios is stopped with SIGINT, SIGTERM, or SIGKILL? | No output. The process of the test was gone 2 s later, and the next run worked |
+| What happens after the cable is pulled? | go-ios ends within a second, with exit code 0 and the records described above. `usbmuxd` ends too. After reconnecting, both work again without help, and the disk image is still mounted |
+| Does `--userspace` work for a whole run, without root? | Yes, for up to 60 s, in a network namespace with only loopback |
+| Does a healthy run log a record at level ERROR? | No, in 13 recorded runs |
+| Do UI tests work? | Yes, 3 of 3 runs. The app under test keeps running afterwards |
+
+The first UI test on an iPhone waits until somebody allows UI automation on it. go-ios waits as well and reports nothing. The run after it printed `null` and exited with 0. Setting up a device must therefore include one UI test, with the owner in front of the iPhone.
+
+**Not verified:**
+
+1. Whether a crash alone leaves the records described above. The only run with a crash also contained an attachment. That the tunnel stays the same after a crash is an assumption too.
+2. Whether tests written with Swift Testing appear in the results, and how the Xcode backend can detect them.
+3. Whether a UI test runs if its module name differs from the file name of its bundle.
+4. Whether the disk image must be mounted again after the iPhone restarts, and whether UI automation stays allowed. Whether an image that the Mac mounted stays usable after the iPhone moves to the Linux PC.
+5. Whether the iPhone runs development builds without a connection to the internet.
