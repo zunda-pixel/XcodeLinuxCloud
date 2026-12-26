@@ -32,7 +32,7 @@ A runner changes the device only after the coordinator has recorded `running` an
 
 Anything unclear is an `infrastructureError`, never `passed`. A test run without tests is unclear.
 
-The first cause decides the outcome: the end of the run, a time limit, or a cancellation. The runner reports it before cleanup begins, and the coordinator stores it. A stored outcome wins over everything that happens later. Cleanup affects only whether the device becomes available again. The job is `finished` when cleanup ends or reaches its own time limit.
+The first cause decides the outcome: the end of the run, a time limit, or a cancellation. The runner reports it as soon as it is known, and cleans up without waiting for the answer. The coordinator stores it. A stored outcome wins over everything that happens later. Cleanup affects only whether the device becomes available again. The job is `finished` when cleanup ends or reaches its own time limit.
 
 Logs, and any results collected so far, are kept and shown for every outcome. After a timeout or a cancellation, structured results may be missing, because go-ios prints them only at the end of a run.
 

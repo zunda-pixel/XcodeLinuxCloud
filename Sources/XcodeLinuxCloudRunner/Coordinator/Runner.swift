@@ -271,6 +271,8 @@ public actor Runner {
       }
       guard devices[udid]?.activity == nil else { continue }
       let capabilities = await check(udid)
+      // Then the check was interrupted and says nothing.
+      if Task.isCancelled { return }
       // A job cannot have started in the meantime, because only the answer to a question does that.
       if devices[udid]?.capabilities.availability != capabilities.availability {
         logger.info(

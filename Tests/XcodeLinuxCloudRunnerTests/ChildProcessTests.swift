@@ -21,10 +21,13 @@ struct ChildProcessTests {
   #endif
 
   /// See issue #56. The problem does not appear every time, so this repeats it.
-  @Test(
-    "The end of a program is noticed while others that started at the same time still run",
-    arguments: 0..<5)
-  func simultaneousStarts(round: Int) async throws {
+  @Test("The end of a program is noticed while others that started at the same time still run")
+  func simultaneousStarts() async throws {
+    // One round after another, because other tests need the machine too.
+    for _ in 0..<5 { try await startManyPrograms() }
+  }
+
+  private func startManyPrograms() async throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "xlc-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }

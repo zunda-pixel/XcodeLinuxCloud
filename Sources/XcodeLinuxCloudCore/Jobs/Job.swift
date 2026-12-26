@@ -24,7 +24,7 @@ public struct Job: Hashable, Sendable, Codable {
     /// Whether the runner was allowed to change the device.
     public internal(set) var hasStarted = false
     public internal(set) var isCancellationRequested = false
-    /// Set before cleanup begins. Nothing that happens later changes it.
+    /// Known before cleanup begins. Nothing that happens later changes it.
     public internal(set) var conclusion: JobConclusion?
   }
 
@@ -110,7 +110,7 @@ public struct Job: Hashable, Sendable, Codable {
     return .confirmed
   }
 
-  /// Stores how the work ended. The runner calls this before it cleans up.
+  /// Stores how the work ended. The runner calls this at the latest while it cleans up.
   ///
   /// Reporting the same outcome again changes nothing.
   public mutating func reportConclusion(

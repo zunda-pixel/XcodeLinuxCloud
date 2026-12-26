@@ -116,11 +116,14 @@ func follow(
 private func cancelJob(
   _ id: JobID, _ connection: CoordinatorConnection, token: Secret
 ) async {
+  var isFirst = true
   while true {
     do {
       _ = try await connection.cancel(id, token: token)
       return
     } catch let failure as ClientFailure where failure.isUnavailable {
+      if isFirst { warn("The job is not cancelled yet, because the coordinator does not answer.") }
+      isFirst = false
       try? await Task.sleep(for: .seconds(1))
     } catch { return warn("The job could not be cancelled: \(error)") }
   }
