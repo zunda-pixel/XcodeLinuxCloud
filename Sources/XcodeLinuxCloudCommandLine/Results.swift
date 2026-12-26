@@ -14,7 +14,12 @@ package func showResults(_ report: TestReport?, _ conclusion: JobConclusion) {
     if !place.isEmpty { show("    \(place.neutralizedForTerminal)") }
   }
   if let count = report?.omittedCases {
-    show("... and \(count) more. The report would be too large with them.")
+    // Cases with a problem are left out only after all others.
+    let harmless: Set<TestReport.Status> = [.passed, .skipped, .expectedFailure]
+    let hasOthers = report?.cases.contains { harmless.contains($0.status) } == true
+    show(
+      "... and \(count) more\(hasOthers ? " without a problem" : ", also some with a problem"). The "
+        + "report would be too large with them.")
   }
   let reason = conclusion.reason.map { ": \($0.neutralizedForTerminal)" } ?? ""
   show("Result: \(conclusion.outcome.rawValue)\(reason)")

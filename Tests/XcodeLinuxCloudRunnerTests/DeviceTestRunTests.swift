@@ -431,7 +431,10 @@ struct DeviceTestRunTests {
     #expect(result.deviceProblem != nil)
     try fake.before("uninstall", "")
     // Another installation has another directory.
-    try fake.before("apps", "directory=new-")
+    // The first answer cannot be read, which is no reason to remove it without looking.
+    try fake.before(
+      "apps",
+      "directory=new-; if [ ! -f \"$S/again\" ]; then echo > \"$S/again\"; echo '?'; exit; fi")
     try fake.write("installed", "com.example.Other Other\ncom.example.App App\n")
     #expect(try await DeviceTestRun.recover(fake.goIOS(), leases: leases) == nil)
     #expect(fake.installed.count == 2)

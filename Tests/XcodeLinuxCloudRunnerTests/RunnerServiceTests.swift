@@ -524,6 +524,7 @@ struct RunnerServiceTests {
         .init(className: "Tests", methodName: "test\($0)", status: .passed, seconds: 1)
       })
     report.cases[59_999].status = .failed
+    report.cases[59_999].failure = .init(message: "expected 1, got 2")
     let prepared = report.prepared(hiding: FakeGoIOS.udid)
     #expect(try APICoding.encode(prepared).count <= ResultLimits.reportBytes)
     #expect(prepared.cases.last == report.cases.last)
