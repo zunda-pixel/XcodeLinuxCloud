@@ -197,8 +197,8 @@ public struct GoIOSTestOutput: Sendable {
 extension GoIOSTestOutput.Reading {
   /// The results and the outcome of the run.
   ///
-  /// - Parameter staysConnected: Whether the tunnel to the iPhone is the same one as before the run.
-  ///   A tunnel that starts again has another address.
+  /// - Parameter staysConnected: Whether the iPhone still answers through the same tunnel as before
+  ///   the run. A tunnel that starts again has another address, and a dead one may still be listed.
   public func conclusion(staysConnected: Bool) -> (JobConclusion, TestReport) {
     switch self {
     case .complete(let report):

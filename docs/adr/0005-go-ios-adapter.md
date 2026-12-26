@@ -70,9 +70,9 @@ A run is complete only if all of these are true:
 | Not complete, but a test crashed as described below | `testsFailed` |
 | Anything else, including a `stalled` case without a failed one | `infrastructureError` |
 
-**Crashes.** If the process of the test ends, go-ios loses the connection to it. It logs `lost connection to testmanagerd`, and the running test has an empty status. A pulled cable leaves exactly the same records, so go-ios alone cannot tell the two apart. The adapter therefore compares the tunnel before and after the run. A tunnel that starts again has another random address, also if the iPhone is back by then. The run counts as a crash only if all of these are true:
+**Crashes.** If the process of the test ends, go-ios loses the connection to it. It logs `lost connection to testmanagerd`, and the running test has an empty status. A pulled cable leaves exactly the same records, so go-ios alone cannot tell the two apart. The adapter therefore looks at the tunnel after the run. A tunnel that starts again has another random address, also if the iPhone is back by then. The address alone is not enough, because the agent can keep listing a tunnel that is dead ([issue #47](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/47)). The run counts as a crash only if all of these are true:
 
-- The tunnel is the same as before the run.
+- The iPhone still answers through the same tunnel as before the run.
 - Only the last reported test has no status.
 - The log contains no other error.
 
@@ -120,7 +120,7 @@ The runner writes a new `.xctestrun` file that contains only the checked setting
 
 - Run one agent per device, with an explicit loopback address, port, and private directory for its identity. The ports of two agents must not collide. Every go-ios command for that device uses the port of its agent.
 - Use `--userspace`. It works for whole runs, without root and in a network namespace that has only loopback.
-- Stop the agent with a signal. `tunnel stopagent` had no effect in the namespace.
+- Stop the agent with a signal. `tunnel stopagent` ignores the port of the agent ([issue #45](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/45)).
 - Restrict access to the agent and its proxy as [ADR-0004](0004-trust-boundaries.md) requires.
 
 ### Developer disk image
@@ -131,7 +131,7 @@ The owner allows a copy from their own Xcode and a download from a third party, 
 2. go-ios mounts a copy from the owner's Xcode with `image mount`.
 3. The owner downloads an image from a third party, compares its SHA-256 digest with a copy from Xcode if possible, records it, and mounts the image with `image mount`. A recorded digest alone shows only that the file did not change later, not that it is genuine.
 
-go-ios asks `gs.apple.com` for a signature when it mounts the image. That server uses a certificate of Apple's own root, which Ubuntu does not trust. Never turn verification off. Give this one command the certificate of `Apple Root CA` in `SSL_CERT_FILE`, and an empty directory in `SSL_CERT_DIR`, so that it trusts nothing else. Its SHA-256 fingerprint is `B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24`.
+go-ios asks `gs.apple.com` for a signature when it mounts the image. That server uses a certificate of Apple's own root, which Ubuntu does not trust. Never turn verification off. As a [workaround](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/46), give this one command the certificate of `Apple Root CA` in `SSL_CERT_FILE`, and an empty directory in `SSL_CERT_DIR`, so that it trusts nothing else. Its SHA-256 fingerprint is `B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24`.
 
 The runner never calls `image auto`, because it checks no digest and hides a failed download. Mounting is part of setting up a device, not of a job. The health check of a device covers it.
 
@@ -162,7 +162,7 @@ On 2026-12-26 with an iPhone 15 Pro (`iPhone16,1`) on iOS 18.5 (22F76), go-ios 1
 | Does a healthy run log a record at level ERROR? | No, in 13 recorded runs |
 | Do UI tests work? | Yes, 3 of 3 runs. The app under test keeps running afterwards |
 
-The first UI test on an iPhone waits until somebody allows UI automation on it. go-ios waits as well and reports nothing. The run after it printed `null` and exited with 0. Setting up a device must therefore include one UI test, with the owner in front of the iPhone.
+The first UI test on an iPhone waits until somebody allows UI automation on it. go-ios waits as well and reports nothing. The run after it printed `null` and exited with 0 ([issue #44](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/44)). Setting up a device must therefore include one UI test, with the owner in front of the iPhone.
 
 **Not verified:**
 
