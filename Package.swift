@@ -8,6 +8,7 @@ let package = Package(
   products: [
     .executable(name: "xlc", targets: ["xlc"]),
     .executable(name: "xlc-coordinator", targets: ["xlc-coordinator"]),
+    .executable(name: "xlc-runner", targets: ["xlc-runner"]),
     .library(name: "XcodeLinuxCloudCore", targets: ["XcodeLinuxCloudCore"]),
   ],
   dependencies: [
@@ -60,13 +61,35 @@ let package = Package(
       name: "xlc",
       dependencies: [
         "XcodeLinuxCloudClient",
+        "XcodeLinuxCloudCommandLine",
         "XcodeLinuxCloudCore",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ]
     ),
     .target(
+      name: "XcodeLinuxCloudCommandLine",
+      dependencies: [
+        "XcodeLinuxCloudClient",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+      ]
+    ),
+    .executableTarget(
+      name: "xlc-runner",
+      dependencies: [
+        "XcodeLinuxCloudClient",
+        "XcodeLinuxCloudCommandLine",
+        "XcodeLinuxCloudCore",
+        "XcodeLinuxCloudRunner",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+      ]
+    ),
+    .target(
       name: "XcodeLinuxCloudRunner",
-      dependencies: ["XcodeLinuxCloudCore"]
+      dependencies: [
+        "XcodeLinuxCloudCore",
+        "XcodeLinuxCloudFiles",
+        .product(name: "Crypto", package: "swift-crypto"),
+      ]
     ),
     .testTarget(
       name: "XcodeLinuxCloudRunnerTests",

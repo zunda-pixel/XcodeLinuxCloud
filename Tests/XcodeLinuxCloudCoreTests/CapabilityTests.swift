@@ -159,6 +159,9 @@ struct TestReportTests {
     #expect(report(.skipped, .failed).outcomeOfCompleteRun == .testsFailed)
     #expect(report(.skipped, .skipped).outcomeOfCompleteRun == .infrastructureError)
     #expect(report(.passed, .crashed).outcomeOfCompleteRun == .testsFailed)
+    var other = report(.passed)
+    other.failuresOutsideTests = 1
+    #expect(other.outcomeOfCompleteRun == .testsFailed)
     #expect(report(.crashed, .unknown("")).outcomeOfCompleteRun == .infrastructureError)
   }
 }

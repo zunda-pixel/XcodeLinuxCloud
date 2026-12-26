@@ -1,6 +1,8 @@
 /// The results of one test run.
 public struct TestReport: Hashable, Sendable, Codable {
   public var cases: [Case]
+  /// Failures that belong to no single test, such as one in the setup of a class.
+  public var failuresOutsideTests: Int
 
   public struct Case: Hashable, Sendable, Codable {
     public var className: String
@@ -46,15 +48,16 @@ public struct TestReport: Hashable, Sendable, Codable {
     }
   }
 
-  public init(cases: [Case]) {
+  public init(cases: [Case], failuresOutsideTests: Int = 0) {
     self.cases = cases
+    self.failuresOutsideTests = failuresOutsideTests
   }
 
   /// The outcome of a run that is known to be complete, or that ended with a crash.
   ///
   /// Do not use this for a run that was interrupted. Its missing tests would go unnoticed.
   public var outcomeOfCompleteRun: JobOutcome {
-    var hasFailure = false
+    var hasFailure = failuresOutsideTests > 0
     var hasStall = false
     var hasPass = false
     for testCase in cases {

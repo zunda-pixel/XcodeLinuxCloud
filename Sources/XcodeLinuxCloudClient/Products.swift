@@ -39,10 +39,18 @@ public struct Products: Sendable {
         sdkVersion: tools?.sdkVersion ?? "unknown", minimumIOSVersion: minimumIOSVersion,
         limits: limits)
     } catch { throw ProductsProblem.contents(error) }
-    do { _ = try XCTestRunFile(settings, in: manifest) } catch {
+    let testRun: XCTestRunFile
+    do { testRun = try XCTestRunFile(settings, in: manifest) } catch {
       throw ProductsProblem.settings(error)
     }
+    let bundle = try testRun.testBundlePath
+    if try SwiftTesting.isUsed(byTestBundle: root + "/" + bundle.string) {
+      throw ProductsProblem.usesSwiftTesting(bundle)
+    }
   }
+
+  /// The directory of the `.xctestrun` file, to which all paths in the manifest belong.
+  public var directory: URL { URL(filePath: root, directoryHint: .isDirectory) }
 
   func localPath(of path: RelativePath) -> String { root + "/" + path.string }
 
@@ -210,6 +218,7 @@ public enum ProductsProblem: Error, Hashable, Sendable, CustomStringConvertible 
   case notForDevice(RelativePath)
   case unusableName(RelativePath.Problem)
   case unreadableApp(RelativePath)
+  case usesSwiftTesting(RelativePath)
   /// The file changed after the manifest was created, probably because of another build.
   case changed(RelativePath)
 
@@ -234,6 +243,11 @@ public enum ProductsProblem: Error, Hashable, Sendable, CustomStringConvertible 
     case .unusableName(let problem): "The products contain a name that cannot be sent (\(problem))."
     case .unreadableApp(let path):
       "The Info.plist of \(path) cannot be used. It needs a bundle identifier and a minimum version."
+    case .usesSwiftTesting(let path):
+      """
+      \(path) contains tests that use Swift Testing. They would not run on the PC, and nobody would \
+      notice. Move the tests that use XCTest to a target of their own.
+      """
     case .changed(let path): "\(path) changed during the upload. Wait for the build, and try again."
     }
   }
@@ -248,10 +262,10 @@ public enum ProductsProblem: Error, Hashable, Sendable, CustomStringConvertible 
       The .xctestrun file has \(count) enabled test targets, but a job runs exactly one. Build with \
       a scheme or a test plan that contains one test target and one configuration.
       """
-    case .unsupportedSetting("ProductModuleName"):
+    case .unsupportedSetting("SkipTestIdentifiers"):
       """
-      The module of the UI tests has another name than their target, and it is unknown whether such \
-      tests run on the PC. Use a target name with only letters, digits, and underscores.
+      The scheme or test plan skips a single test, but it would run on the PC anyway. Skip its whole \
+      class, or select the tests to run instead.
       """
     case .unsupportedSetting(let name):
       """
