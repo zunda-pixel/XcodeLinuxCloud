@@ -18,7 +18,7 @@ package func showResults(_ report: TestReport?, _ conclusion: JobConclusion) {
     let harmless: Set<TestReport.Status> = [.passed, .skipped, .expectedFailure]
     let hasOthers = report?.cases.contains { harmless.contains($0.status) } == true
     show(
-      "... and \(count) more\(hasOthers ? " without a problem" : ", also some with a problem"). The "
+      "... and \(count) more\(hasOthers ? " without a problem" : ", possibly some with a problem"). The "
         + "report would be too large with them.")
   }
   let reason = conclusion.reason.map { ": \($0.neutralizedForTerminal)" } ?? ""

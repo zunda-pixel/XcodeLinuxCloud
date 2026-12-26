@@ -8,6 +8,8 @@ public struct GoIOS: Sendable {
   public let udid: String
   private let process: ChildProcess
   private let agentPort: UInt16
+  /// A cleanup that knows no better way gives up on the list of apps after this time.
+  var listPatience = Duration.seconds(15)
 
   public enum Problem: Error, Hashable, Sendable, CustomStringConvertible {
     /// The program is not the one that was tried with an iPhone.

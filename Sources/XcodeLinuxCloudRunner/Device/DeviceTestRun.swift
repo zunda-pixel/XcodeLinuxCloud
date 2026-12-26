@@ -182,7 +182,10 @@ public struct DeviceTestRun: Sendable {
       let path = artifact.appending(path: bundle.path.string, directoryHint: .isDirectory)
       try await goIOS.install(path, timeout: try deadline.remaining())
     }
-    let all = try await goIOS.apps(timeout: try deadline.remaining())
+    // Less than the cleanup allows. If the apps of the job make the list slow, their places have to stay
+    // unknown, because only then the cleanup removes them without the list.
+    let all = try await goIOS.apps(
+      timeout: min(try deadline.remaining(), goIOS.listPatience * 2 / 3))
     let new = all.filter { !plan.installedBefore.contains($0.identifier) }
     let expected = Set(plan.apps.map(\.bundleIdentifier.string))
     guard Set(new.map(\.identifier)) == expected, new.count == expected.count,
@@ -269,13 +272,15 @@ public struct DeviceTestRun: Sendable {
     _ deadline: Deadline
   ) async throws {
     guard !lease.bundles.isEmpty else { return }
-    // After a complete installation, the list was read with all these apps in it. Then they are not the
-    // reason if it cannot be read, and an app of the owner could have replaced one.
+    // After a complete installation, the list was read in time with all these apps in it. Then they are
+    // not the reason if it cannot be read, and an app of the owner could have replaced one.
     let isPlaceKnown = lease.isInstalled && !lease.paths.isEmpty
     try await deadline.retry {
       let installed: [GoIOS.App]
       do {
-        installed = try await goIOS.apps(timeout: min(try deadline.remaining(), .seconds(15)))
+        let remaining = try deadline.remaining()
+        installed = try await goIOS.apps(
+          timeout: isPlaceKnown ? remaining : min(remaining, goIOS.listPatience))
       } catch {
         // One of the apps can be the reason, so nobody could ever remove it.
         switch error {

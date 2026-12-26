@@ -16,11 +16,12 @@ struct DeviceTestRunTests {
 
   func run(
     limits: TimeLimits = TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 20),
-    names: (String, String) = ("App", "AppUITests-Runner"), maximumBytes: Int = 1 << 20
+    names: (String, String) = ("App", "AppUITests-Runner"), maximumBytes: Int = 1 << 20,
+    goIOS: GoIOS? = nil
   ) throws -> DeviceTestRun {
     let artifact = try SampleArtifact(in: fake.root, names: names)
     var run = DeviceTestRun(
-      goIOS: fake.goIOS(maximumBytes: maximumBytes), artifact: artifact.url,
+      goIOS: goIOS ?? fake.goIOS(maximumBytes: maximumBytes), artifact: artifact.url,
       manifest: artifact.manifest, directory: fake.root.appending(path: "run"), leases: leases,
       limits: limits)
     run.pauseAfterLoss = .zero
@@ -419,6 +420,17 @@ struct DeviceTestRunTests {
       "apps", "if grep -q com.example.App \"$S/installed\"; then \(script); exit; fi")
     let result = await (try run()).run()
     #expect(result.conclusion.outcome == .infrastructureError)
+    try expectClean(result)
+  }
+
+  @Test("Apps that make the list of apps slow are removed")
+  func slowList() async throws {
+    try fake.before(
+      "apps", "if grep -q com.example.App \"$S/installed\"; then exec sleep 60; fi")
+    var goIOS = fake.goIOS()
+    goIOS.listPatience = .seconds(3)
+    let result = await (try run(goIOS: goIOS)).run()
+    #expect(result.conclusion == JobConclusion(.timedOut))
     try expectClean(result)
   }
 
