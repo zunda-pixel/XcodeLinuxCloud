@@ -398,10 +398,13 @@ struct DeviceTestRunTests {
     #expect(try leases.lease(of: FakeGoIOS.udid) == nil)
   }
 
-  @Test("A name that begins with a mark does not hide a program of the job")
-  func nameWithMark() async throws {
-    try fake.before(
-      "runxctest", "echo '9 /var/containers/com.example.App/\u{301}Tool' >> \"$S/running\"")
+  @Test(
+    "Marks in a path do not hide a program of the job",
+    arguments: [("", "/\u{301}Tool"), ("\u{E9}/", "/Tool")])
+  func pathWithMark(directory: String, program: String) async throws {
+    try fake.before("apps", "directory='\(directory)'")
+    let path = "\(directory.decomposedStringWithCanonicalMapping)com.example.App\(program)"
+    try fake.before("runxctest", "echo '9 /var/containers/\(path)' >> \"$S/running\"")
     let result = try await run(
       limits: TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 6)
     ).run()

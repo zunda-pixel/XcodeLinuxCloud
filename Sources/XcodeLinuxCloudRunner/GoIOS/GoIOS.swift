@@ -107,7 +107,7 @@ public struct GoIOS: Sendable {
       }
       identifier = text(.identifier)?.bounded(to: 1000) ?? ""
       name = text(.name)?.bounded(to: 1000)
-      path = text(.path).map(GoIOS.withoutLink)
+      path = text(.path).map(GoIOS.comparable)
     }
   }
 
@@ -126,13 +126,15 @@ public struct GoIOS: Sendable {
       let container = try decoder.container(keyedBy: CodingKeys.self)
       name = try container.decode(String.self, forKey: .name).bounded(to: 1000)
       id = try container.decode(Int.self, forKey: .id)
-      path = GoIOS.withoutLink(try container.decode(String.self, forKey: .path))
+      path = GoIOS.comparable(try container.decode(String.self, forKey: .path))
     }
   }
 
-  /// The iPhone writes the same directory with and without the link `/var`.
-  private static func withoutLink(_ path: String) -> String {
-    path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
+  /// The iPhone writes the same directory with and without the link `/var`. The same letter can also
+  /// have two forms, so this uses one of them.
+  private static func comparable(_ path: String) -> String {
+    let path = path.bounded(to: 4000).decomposedStringWithCanonicalMapping
+    return path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
   }
 
   /// A connection to the iPhone. One that starts again has another random address.

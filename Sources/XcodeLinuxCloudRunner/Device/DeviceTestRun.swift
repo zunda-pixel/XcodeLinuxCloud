@@ -261,6 +261,7 @@ public struct DeviceTestRun: Sendable {
     _ lease: inout DeviceLeases.Lease, from goIOS: GoIOS, _ leases: DeviceLeases,
     _ deadline: Deadline
   ) async throws {
+    guard !lease.bundles.isEmpty else { return }
     try await deadline.retry {
       let installed: [GoIOS.App]
       do { installed = try await goIOS.apps(timeout: try deadline.remaining()) } catch {

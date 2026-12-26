@@ -1,8 +1,8 @@
 import Foundation
 
 extension String {
-  /// This text without the identifier of an iPhone, in upper or lower case and with or without the
-  /// dash. The USB serial number is the form without it.
+  /// This text without the identifier of an iPhone, whatever the case of its letters is, and with or
+  /// without the dash. The USB serial number is the form without it.
   func hidingIdentifier(_ udid: String) -> String {
     // Bytes, because a mark after the identifier would make its last character another one.
     String(decoding: Data(utf8).hidingIdentifier(udid), as: UTF8.self)
@@ -11,20 +11,28 @@ extension String {
 
 extension Data {
   func hidingIdentifier(_ udid: String) -> Data {
-    let forms = [udid, udid.filter { $0 != "-" }].filter { !$0.isEmpty }
-    guard !forms.isEmpty else { return self }
     let replacement = Data("<iPhone>".utf8)
-    var result = self
-    for form in Set(forms.flatMap { [$0, $0.lowercased(), $0.uppercased()] }) {
-      let form = Data(form.utf8)
+    var result = Data(self)
+    for form in [udid, udid.filter { $0 != "-" }] where !form.isEmpty {
+      let form = Data(form.utf8).lowercasedASCII
+      // Has the same length, so the places are the same.
+      let text = result.lowercasedASCII
       var parts = Data()
-      var rest = result[...]
-      while let range = rest.range(of: form) {
-        parts += rest[rest.startIndex..<range.lowerBound] + replacement
-        rest = rest[range.upperBound...]
+      var index = text.startIndex
+      while let range = text[index...].range(of: form) {
+        parts += result[index..<range.lowerBound] + replacement
+        index = range.upperBound
       }
-      if !parts.isEmpty { result = parts + rest }
+      if index != text.startIndex { result = parts + result[index...] }
     }
     return result
+  }
+
+  private var lowercasedASCII: Data {
+    var copy = Data(self)
+    copy.withUnsafeMutableBytes { bytes in
+      for index in bytes.indices where (0x41...0x5A).contains(bytes[index]) { bytes[index] += 0x20 }
+    }
+    return copy
   }
 }

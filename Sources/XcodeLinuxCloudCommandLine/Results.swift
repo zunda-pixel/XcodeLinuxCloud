@@ -13,6 +13,9 @@ package func showResults(_ report: TestReport?, _ conclusion: JobConclusion) {
     show("    \(failure.message.neutralizedForTerminal)")
     if !place.isEmpty { show("    \(place.neutralizedForTerminal)") }
   }
+  if let count = report?.omittedCases {
+    show("... and \(count) more. The report would be too large with them.")
+  }
   let reason = conclusion.reason.map { ": \($0.neutralizedForTerminal)" } ?? ""
   show("Result: \(conclusion.outcome.rawValue)\(reason)")
 }

@@ -517,6 +517,30 @@ struct RunnerServiceTests {
     #expect(!String(decoding: data, as: UTF8.self).contains(udid))
   }
 
+  @Test("If a report has too many cases, those with a problem stay")
+  func manyCases() throws {
+    var report = TestReport(
+      cases: (0..<60_000).map {
+        .init(className: "Tests", methodName: "test\($0)", status: .passed, seconds: 1)
+      })
+    report.cases[59_999].status = .failed
+    let prepared = report.prepared(hiding: FakeGoIOS.udid)
+    #expect(try APICoding.encode(prepared).count <= ResultLimits.reportBytes)
+    #expect(prepared.cases.last == report.cases.last)
+    #expect(prepared.cases.first == report.cases.first)
+    #expect(try prepared.cases.count + #require(prepared.omittedCases) == 60_000)
+    // Not many more than necessary.
+    #expect(try APICoding.encode(prepared).count > ResultLimits.reportBytes - 1000)
+    #expect(TestReport(cases: []).prepared(hiding: "a").omittedCases == nil)
+  }
+
+  @Test("An identifier is hidden whatever the case of its letters is")
+  func mixedCase() {
+    #expect("x 0a-Bc 0AbC 0a-b".hidingIdentifier("0A-BC") == "x <iPhone> <iPhone> 0a-b")
+    #expect("0A-BC".hidingIdentifier("") == "0A-BC")
+    #expect("0A-bc\u{301}".hidingIdentifier("0A-BC") == "<iPhone>\u{301}")
+  }
+
   @Test("A long output is shortened, and contains no identifier")
   func log() throws {
     let url = system.fake.root.appending(path: "long.log")

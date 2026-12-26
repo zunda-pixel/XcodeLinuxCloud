@@ -125,6 +125,8 @@ public actor Runner {
 
   private func step() async throws {
     await refreshDevices()
+    // Otherwise a job could still come, although this process ends.
+    try Task.checkCancellation()
     let poll = RunnerPoll(
       capabilities: capabilities,
       active: jobs.map { .init($0.key, isStopping: $0.value.isStopping) })

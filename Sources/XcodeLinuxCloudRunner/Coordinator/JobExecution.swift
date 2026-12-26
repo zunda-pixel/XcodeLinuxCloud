@@ -264,7 +264,31 @@ extension TestReport {
         report.cases[index].methodName.shorten(to: max(length, 100))
       }
     }
+    report.omitCases(from: ResultLimits.reportBytes)
     return report
+  }
+}
+
+extension TestReport {
+  /// Leaves out as many cases as necessary. Those without a problem go first, and the last ones before
+  /// the first ones.
+  private mutating func omitCases(from maximumBytes: Int) {
+    func size(_ value: some Encodable) -> Int { (try? APICoding.encode(value).count) ?? 0 }
+    // The number of omitted cases needs some space too.
+    var excess = size(self) + 100 - maximumBytes
+    guard excess > 100 else { return }
+    var omitted: Set<Int> = []
+    let isHarmless = cases.map { [.passed, .skipped, .expectedFailure].contains($0.status) }
+    let order =
+      cases.indices.reversed().filter { isHarmless[$0] }
+      + cases.indices.reversed().filter { !isHarmless[$0] }
+    for index in order where excess > 0 {
+      omitted.insert(index)
+      // With the comma.
+      excess -= size(cases[index]) + 1
+    }
+    cases = cases.indices.filter { !omitted.contains($0) }.map { cases[$0] }
+    omittedCases = omitted.count
   }
 }
 

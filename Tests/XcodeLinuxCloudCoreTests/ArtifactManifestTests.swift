@@ -257,12 +257,13 @@ struct ArtifactManifestTests {
         infoPlist: plist(["CFBundleIdentifier": "com.example.Mail"]), of: bundle)
     }
     let identifier: [String: Any] = ["CFBundleIdentifier": "com.example.App"]
-    // go-ios could not list the apps while one of the last three is installed.
+    // go-ios could not list the apps while one of the last four is installed.
     for data in [
       try plist([:]), Data("not a plist".utf8),
       try plist(identifier.merging(["CFBundleName": 5]) { $1 }),
       try plist(identifier.merging(["Size": Double.nan]) { $1 }),
       try plist(identifier.merging(["Sizes": [["Width": Double.infinity]]]) { $1 }),
+      try plist(identifier.merging(["Day": Date(timeIntervalSince1970: 1e12)]) { $1 }),
     ] {
       #expect(throws: ArtifactManifest.ContentProblem.unreadableInfoPlist(bundle.path)) {
         try manifest.appNames(infoPlist: data, of: bundle)

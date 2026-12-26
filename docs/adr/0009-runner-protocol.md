@@ -67,7 +67,7 @@ The runner does not trust the coordinator blindly. It takes a job only for a dev
 
 ### Results
 
-The report is JSON of up to 4 MB. The output of the tests has up to 16 MB, and the runner shortens a longer one. Both belong to the job, and only its client can read them. They are deleted with the job. The output is kept only for the last 100 jobs of a client.
+The report is JSON of up to 4 MB. The runner shortens long texts in a larger one, and then leaves out cases, first those without a problem. It says how many. The output of the tests has up to 16 MB, and the runner shortens a longer one. Both belong to the job, and only its client can read them. They are deleted with the job. The output is kept only for the last 100 jobs of a client.
 
 ### Deleting old data
 
