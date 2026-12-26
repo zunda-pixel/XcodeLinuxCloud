@@ -176,8 +176,8 @@ struct JobExecution: Sendable {
   }
 
   private func report(_ result: DeviceTestRun.Result?) async {
-    await state.withLockedValue { $0.conclusion }?.value
     let start = ContinuousClock.now
+    await state.withLockedValue { $0.conclusion }?.value
     if let report = result?.report, !report.isEmpty {
       let report = report.prepared(hiding: udid)
       await deliver("report", since: start) { try await connection.send(report, of: attempt) }

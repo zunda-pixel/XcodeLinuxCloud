@@ -398,6 +398,50 @@ struct DeviceTestRunTests {
     #expect(try leases.lease(of: FakeGoIOS.udid) == nil)
   }
 
+  @Test("A name that begins with a mark does not hide a program of the job")
+  func nameWithMark() async throws {
+    try fake.before(
+      "runxctest", "echo '9 /var/containers/com.example.App/\u{301}Tool' >> \"$S/running\"")
+    let result = try await run(
+      limits: TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 6)
+    ).run()
+    #expect(result.deviceProblem?.contains("still running") == true)
+  }
+
+  @Test("An app that makes the list of apps unreadable is removed")
+  func unreadableList() async throws {
+    try fake.before(
+      "apps", "if grep -q com.example.App \"$S/installed\"; then echo 'json: NaN'; exit; fi")
+    let result = await (try run()).run()
+    #expect(result.conclusion.outcome == .infrastructureError)
+    try expectClean(result)
+  }
+
+  @Test("After a cable was pulled, a new copy that the owner has installed stays")
+  func copyOfOwner() async throws {
+    try fake.before("uninstall", "fail 'no device'")
+    let result = try await run(
+      limits: TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 2)
+    ).run()
+    #expect(result.deviceProblem != nil)
+    try fake.before("uninstall", "")
+    // Another installation has another directory.
+    try fake.before("apps", "directory=new-")
+    try fake.write("installed", "com.example.Other Other\ncom.example.App App\n")
+    #expect(try await DeviceTestRun.recover(fake.goIOS(), leases: leases) == nil)
+    #expect(fake.installed.count == 2)
+    #expect(try leases.lease(of: FakeGoIOS.udid) == nil)
+  }
+
+  @Test("One strange entry does not hide the other apps")
+  func strangeApp() throws {
+    let list = #"[{"CFBundleName":5},{"CFBundleIdentifier":"a","CFBundleName":5,"Path":"/p"}]"#
+    let apps = try JSONDecoder().decode([GoIOS.App].self, from: Data(list.utf8))
+    #expect(apps.map(\.identifier) == ["", "a"])
+    #expect(apps.map(\.name) == [nil, nil])
+    #expect(apps.map(\.path) == [nil, "/p"])
+  }
+
   /// A job chooses the names of its programs. The processes of the system start again now and then.
   @Test("A program of the system with the name of one of the job does not keep the iPhone busy")
   func sameName() async throws {

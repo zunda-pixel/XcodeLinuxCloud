@@ -79,6 +79,16 @@ package enum PropertyListValue: Hashable, Sendable {
     if case .dictionary(let value) = self { value } else { nil }
   }
 
+  /// Whether every number in it exists in JSON.
+  var isFinite: Bool {
+    switch self {
+    case .real(let value): value.isFinite
+    case .array(let values): values.allSatisfy(\.isFinite)
+    case .dictionary(let values): values.values.allSatisfy(\.isFinite)
+    case .boolean, .integer, .string, .other: true
+    }
+  }
+
   var isEmpty: Bool {
     switch self {
     case .string(let value): value.isEmpty

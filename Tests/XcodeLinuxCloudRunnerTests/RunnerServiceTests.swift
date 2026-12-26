@@ -421,7 +421,8 @@ struct RunnerServiceTests {
     try system.fake.write("installed", "com.example.Other Other\ncom.example.App App\n")
     try system.leases.take(
       .init(
-        bundles: [BundleIdentifier(FakeGoIOS.app)!], isInstalled: true), of: FakeGoIOS.udid)
+        bundles: [BundleIdentifier(FakeGoIOS.app)!],
+        paths: ["/var/containers/com.example.App"], isInstalled: true), of: FakeGoIOS.udid)
     // The first attempt fails.
     try system.fake.before(
       "uninstall", "if [ ! -f \"$S/started\" ]; then echo > \"$S/started\"; fail 'busy'; fi")

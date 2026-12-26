@@ -92,7 +92,7 @@ final class FakeGoIOS: Sendable {
     if [ -f "$S/before-$1" ]; then . "$S/before-$1"; fi
     list() {
       separator='['
-      while read -r first second; do printf "$separator$1" "$first" "$second" "$first"; separator=','; done
+      while read -r first second; do printf "$separator$1" "$first" "$second" "$directory$first"; separator=','; done
       if [ "$separator" = '[' ]; then echo null; else echo ']'; fi
     }
     case $1 in

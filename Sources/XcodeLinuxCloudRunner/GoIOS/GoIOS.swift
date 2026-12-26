@@ -14,6 +14,8 @@ public struct GoIOS: Sendable {
     case unknownProgram
     case timedOut
     case tooMuchOutput
+    /// The answer of this command cannot be read.
+    case unreadable(command: String)
     case failed(String)
 
     public var description: String {
@@ -21,6 +23,7 @@ public struct GoIOS: Sendable {
       case .unknownProgram: "This is not go-ios 1.3.2 for Linux on x86_64."
       case .timedOut: "The iPhone did not answer in time"
       case .tooMuchOutput: "The tests or go-ios wrote too much output"
+      case .unreadable(let command): "go-ios \(command) printed something unexpected"
       case .failed(let reason): reason
       }
     }
@@ -87,7 +90,7 @@ public struct GoIOS: Sendable {
     let identifier: String
     let name: String?
     /// Every installation has a directory of its own.
-    let path: String
+    let path: String?
 
     private enum CodingKeys: String, CodingKey {
       case identifier = "CFBundleIdentifier"
@@ -95,12 +98,16 @@ public struct GoIOS: Sendable {
       case path = "Path"
     }
 
-    /// Any app on the iPhone chooses its own name. Comparing one with very many marks takes minutes.
+    /// Any app on the iPhone chooses its own name. Comparing one with very many marks takes minutes,
+    /// and one strange entry must not hide the others.
     init(from decoder: any Decoder) throws {
       let container = try decoder.container(keyedBy: CodingKeys.self)
-      identifier = try container.decode(String.self, forKey: .identifier).bounded(to: 1000)
-      name = try container.decodeIfPresent(String.self, forKey: .name)?.bounded(to: 1000)
-      path = GoIOS.withoutLink(try container.decode(String.self, forKey: .path))
+      func text(_ key: CodingKeys) -> String? {
+        (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil
+      }
+      identifier = text(.identifier)?.bounded(to: 1000) ?? ""
+      name = text(.name)?.bounded(to: 1000)
+      path = text(.path).map(GoIOS.withoutLink)
     }
   }
 
@@ -247,7 +254,7 @@ public struct GoIOS: Sendable {
   ) async throws -> Answer {
     let output = try await command(arguments, timeout: timeout)
     do { return try JSONDecoder().decode(type, from: output) } catch {
-      throw Problem.failed("go-ios \(arguments[0]) printed something unexpected")
+      throw Problem.unreadable(command: arguments[0])
     }
   }
 

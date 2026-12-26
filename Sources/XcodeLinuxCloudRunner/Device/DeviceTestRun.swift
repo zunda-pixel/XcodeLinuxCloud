@@ -76,7 +76,7 @@ public struct DeviceTestRun: Sendable {
     var lease = plan.lease
     let conclusion: JobConclusion
     do {
-      try await install(plan, deadline)
+      lease.paths = try await install(plan, deadline)
       lease.isInstalled = true
       try leases.update(lease, of: goIOS.udid)
       (conclusion, report) = try await test(plan, deadline)
@@ -92,8 +92,8 @@ public struct DeviceTestRun: Sendable {
 
   /// Removes what an earlier run of this program left on the iPhone. Call this before the first job.
   ///
-  /// The iPhone does not say who installed an app. If the owner has installed one of these apps in the
-  /// meantime, it is removed too.
+  /// The iPhone does not say who installed an app. If the installation was interrupted and the owner has
+  /// installed one of these apps since, it is removed too.
   ///
   /// - Parameter onRemoval: Hears which apps are removed, if there are any.
   /// - Returns: Why the iPhone cannot take a job, or `nil`.
@@ -169,7 +169,8 @@ public struct DeviceTestRun: Sendable {
     return Set(installed.map(\.identifier))
   }
 
-  private func install(_ plan: Plan, _ deadline: Deadline) async throws {
+  /// Returns where the iPhone has stored the apps.
+  private func install(_ plan: Plan, _ deadline: Deadline) async throws -> Set<String> {
     for bundle in manifest.bundles {
       let path = artifact.appending(path: bundle.path.string, directoryHint: .isDirectory)
       try await goIOS.install(path, timeout: try deadline.remaining())
@@ -186,6 +187,9 @@ public struct DeviceTestRun: Sendable {
           }
       })
     else { throw Refusal("Other apps than expected are on the iPhone after the installation") }
+    let paths = new.compactMap(\.path)
+    guard paths.count == new.count else { throw Refusal("The iPhone does not say where an app is") }
+    return Set(paths)
   }
 
   private func test(
@@ -244,7 +248,8 @@ public struct DeviceTestRun: Sendable {
     let paths = lease.paths
     try await deadline.retry {
       let left = try await goIOS.processes(timeout: try deadline.remaining()).contains { process in
-        paths.contains { process.path.hasPrefix($0 + "/") }
+        // Bytes, because a mark at the beginning of a name would join the slash.
+        paths.contains { process.path.utf8.starts(with: ($0 + "/").utf8) }
       }
       if left { throw Refusal("A program of the job is still running") }
     }
@@ -257,14 +262,25 @@ public struct DeviceTestRun: Sendable {
     _ deadline: Deadline
   ) async throws {
     try await deadline.retry {
-      let installed = try await goIOS.apps(timeout: try deadline.remaining())
-      let left = lease.bundles.filter { bundle in
-        installed.contains { $0.identifier == bundle.string }
+      let installed: [GoIOS.App]
+      do { installed = try await goIOS.apps(timeout: try deadline.remaining()) } catch {
+        // One of the apps can be the reason, so nobody could ever remove it.
+        if case GoIOS.Problem.unreadable = error {
+          for bundle in lease.bundles {
+            try await goIOS.uninstall(bundle, timeout: try deadline.remaining())
+          }
+        }
+        throw error
       }
+      // An app of the owner that has replaced one of the job is somewhere else.
+      let own = installed.filter { app in
+        !lease.isInstalled || app.path.map(lease.paths.contains) ?? true
+      }
+      let left = lease.bundles.filter { bundle in own.contains { $0.identifier == bundle.string } }
       guard !left.isEmpty else { return }
       // Afterwards, the iPhone no longer says where they were.
-      let paths = installed.filter { app in left.contains { $0.string == app.identifier } }
-        .map(\.path)
+      let paths = own.filter { app in left.contains { $0.string == app.identifier } }
+        .compactMap(\.path)
       if !lease.paths.isSuperset(of: paths) {
         lease.paths.formUnion(paths)
         try leases.update(lease, of: goIOS.udid)

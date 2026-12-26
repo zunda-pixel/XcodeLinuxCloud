@@ -16,7 +16,8 @@ public final class DeviceLeases: Sendable {
     /// Where the iPhone stored these apps. No program may run from there in the end. The names of the
     /// programs would not do, because a job can choose the name of a program of the system.
     var paths: Set<String> = []
-    /// Until this is true, the iPhone could still finish an installation that was stopped here.
+    /// Until this is true, the iPhone could still finish an installation that was stopped here. From
+    /// then on, ``paths`` contains the places of all apps.
     var isInstalled = false
   }
 
