@@ -11,7 +11,8 @@ struct SwiftTestingOutputTests {
     try Data(log.utf8).write(to: url)
     defer { try? FileManager.default.removeItem(at: url) }
     let file = try FileHandle(forReadingFrom: url)
-    return SwiftTestingOutput(try SwiftTestingOutput.relevantLines(in: file), module: "Module")
+    return SwiftTestingOutput(
+      try SwiftTestingOutput.relevantLines(in: file).lines, module: "Module")
   }
 
   @Test("Every test of a run on an iPhone has the result that Xcode shows")

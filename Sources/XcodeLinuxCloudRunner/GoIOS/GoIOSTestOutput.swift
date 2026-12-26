@@ -14,6 +14,13 @@ public struct GoIOSTestOutput: Sendable {
   public var testLog: Data
   /// The identifier of the iPhone, which must not appear in a message for the user.
   public var udid: String
+  /// What Swift Testing printed after the tests of XCTest. `nil` if the test bundle does not use it.
+  var swiftTesting: SwiftTestingResult?
+
+  enum SwiftTestingResult: Hashable {
+    case found(SwiftTestingOutput)
+    case missing
+  }
 
   public init(
     exitCode: Int32, standardOutput: Data, log: Data, testLog: Data, udid: String
@@ -50,6 +57,12 @@ public struct GoIOSTestOutput: Sendable {
     }
     guard exitCode == 0 else { return unusable("go-ios ended with exit code \(exitCode)") }
     guard var report else { return unusable("go-ios printed no readable results") }
+    // XCTest runs its own tests first. go-ios adds the tests of Swift Testing that belong to a suite.
+    var others: ArraySlice<TestReport.Case> = []
+    if swiftTesting != nil, let summary = XCTestSummary(in: testLog) {
+      others = report.cases.dropFirst(summary.executed)
+      report.cases.removeLast(others.count)
+    }
     let withoutResult = report.cases.filter {
       if case .unknown = $0.status { true } else { false }
     }
@@ -79,6 +92,39 @@ public struct GoIOSTestOutput: Sendable {
         """)
     }
     if failed == 0 { report.failuresOutsideTests = summary.failures }
+    guard let swiftTesting else { return .complete(report) }
+    return add(swiftTesting, others, to: report, ending)
+  }
+
+  private func add(
+    _ result: SwiftTestingResult, _ others: ArraySlice<TestReport.Case>, to report: TestReport,
+    _ ending: LogEnding
+  ) -> Reading {
+    guard case .found(let output) = result else {
+      return .unusable(
+        reason: "The test bundle uses Swift Testing, but none of these tests ran", report)
+    }
+    var report = report
+    report.cases += output.cases + output.running
+    if ending == .lostConnection, output.summary == nil {
+      guard output.running.count == 1, !output.isContradictory else {
+        return .unusable(
+          reason: "The connection to the iPhone ended, and it is unclear which test was running",
+          report)
+      }
+      return .interrupted(report)
+    }
+    guard output.isComplete else {
+      return .unusable(
+        reason: "The output of Swift Testing is incomplete, so the results are not certain", report)
+    }
+    report.failuresOutsideTests += output.errorsOutsideTests
+    // Both tell about the same tests, although go-ios knows only some of them.
+    let hasFailed = output.cases.contains { $0.status == .failed }
+    guard hasFailed || !others.contains(where: { $0.status == .failed }) else {
+      return .unusable(
+        reason: "The results of go-ios do not match the output of Swift Testing", report)
+    }
     return .complete(report)
   }
 
@@ -124,7 +170,7 @@ public struct GoIOSTestOutput: Sendable {
       guard let record = try? JSONDecoder().decode(LogRecord.self, from: line) else {
         return .failure(LogProblem(reason: "go-ios wrote an unreadable log"))
       }
-      if record.msg == "Failed running Xctest" {
+      if ["Failed running Xctest", "Failed running Xcuitest"].contains(record.msg) {
         if record.error?.hasPrefix("lost connection to testmanagerd") == true {
           ending = .lostConnection
         } else if record.error?.hasPrefix("Unarchive:") == true {
@@ -260,7 +306,7 @@ extension GoIOSTestOutput.Reading {
   private static func reason(_ outcome: JobOutcome, _ report: TestReport) -> String? {
     if report.failuresOutsideTests > 0 {
       return """
-        XCTest counted a failure that belongs to no single test, such as one in the setup of a class. \
+        There was a failure that belongs to no single test, such as one in the setup of a class. \
         The output of the tests names it
         """
     }

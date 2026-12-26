@@ -116,6 +116,7 @@ public struct DeviceTestRun: Sendable {
   // MARK: Steps
 
   private struct Plan {
+    let usesSwiftTesting: Bool
     let apps: [ArtifactManifest.AppNames]
     let lease: DeviceLeases.Lease
     let settings: XCTestRunFile
@@ -127,9 +128,9 @@ public struct DeviceTestRun: Sendable {
   private func prepare(_ deadline: Deadline) async throws -> Plan {
     let settings = try XCTestRunFile(read(manifest.xctestrun), in: manifest)
     let testBundle = artifact.appending(path: try settings.testBundlePath.string)
-    guard try !SwiftTesting.isUsed(byTestBundle: testBundle.path(percentEncoded: false)) else {
-      throw Refusal("The tests use Swift Testing, so go-ios would leave some of them out")
-    }
+    let usesSwiftTesting = try SwiftTesting.isUsed(
+      byTestBundle: testBundle.path(percentEncoded: false))
+    if usesSwiftTesting { try settings.checkForSwiftTesting() }
     var apps: [ArtifactManifest.AppNames] = []
     var uiTargetAppName: String?
     // go-ios lists the content of all of them. The list must not become too large to be read.
@@ -154,7 +155,8 @@ public struct DeviceTestRun: Sendable {
       throw Refusal("The iPhone is locked. Unlock it, and keep it from locking itself")
     }
     return Plan(
-      apps: apps, lease: .init(bundles: apps.map(\.bundleIdentifier)), settings: settings,
+      usesSwiftTesting: usesSwiftTesting, apps: apps,
+      lease: .init(bundles: apps.map(\.bundleIdentifier)), settings: settings,
       uiTargetAppName: uiTargetAppName,
       installedBefore: try await installedApps(besides: apps, deadline))
   }
@@ -212,7 +214,8 @@ public struct DeviceTestRun: Sendable {
       throw Refusal("There is no tunnel to the iPhone")
     }
     let reading = try await goIOS.runTests(
-      file, in: directory, testLog: testLog, timeout: try deadline.remaining()
+      file, in: directory, testLog: testLog,
+      swiftTesting: plan.usesSwiftTesting ? plan.settings : nil, timeout: try deadline.remaining()
     ).read()
     var staysConnected = true
     if case .interrupted = reading {
@@ -345,6 +348,8 @@ public struct DeviceTestRun: Sendable {
     switch error {
     case let refusal as Refusal: refusal.reason
     case let problem as GoIOS.Problem: problem.description
+    case XCTestRunFile.Refusal.swiftTesting(let limit):
+      "These settings cannot be used with Swift Testing: \(limit)"
     case let problem as XCTestRunFile.Refusal: "The test settings cannot be used: \(problem)"
     // These contain paths of this PC, and the client gets to see the text.
     case let error as CocoaError: "A file on the PC could not be used (\(error.code.rawValue))"

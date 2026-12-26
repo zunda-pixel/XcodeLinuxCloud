@@ -109,8 +109,72 @@ struct DeviceTestRunTests {
     #expect(fake.calls.isEmpty)
   }
 
-  @Test("Tests that go-ios would leave out stop the job before it changes anything")
+  private func runSwiftTesting(
+    _ settings: [String: Any] = [:]
+  ) async throws -> DeviceTestRun.Result {
+    let artifact = try SampleArtifact(
+      in: fake.root, unitTests: Data("@rpath/Testing.framework/Testing\0".utf8),
+      settings: settings)
+    var run = DeviceTestRun(
+      goIOS: fake.goIOS(), artifact: artifact.url, manifest: artifact.manifest,
+      directory: fake.root.appending(path: "run"), leases: leases,
+      limits: TimeLimits(queue: 0, preparation: 20, run: 20, cleanup: 20))
+    run.settlingTime = .milliseconds(500)
+    run.pauseAfterLoss = .zero
+    return await run.run()
+  }
+
+  @Test("Tests of XCTest and of Swift Testing in one bundle both have results")
   func swiftTesting() async throws {
+    try fake.write("tests", GoIOSTestOutputTests.summary(1) + SwiftTestingLog.sample)
+    let result = try await runSwiftTesting()
+    #expect(result.conclusion == JobConclusion(.testsFailed))
+    #expect(result.report.cases.count == 25)
+    #expect(result.report.cases.count { $0.status == .failed } == 7)
+    try expectClean(result)
+    let call = fake.read("calls").split(separator: "\n").first { $0.hasPrefix("runtest ") } ?? ""
+    #expect(call.contains(" --xctest "))
+    #expect(call.contains(" --test-runner-bundle-id=com.example.App "))
+    #expect(call.contains(" --xctest-config=AppTests.xctest "))
+    // Otherwise a failed assertion of XCTest would only be a warning.
+    #expect(call.contains(" --env=SWIFT_TESTING_XCTEST_INTEROP_MODE=complete "))
+  }
+
+  @Test("If tests of Swift Testing did not run, the job does not pass")
+  func missingSwiftTesting() async throws {
+    let result = try await runSwiftTesting()
+    #expect(result.conclusion.outcome == .infrastructureError)
+    #expect(result.conclusion.reason?.contains("none of these tests ran") == true)
+    try expectClean(result)
+  }
+
+  @Test("A crash in a test of Swift Testing is a failed test")
+  func crashInSwiftTesting() async throws {
+    let end = try #require(SwiftTestingLog.sample.range(of: "✔ Test sleeps() passed"))
+    try fake.write(
+      "tests", GoIOSTestOutputTests.summary(1) + SwiftTestingLog.sample[..<end.lowerBound])
+    try fake.write("log", GoIOSTestOutputTests.lostConnection)
+    let result = try await runSwiftTesting()
+    #expect(result.conclusion.outcome == .testsFailed)
+    #expect(result.report.cases.last?.methodName == "sleeps()")
+    #expect(result.report.cases.last?.status == .crashed)
+    try expectClean(result)
+  }
+
+  @Test("Settings that Swift Testing would ignore stop the job", arguments: 0..<3)
+  func settingsWithSwiftTesting(number: Int) async throws {
+    let settings: [[String: Any]] = [
+      ["OnlyTestIdentifiers": ["Basics"]], ["SkipTestIdentifiers": ["Basics"]],
+      ["CommandLineArguments": ["-a"]],
+    ]
+    let result = try await runSwiftTesting(settings[number])
+    #expect(result.conclusion.outcome == .infrastructureError)
+    #expect(result.conclusion.reason?.contains("Swift Testing") == true)
+    #expect(fake.calls.isEmpty)
+  }
+
+  @Test("UI tests that use Swift Testing stop the job before it changes anything")
+  func swiftTestingInUITests() async throws {
     let run = try run()
     let bundle =
       "artifact/Debug-iphoneos/AppUITests-Runner.app/PlugIns/AppUITests.xctest/AppUITests"

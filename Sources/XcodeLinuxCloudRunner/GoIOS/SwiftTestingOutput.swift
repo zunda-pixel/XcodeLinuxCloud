@@ -41,7 +41,7 @@ struct SwiftTestingOutput: Hashable {
     var hasStarted = false
     for line in lines {
       guard let text = Self.message(in: line, running: running.map(\.methodName)) else { continue }
-      if text == "Test run started." {
+      if text == Self.startMessage {
         // Only one run belongs to a job.
         if hasStarted { isContradictory = true }
         hasStarted = true
@@ -69,7 +69,8 @@ struct SwiftTestingOutput: Hashable {
   /// The message without its symbol.
   ///
   /// XCTest puts a marker and invisible characters before it. A test can also have printed something
-  /// without a line break. Then only the end of a test that runs counts.
+  /// without a line break. Then the end of a line counts only if it is the end of a test that runs, or
+  /// if a wrong one would change the numbers.
   private static func message(in line: String, running: [String]) -> String? {
     var rest = line[...]
     while true {
@@ -84,6 +85,12 @@ struct SwiftTestingOutput: Hashable {
     if let first = rest.first, symbols.contains(first), rest.dropFirst().first == " " {
       return String(rest.dropFirst(2))
     }
+    if let match = rest.firstMatch(of: /➜ (?<text>Test .+ skipped(?:\.|: ".*"))$/) {
+      return String(match.text)
+    }
+    if let match = rest.firstMatch(of: /◇ (?<text>(?:Test|Suite) .+ started\.)$/) {
+      return String(match.text)
+    }
     for name in running {
       for symbol in ["✔", "✘", "━", "➜"] {
         guard let range = rest.range(of: "\(symbol) Test \(name) ", options: .backwards) else {
@@ -97,6 +104,7 @@ struct SwiftTestingOutput: Hashable {
   }
 
   private static let barrier = "XCTestOutputBarrier"
+  private static let startMessage = "Test run started."
 
   private mutating func read(_ text: String, isDetail: Bool, module: String) {
     if isDetail {
@@ -252,7 +260,12 @@ struct SwiftTestingOutput: Hashable {
 
 extension SwiftTestingOutput {
   /// The lines that can belong to Swift Testing. The whole output can be far too long to keep it.
-  static func relevantLines(in file: FileHandle) throws -> [String] {
+  ///
+  /// - Returns: The lines, and the place in the file where Swift Testing starts.
+  static func relevantLines(in file: FileHandle) throws -> (lines: [String], start: UInt64?) {
+    let startMark = Data("\(symbols[0]) \(startMessage)".utf8)
+    var start: UInt64?
+    var offset: UInt64 = 0
     let marks = symbols.map { Data(String($0).utf8) }
     var lines: [String] = []
     var rest = Data()
@@ -261,13 +274,20 @@ extension SwiftTestingOutput {
       let end = rest.lastIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? rest.startIndex
       for line in rest[..<end].split(separator: UInt8(ascii: "\n"))
       where line.count < 1 << 16 && marks.contains(where: { line.range(of: $0) != nil }) {
+        if start == nil, line.range(of: startMark) != nil {
+          start = offset + UInt64(line.startIndex - rest.startIndex)
+        }
         lines.append(String(decoding: line, as: UTF8.self))
       }
+      offset += UInt64(end - rest.startIndex)
       rest = Data(rest[end...])
       // No message is that long.
-      if rest.count > 1 << 20 { rest = Data() }
+      if rest.count > 1 << 20 {
+        offset += UInt64(rest.count)
+        rest = Data()
+      }
     }
-    return lines
+    return (lines, start)
   }
 }
 
