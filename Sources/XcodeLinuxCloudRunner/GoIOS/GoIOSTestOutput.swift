@@ -107,8 +107,8 @@ public struct GoIOSTestOutput: Sendable {
     case .found(let found): output = found
     case .missing: return Self.withoutSwiftTesting(report)
     case .unexpected(let found):
-      // Then there was nothing to run.
-      if found.isComplete, found.cases.isEmpty, found.errorsOutsideTests == 0 {
+      // Then there was nothing to run, and go-ios must not know more tests than XCTest.
+      if found.isComplete, found.cases.isEmpty, found.errorsOutsideTests == 0, others.isEmpty {
         return .complete(report)
       }
       return .unusable(
@@ -168,7 +168,8 @@ public struct GoIOSTestOutput: Sendable {
       }
     }
     // If go-ios had left out a test of XCTest, one of these would have taken its place. The names of
-    // XCTest have no parentheses, also for an asynchronous test.
+    // XCTest have no parentheses, also for an asynchronous test. This does not find a test in a nested
+    // suite, but XCTest itself has counted the failures.
     let isMixedUp = xcTests.contains { $0.methodName.hasSuffix(")") }
     return !isMixedUp && failed.count <= output.cases.count { $0.status == .failed }
   }

@@ -76,37 +76,40 @@ struct SwiftTestingOutput {
     // XCTest puts a marker and invisible characters before a message.
     while line.removePrefix(Mark.barrier) || line.removePrefix(Mark.invisible) {}
     if line.starts(with: Mark.detail) {
-      let detailed = detailed
-      if !readEnd(of: line) { readDetail(line.dropFirst(Mark.detail.count), of: detailed) }
+      // Its text can look like a message. Without a failure, a test has printed the arrow.
+      if detailed == nil {
+        readEnd(of: line)
+      } else {
+        readDetail(line.dropFirst(Mark.detail.count))
+      }
       return
     }
     if let mark = Mark.at(line) {
       detailed = nil
       // A test can also print one of the symbols, and the message then follows in the same line.
-      if !readMessage(mark, line.dropFirst(mark.bytes.count)) { readEnd(of: line) }
+      // The text of a warning can look like a message too.
+      if !readMessage(mark, line.dropFirst(mark.bytes.count)), mark != .warning {
+        readEnd(of: line)
+      }
     } else {
       readEnd(of: line)
     }
   }
 
   /// A test can print something without a line break. The next message is then in the same line.
-  @discardableResult
-  private mutating func readEnd(of line: Bytes) -> Bool {
+  private mutating func readEnd(of line: Bytes) {
     for word in [Mark.anyTest, Mark.anySuite] {
       for range in line.lastRanges(of: word, limit: 5) {
         // One of the symbols has to stand before it. Each of them has three bytes here.
         let symbol = range.lowerBound - 3
         guard symbol >= line.startIndex, let mark = Mark.at(line[symbol...]) else { continue }
-        if readMessage(mark, line[(range.lowerBound + 1)...]) {
-          detailed = nil
-          return true
-        }
+        detailed = nil
+        if readMessage(mark, line[(range.lowerBound + 1)...]) { return }
       }
     }
-    return false
   }
 
-  private mutating func readDetail(_ text: Bytes, of detailed: Int?) {
+  private mutating func readDetail(_ text: Bytes) {
     guard let detailed, running.indices.contains(detailed),
       let message = running[detailed].failure?.message, message.utf8.count < 10_000
     else { return }
@@ -130,7 +133,7 @@ struct SwiftTestingOutput {
     case .start: return readStart(text)
     case .skip: return readCancellation(text) || readSkip(text)
     case .pass, .fail, .known: return readEnd(text) || readIssue(text)
-    case .other: return false
+    case .warning, .other: return false
     }
   }
 
@@ -159,7 +162,7 @@ struct SwiftTestingOutput {
       openSuites.remove(at: index)
       updateSuite()
       return true
-    case .other: return false
+    case .warning, .other: return false
     }
   }
 
@@ -436,7 +439,7 @@ struct SwiftTestingOutput {
 
   /// The symbol before a message.
   private enum Mark {
-    case start, pass, fail, skip, known, other
+    case start, pass, fail, skip, known, warning, other
 
     var bytes: [UInt8] {
       switch self {
@@ -445,6 +448,7 @@ struct SwiftTestingOutput {
       case .fail: Self.symbols[2]
       case .skip: Self.symbols[3]
       case .known: Self.symbols[4]
+      case .warning: Self.symbols[5]
       case .other: []
       }
     }
@@ -456,6 +460,7 @@ struct SwiftTestingOutput {
       case 2: .fail
       case 3: .skip
       case 4: .known
+      case 5: .warning
       case nil: nil
       default: .other
       }

@@ -117,7 +117,7 @@ XCTest runs the tests written with [Swift Testing](https://github.com/swiftlang/
 
 If the app ends early, the last test that started and did not end counts as crashed, like for XCTest. A bundle that links `Testing.framework` and runs no such test gives an error, because nobody can tell whether tests are missing. The same is true if at least one such test runs in a bundle that does not seem to use Swift Testing, because its frameworks are not searched.
 
-The output is untrusted. The reader has limits for lines, tests, and text, works without regular expressions, and stops at the time limit of the run. Two harmless things still make a run unclear: a line break in the name of a test, and more than 200 tests that run at the same time.
+The output is untrusted. The reader has limits for lines, tests, and text, works without regular expressions, and stops after a cancellation or 60 seconds. Two harmless things still make a run unclear: a line break in the name of a test, and more than 200 tests that run at the same time.
 
 The tests ran one after another on the iPhone, although Xcode runs them in parallel by default. If they overlapped, the report could name the wrong suite for a test.
 

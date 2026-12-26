@@ -419,6 +419,19 @@ struct GoIOSTestOutputTests {
     }
   }
 
+  @Test("A failure that only go-ios knows counts, also if Swift Testing had nothing to run")
+  func unexpectedFailure() {
+    var output = SwiftTestingOutput(module: "")
+    output.read("✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.".utf8)
+    var result = GoIOSTestOutput(
+      exitCode: 0,
+      standardOutput: Data(
+        Self.suites(Self.test("testA", "passed"), Self.test("testB", "failed")).utf8),
+      log: Data(Self.log.utf8), testLog: Data(Self.summary(1).utf8), udid: Self.udid)
+    result.swiftTesting = .unexpected(output)
+    #expect(result.read().conclusion(staysConnected: true).0.outcome == .infrastructureError)
+  }
+
   @Test("An issue that belongs to no test of Swift Testing fails the job")
   func lateIssue() {
     let (conclusion, report) = Self.readSwiftTesting(

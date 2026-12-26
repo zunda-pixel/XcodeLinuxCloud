@@ -314,6 +314,28 @@ struct SwiftTestingOutputTests {
     #expect(output.cases.map(\.methodName) == ["a()", "b()", "c()"])
   }
 
+  @Test("The text of a warning or a detail is no message")
+  func quotedMessages() async throws {
+    let output = try #require(
+      try await read(
+        """
+        ◇ Test run started.
+        ◇ Test a() started.
+        ⚠︎ Test a() recorded a warning at A.swift:1:2: x ✔ Test a() passed after 1 seconds.
+        50 %✘ Test a() recorded an issue at A.swift:1:2: Expectation failed: x == 1
+        ↳ x → 2
+        ↳ ◇ Suite b started.
+        ✘ Test a() failed after 0.5 seconds with 2 issues (including 1 warning).
+        ✘ Test run with 1 test in 0 suites failed after 0.5 seconds with 2 issues (including 1 warning).
+
+        """))
+    #expect(output.isComplete)
+    #expect(output.cases.map(\.status) == [.failed])
+    #expect(
+      output.cases.first?.failure?.message
+        == "Expectation failed: x == 1\nx → 2\n◇ Suite b started.")
+  }
+
   @Test("Lines that contradict each other make the result unclear")
   func contradictions() async throws {
     let issue = "✘ Test a() recorded an issue at A.swift:1:2: b\n"
