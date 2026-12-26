@@ -1,0 +1,259 @@
+import Foundation
+import XcodeLinuxCloudCore
+
+/// What `ios runxctest` of go-ios 1.3.2 left behind, and what it means (ADR-0005).
+///
+/// go-ios exits with 0 also after a failed test, a crash, and a pulled cable, so the exit code alone
+/// says nothing.
+public struct GoIOSTestOutput: Sendable {
+  public var exitCode: Int32
+  public var standardOutput: Data
+  /// What go-ios wrote to its standard error, one JSON value on each line.
+  public var log: Data
+  /// The identifier of the iPhone, which must not appear in a message for the user.
+  public var udid: String
+
+  public init(exitCode: Int32, standardOutput: Data, log: Data, udid: String) {
+    self.exitCode = exitCode
+    self.standardOutput = standardOutput
+    self.log = log
+    self.udid = udid
+  }
+
+  public enum Reading: Hashable, Sendable {
+    /// The run reached its end, and every test has a result.
+    case complete(TestReport)
+    /// The connection to the test ended while the last test of the report ran.
+    ///
+    /// This is a crash if the iPhone stayed connected the whole time. go-ios writes the same if
+    /// somebody pulls the cable.
+    case interrupted(TestReport)
+    /// The results cannot be trusted. They are for the user to read, never for a decision.
+    case unusable(reason: String, TestReport)
+  }
+
+  public func read() -> Reading {
+    let report = Self.report(from: standardOutput)
+    func unusable(_ reason: String) -> Reading {
+      .unusable(reason: reason, report ?? TestReport(cases: []))
+    }
+    // The log first. If go-ios could not start the tests, only the log says why.
+    let hasLostConnection: Bool
+    switch checkLog() {
+    case .success(let result): hasLostConnection = result
+    case .failure(let problem): return unusable(problem.reason)
+    }
+    guard exitCode == 0 else { return unusable("go-ios ended with exit code \(exitCode)") }
+    guard let report else { return unusable("go-ios printed no readable results") }
+    guard hasLostConnection else {
+      let hasUnknown = report.cases.contains {
+        if case .unknown = $0.status { true } else { false }
+      }
+      return hasUnknown
+        ? unusable("go-ios reported a test without a known result") : .complete(report)
+    }
+    // Tests run one after another, so the running one should be the last and the only one without a
+    // result. Anything else is unclear.
+    guard report.cases.last?.status == .unknown(""),
+      report.cases.dropLast().allSatisfy({ if case .unknown = $0.status { false } else { true } })
+    else { return unusable("The connection to the iPhone ended while no test was running") }
+    return .interrupted(report)
+  }
+
+  // MARK: Log
+
+  private struct LogProblem: Error {
+    let reason: String
+  }
+
+  private struct LogRecord: Decodable {
+    let level: String
+    let msg: String
+    let error: String?
+    /// The method that the iPhone called.
+    let sel: String?
+
+    private enum CodingKeys: String, CodingKey {
+      case level, msg, err, error, sel
+    }
+
+    init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      // Bounded before anything compares it, because part of it can come from a test.
+      level = try container.decode(String.self, forKey: .level).bounded(to: 100)
+      msg = try container.decode(String.self, forKey: .msg).bounded(to: 2000)
+      // Only some records use these keys for a text. The last record before exit code 1 has `err`.
+      let text =
+        (try? container.decode(String.self, forKey: .error))
+        ?? (try? container.decode(String.self, forKey: .err))
+      error = text?.bounded(to: 2000)
+      sel = (try? container.decode(String.self, forKey: .sel))?.bounded(to: 200)
+    }
+  }
+
+  /// Returns whether the connection to the test was lost, or what else went wrong.
+  private func checkLog() -> Result<Bool, LogProblem> {
+    var hasLostConnection = false
+    var hasClosedConnection = false
+    for line in log.split(separator: UInt8(ascii: "\n")) {
+      guard let record = try? JSONDecoder().decode(LogRecord.self, from: line) else {
+        return .failure(LogProblem(reason: "go-ios wrote an unreadable log"))
+      }
+      if record.msg == "Failed running Xctest" {
+        // go-ios goes on after this, but a test or a failure could be missing from the results.
+        guard record.error?.hasPrefix("Unarchive:") != true else {
+          return .failure(
+            LogProblem(
+              reason:
+                "go-ios could not read a report of the tests, such as an attachment or a failure")
+          )
+        }
+        guard record.error?.hasPrefix("lost connection to testmanagerd") == true else {
+          return .failure(LogProblem(reason: message("go-ios could not run the tests", record)))
+        }
+        hasLostConnection = true
+      } else if record.msg == "device called local method" {
+        // go-ios ignores the call. It could report a failure, such as one of a whole test class
+        // (issue #48), so only calls that are known to be harmless are accepted.
+        guard let method = record.sel, Self.harmlessMethods.contains(method) else {
+          let method = (record.sel ?? "unknown").hidingIdentifier(udid)
+          return .failure(LogProblem(reason: "go-ios ignored a report of the tests: \(method)"))
+        }
+      } else if ["conn1 closed unexpectedly", "conn2 closed unexpectedly"].contains(record.msg) {
+        hasClosedConnection = true
+      } else if !["DEBUG", "INFO", "WARN"].contains(record.level) {
+        return .failure(LogProblem(reason: message("go-ios reported an error", record)))
+      }
+    }
+    guard hasLostConnection || !hasClosedConnection else {
+      return .failure(LogProblem(reason: "go-ios reported a closed connection and went on"))
+    }
+    return .success(hasLostConnection)
+  }
+
+  private static let harmlessMethods: Set = [
+    "_XCT_didFormPlanWithData:",
+    // The result has the status of the test, and only the message is lost.
+    "_XCT_testCaseWithIdentifier:wasSkippedWithMessage:sourceCodeContext:",
+  ]
+
+  private func message(_ text: String, _ record: LogRecord) -> String {
+    // The lines after the first one are a stack trace of go-ios.
+    let error = record.error?.split(whereSeparator: \.isNewline).first.map(String.init)
+    let details = [record.msg, error].compactMap(\.self).joined(separator: ": ")
+      .hidingIdentifier(udid)
+    return "\(text): \(details.bounded(to: 500))"
+  }
+
+  // MARK: Results
+
+  private struct Suite: Decodable {
+    /// `null` if go-ios added no test to it.
+    let tests: [Test]?
+
+    private enum CodingKeys: String, CodingKey {
+      case tests = "TestCases"
+    }
+  }
+
+  private struct Test: Decodable {
+    let className: String
+    let methodName: String
+    let status: String
+    let problem: Problem
+    let nanoseconds: Int64
+
+    private enum CodingKeys: String, CodingKey {
+      case className = "ClassName"
+      case methodName = "MethodName"
+      case status = "Status"
+      case problem = "Err"
+      case nanoseconds = "Duration"
+    }
+  }
+
+  private struct Problem: Decodable {
+    let message: String
+    let file: String
+    let line: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+      case message = "Message"
+      case file = "File"
+      case line = "Line"
+    }
+  }
+
+  private static func report(from data: Data) -> TestReport? {
+    // All keys come from go-ios. Only values come from the test, and nothing compares them here.
+    guard let suites = try? JSONDecoder().decode([Suite].self, from: data) else { return nil }
+    return TestReport(
+      cases: suites.flatMap { suite in
+        (suite.tests ?? []).map { test in
+          TestReport.Case(
+            className: test.className.bounded(to: 1000),
+            methodName: test.methodName.bounded(to: 1000), status: status(test.status),
+            seconds: Double(test.nanoseconds) / 1_000_000_000, failure: failure(test.problem))
+        }
+      })
+  }
+
+  private static func status(_ text: String) -> TestReport.Status {
+    switch text.bounded(to: 100) {
+    case "passed": .passed
+    case "failed": .failed
+    case "skipped": .skipped
+    case "expected failure": .expectedFailure
+    case "stalled": .stalled
+    case let other: .unknown(other)
+    }
+  }
+
+  private static func failure(_ problem: Problem) -> TestReport.Failure? {
+    guard !problem.message.isEmpty || !problem.file.isEmpty else { return nil }
+    // A path on the Mac that built the test.
+    let path =
+      URL(string: problem.file)
+      .flatMap { $0.isFileURL ? $0.path(percentEncoded: false) : nil } ?? ""
+    return TestReport.Failure(
+      message: problem.message.bounded(to: 10_000),
+      file: problem.file.isEmpty ? nil : (path.isEmpty ? problem.file : path).bounded(to: 4000),
+      line: problem.line == 0 ? nil : Int(exactly: problem.line))
+  }
+}
+
+extension GoIOSTestOutput.Reading {
+  /// The results and the outcome of the run.
+  ///
+  /// - Parameter staysConnected: Whether the iPhone still answers through the same tunnel as before
+  ///   the run. A tunnel that starts again has another address, and a dead one may still be listed.
+  public func conclusion(staysConnected: Bool) -> (JobConclusion, TestReport) {
+    switch self {
+    case .complete(let report):
+      let outcome = report.outcomeOfCompleteRun
+      return (JobConclusion(outcome, reason: Self.reason(outcome, report)), report)
+    case .interrupted(var report):
+      guard staysConnected else {
+        return (
+          JobConclusion(.infrastructureError, reason: "The connection to the iPhone was lost"),
+          report
+        )
+      }
+      report.cases[report.cases.count - 1].status = .crashed
+      return (
+        JobConclusion(
+          report.outcomeOfCompleteRun, reason: "The tests ended early, probably with a crash"),
+        report
+      )
+    case .unusable(let reason, let report):
+      return (JobConclusion(.infrastructureError, reason: reason), report)
+    }
+  }
+
+  private static func reason(_ outcome: JobOutcome, _ report: TestReport) -> String? {
+    guard outcome == .infrastructureError else { return nil }
+    if report.cases.isEmpty { return "No test ran" }
+    return report.cases.contains { $0.status == .stalled }
+      ? "A test stopped responding, so its result is not known" : "Every test was skipped"
+  }
+}

@@ -25,6 +25,9 @@ public struct TestReport: Hashable, Sendable, Codable {
     case passed
     case expectedFailure
     case failed
+    case skipped
+    /// The process of the test ended while the test ran.
+    case crashed
     /// The app stopped responding. The test may have passed afterwards.
     case stalled
     /// The tool reported a status that this project does not know, or none at all.
@@ -47,22 +50,25 @@ public struct TestReport: Hashable, Sendable, Codable {
     self.cases = cases
   }
 
-  /// The outcome of a run that is known to be complete.
+  /// The outcome of a run that is known to be complete, or that ended with a crash.
   ///
   /// Do not use this for a run that was interrupted. Its missing tests would go unnoticed.
   public var outcomeOfCompleteRun: JobOutcome {
     var hasFailure = false
     var hasStall = false
+    var hasPass = false
     for testCase in cases {
       switch testCase.status {
-      case .passed, .expectedFailure: break
-      case .failed: hasFailure = true
+      case .passed, .expectedFailure: hasPass = true
+      case .failed, .crashed: hasFailure = true
+      case .skipped: break
       case .stalled: hasStall = true
       // Without a known status, the run was not complete after all.
       case .unknown: return .infrastructureError
       }
     }
     if hasFailure { return .testsFailed }
-    return hasStall || cases.isEmpty ? .infrastructureError : .passed
+    // A run in which every test was skipped has shown nothing.
+    return hasStall || !hasPass ? .infrastructureError : .passed
   }
 }

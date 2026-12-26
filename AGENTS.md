@@ -21,7 +21,7 @@ XcodeLinuxCloud offloads builds and tests for Apple platform apps to a self-host
 6. Run the real build, tests, and any device check the issue needs. An AI review proves none of these.
 7. Open a PR that follows [Review and merge](#review-and-merge).
 
-Close an issue only when every acceptance criterion is met and verified. Open an issue for newly found work. The maintainer adds it to [Project #11](https://github.com/users/zunda-pixel/projects/11) and records blockers as GitHub issue dependencies.
+Close an issue only when every acceptance criterion is met and verified. Open an issue for newly found work, and for every problem found in an external tool or library, with its version and the upstream report if one exists. Ask the owner before you post in another project. The maintainer adds it to [Project #11](https://github.com/users/zunda-pixel/projects/11) and records blockers as GitHub issue dependencies.
 
 ## Verified, implemented, unknown
 

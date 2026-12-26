@@ -72,7 +72,7 @@ A runner on another PC is not supported yet. It would need a network connection 
 
 ### Setup of the iPhone
 
-Mounting the developer disk image may need a connection to Apple's server, which the runner does not have. Setup is a separate command that the owner starts.
+Mounting the developer disk image needs a connection to Apple's server, which the runner does not have. Setup is a separate command that the owner starts.
 
 - It runs as `xlc-runner` in a temporary systemd unit with network access. The unit conflicts with the runner's and is ordered after it, so systemd stops the runner completely first. The command refuses to start while a job is running. The check described above runs first. When setup ends, also after an error, the runner starts again if it was running before.
 - It runs only `pair`, `image mount`, and commands that read the state of the device. The owner turns on Developer Mode on the iPhone itself. It never starts the tunnel agent, whose ports would be open to every local user here, and never runs `image auto`.
@@ -92,7 +92,7 @@ Mounting the developer disk image may need a connection to Apple's server, which
 - Other tools on the PC no longer find the iPhone, and the desktop no longer shows its photos. The owner must know this before installation.
 - Installation needs root once. [Issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) must provide a way to undo every change, and must move or delete pairing records that already exist.
 - The isolation protects only partly against programs of the owner's own account, because that account can become root.
-- go-ios must work inside the namespace with `--userspace`. [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) must confirm it. This replaces the fallback in ADR-0005 that gives the tunnel agent `CAP_NET_ADMIN`. If `--userspace` fails, we need a new decision.
+- go-ios must work inside the namespace with `--userspace`. On 2026-12-26 it did, for the tunnel, installing, listing apps and processes, and running tests, see [ADR-0005](0005-go-ios-adapter.md#verified). The namespace had only loopback, but it was the owner's account and Ubuntu's own `usbmuxd`.
 
 ### Verified
 
@@ -110,4 +110,4 @@ On 2026-12-25, on Ubuntu 26.04.1 (x86_64) with Swift 6.4.4, without root and wit
 | DNS query through the socket of systemd-resolved, inside `bwrap --unshare-net` | Worked, which is why both services need a private `/run` |
 | Bind mount in `bwrap` whose source directory is deleted and created again | It stayed empty, which is why the directories must be permanent |
 
-**Not verified:** the systemd units and the udev rule, separate OS users, everything with a real iPhone (plugging it in, unplugging, restarting, and the permissions of its USB device), the check of the socket's owner, go-ios inside the namespace, pairing with `ios pair` in this setup, and everything on macOS, including TLS, the limit of 825 days, and the Keychain. The tests used a certificate valid for ten years without `serverAuth`.
+**Not verified:** the systemd units and the udev rule, separate OS users, everything with a real iPhone (plugging it in, unplugging, restarting, and the permissions of its USB device), the check of the socket's owner, go-ios inside the whole isolation, pairing with `ios pair` in this setup, and everything on macOS, including TLS, the limit of 825 days, and the Keychain. The tests used a certificate valid for ten years without `serverAuth`.

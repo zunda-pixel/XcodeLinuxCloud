@@ -73,6 +73,6 @@ All components live in this package, one target each.
 ## Consequences
 
 - The Mac still builds. The MVP frees it from running tests, not from compiling them.
-- The MVP depends on go-ios supporting the iPhone's iOS version. [Issue #5](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/5) must confirm that before the backend is built.
+- The MVP depends on go-ios supporting the iPhone's iOS version. On 2026-12-26 it ran unit and UI tests on iOS 18.5, see [ADR-0005](0005-go-ios-adapter.md#verified).
 - It also depends on Apple's developer disk image, which must be mounted on the iPhone. [Licensing](../licensing.md) records which sources the owner allows.
 - Two Linux services need setup and updates instead of one. [Issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) covers the coordinator, and [issue #19](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/19) the Xcode backend.
