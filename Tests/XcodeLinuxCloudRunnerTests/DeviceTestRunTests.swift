@@ -126,7 +126,9 @@ struct DeviceTestRunTests {
 
   @Test("Tests of XCTest and of Swift Testing in one bundle both have results")
   func swiftTesting() async throws {
-    try fake.write("tests", GoIOSTestOutputTests.summary(1) + SwiftTestingLog.sample)
+    try fake.write(
+      "tests",
+      (GoIOSTestOutputTests.summary(1) + SwiftTestingLog.sample).replacing("\n", with: "\r\n"))
     let result = try await runSwiftTesting()
     #expect(result.conclusion == JobConclusion(.testsFailed))
     #expect(result.report.cases.count == 25)
@@ -153,7 +155,10 @@ struct DeviceTestRunTests {
     let end = try #require(SwiftTestingLog.sample.range(of: "✔ Test sleeps() passed"))
     try fake.write(
       "tests", GoIOSTestOutputTests.summary(1) + SwiftTestingLog.sample[..<end.lowerBound])
-    try fake.write("log", GoIOSTestOutputTests.lostConnection)
+    // `runtest` uses another name than `runxctest`.
+    try fake.write(
+      "log",
+      GoIOSTestOutputTests.lostConnection.replacing("running Xctest", with: "running Xcuitest"))
     let result = try await runSwiftTesting()
     #expect(result.conclusion.outcome == .testsFailed)
     #expect(result.report.cases.last?.methodName == "sleeps()")

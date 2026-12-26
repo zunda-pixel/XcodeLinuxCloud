@@ -10,7 +10,9 @@ package func showResults(_ report: TestReport?, _ conclusion: JobConclusion) {
     guard let failure = test.failure else { continue }
     let place = [failure.file, failure.line.map(String.init)].compactMap(\.self)
       .joined(separator: ":")
-    show("    \(failure.message.neutralizedForTerminal)")
+    for line in failure.message.split(whereSeparator: \.isNewline) {
+      show("    \(String(line).neutralizedForTerminal)")
+    }
     if !place.isEmpty { show("    \(place.neutralizedForTerminal)") }
   }
   if let count = report?.omittedCases {

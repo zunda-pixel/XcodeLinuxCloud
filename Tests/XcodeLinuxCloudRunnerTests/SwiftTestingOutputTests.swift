@@ -15,9 +15,12 @@ struct SwiftTestingOutputTests {
       try SwiftTestingOutput.relevantLines(in: file).lines, module: "Module")
   }
 
-  @Test("Every test of a run on an iPhone has the result that Xcode shows")
-  func sample() throws {
-    let output = try #require(try read(SwiftTestingLog.sample))
+  @Test(
+    "Every test of a run on an iPhone has the result that Xcode shows", arguments: ["\n", "\r\n"])
+  func sample(lineEnding: String) throws {
+    let log = SwiftTestingLog.sample.split(separator: "\n", omittingEmptySubsequences: false)
+      .joined(separator: lineEnding)
+    let output = try #require(try read(log))
     #expect(output.isComplete)
     #expect(output.errorsOutsideTests == 0)
     let results = output.cases.map { "\($0.className)|\($0.methodName)|\($0.status)" }

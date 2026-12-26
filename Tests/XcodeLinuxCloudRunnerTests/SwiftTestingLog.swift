@@ -1,5 +1,5 @@
 /// What Swift Testing printed on an iPhone 15 Pro with iOS 18.5, for tests of Xcode 27.3 (issue #51).
-/// XCTest had run two tests before. Only the messages of the system were changed.
+/// XCTest had run two tests before. Only the messages of the system and the line endings were changed. The iPhone writes `\r\n`.
 enum SwiftTestingLog {
   static let sample = """
     ◇ Test run started.

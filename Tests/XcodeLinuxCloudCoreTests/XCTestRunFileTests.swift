@@ -329,6 +329,32 @@ struct XCTestRunFileTests {
       ["TestBundlePath": "__TESTHOST__/PlugIns/OtherTests.xctest"])
   }
 
+  @Test("Swift Testing works only in unit tests without a selection and arguments")
+  func swiftTesting() throws {
+    var target = Self.unitTest
+    target["SkipTestIdentifiers"] = nil
+    let file = try read(version2([target]))
+    try file.checkForSwiftTesting()
+    #expect(file.interopMode == "limited")
+    target["TestInteropMode"] = "complete"
+    #expect(try read(version2([target])).interopMode == "complete")
+
+    let settings: [(String, any Sendable, XCTestRunFile.SwiftTestingLimit)] = [
+      ("OnlyTestIdentifiers", ["A"], .selection), ("SkipTestIdentifiers", ["A"], .selection),
+      ("CommandLineArguments", ["-a"], .arguments),
+    ]
+    for (name, value, limit) in settings {
+      var changed = target
+      changed[name] = value
+      #expect(throws: XCTestRunFile.Refusal.swiftTesting(limit)) {
+        try read(version2([changed])).checkForSwiftTesting()
+      }
+    }
+    #expect(throws: XCTestRunFile.Refusal.swiftTesting(.uiTests)) {
+      try read(version2([Self.uiTest])).checkForSwiftTesting()
+    }
+  }
+
   @Test("go-ios gets a new file that says the same and nothing more")
   func contentForGoIOS() throws {
     var target = Self.uiTest

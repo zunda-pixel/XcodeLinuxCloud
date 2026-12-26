@@ -277,7 +277,9 @@ extension SwiftTestingOutput {
         if start == nil, line.range(of: startMark) != nil {
           start = offset + UInt64(line.startIndex - rest.startIndex)
         }
-        lines.append(String(decoding: line, as: UTF8.self))
+        // The iPhone ends its lines with both characters.
+        let text = line.last == UInt8(ascii: "\r") ? line.dropLast() : line
+        lines.append(String(decoding: text, as: UTF8.self))
       }
       offset += UInt64(end - rest.startIndex)
       rest = Data(rest[end...])
