@@ -48,7 +48,7 @@ public struct ControlClient: Sendable {
     let socket = Coordinator.controlSocket(in: directory)
     do {
       let owner = try FileDescriptor.owner(
-        ofPrivateDirectory: directory.path(percentEncoded: false), containingSocket: socket)
+        ofDirectory: directory.path(percentEncoded: false), containingSocket: socket)
       guard owner == geteuid() else {
         throw SystemError("Opening the socket of another user", code: EACCES)
       }
@@ -63,6 +63,16 @@ public struct ControlClient: Sendable {
 
   public func credentials() async throws -> [CredentialSummary] {
     try Self.decode([CredentialSummary].self, from: try await send(.GET, "credentials"))
+  }
+
+  /// Creates a token for a runner on this PC.
+  public func addRunner(named name: MachineName) async throws -> Secret {
+    let response = try await execute(
+      .POST, "runners", body: APICoding.encode(RunnerTokenRequest(name: name)))
+    guard response.status == .ok else { throw try await failure(response) }
+    let answer = try Self.decode(RunnerToken.self, from: try await Self.collect(response))
+    guard let token = Secret(text: answer.token) else { throw Failure.unexpected }
+    return token
   }
 
   public func revoke(_ id: CredentialID) async throws {

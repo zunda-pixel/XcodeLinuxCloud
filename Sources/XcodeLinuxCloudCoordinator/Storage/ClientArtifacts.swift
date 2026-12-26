@@ -242,6 +242,17 @@ struct ClientArtifacts {
       handle: try FileDescriptor.openForReading(path(of: file)).takeHandle(), size: size)
   }
 
+  /// Makes room for another manifest. Returns `false` if every one is in use.
+  mutating func removeOldestManifest(except inUse: Set<ContentDigest>) throws -> Bool {
+    let oldest = manifests.filter { !inUse.contains($0.key) }
+      .min { $0.value.lastUse < $1.value.lastUse }
+    guard let (id, manifest) = oldest else { return false }
+    try manifestDirectory.remove(id.hexadecimal)
+    manifests[id] = nil
+    usedBytes -= Self.cost(manifest.size)
+    return true
+  }
+
   /// Deletes what is old and unused. Continues after an error and returns the first one.
   mutating func expire(
     manifestsBefore manifestDate: Date, filesBefore fileDate: Date, inUse: Set<ContentDigest>

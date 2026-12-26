@@ -29,6 +29,7 @@ public actor Store {
   private let now: @Sendable () -> Date
   private let freeBytes: @Sendable () throws -> Int64
   private var jobDirectory: RecordDirectory<StoredJob>
+  private let results: JobResults
   private var clients: [ClientID: ClientArtifacts] = [:]
   private var runningUploads = 0
   /// Announced space that running uploads have not used yet, or only in part.
@@ -61,6 +62,8 @@ public actor Store {
     let root = try StorageDirectory(directory)
     lock = try DirectoryLock(in: root)
     jobDirectory = try RecordDirectory(directory.appending(path: "jobs"))
+    results = try JobResults(
+      directory.appending(path: "results"), jobs: jobDirectory.records.keys)
     clientsURL = directory.appending(path: "clients")
     var dropped: [DroppedArtifact] = []
     for name in try StorageDirectory(clientsURL).names() {
@@ -207,7 +210,7 @@ public actor Store {
   /// Returns the time when the upload ended, which is also the date of the file.
   @concurrent
   private static func receive<Body: AsyncSequence & Sendable>(
-    _ body: Body, digest: ContentDigest, size: Int64, path: String, now: @Sendable () -> Date
+    _ body: Body, digest: ContentDigest?, size: Int64, path: String, now: @Sendable () -> Date
   ) async throws -> Date where Body.Element: DataProtocol & Sendable {
     let file = try FileDescriptor.create(path)
     var hash = SHA256()
@@ -221,7 +224,8 @@ public actor Store {
     // Cancelling the task ends the body early, which would look like a wrong size.
     try Task.checkCancellation()
     guard remaining == 0 else { throw StoreError.sizeMismatch }
-    guard ContentDigest(hash.finalize()) == digest else { throw StoreError.digestMismatch }
+    let actual = ContentDigest(hash.finalize())
+    guard digest == nil || digest == actual else { throw StoreError.digestMismatch }
     let date = now()
     try file.setModificationDate(date)
     try file.synchronize()
@@ -254,8 +258,10 @@ public actor Store {
     }
     // Needs no space, so it also works when a limit is reached.
     if try clients[client]?.renewManifest(id, at: now()) == true { return }
-    guard artifacts(of: client).manifests.count < limits.client.manifests else {
-      throw StoreError.limitReached(.manifests)
+    if artifacts(of: client).manifests.count >= limits.client.manifests {
+      // The client can send it again. Otherwise nothing could be uploaded until something expires.
+      guard try clients[client]?.removeOldestManifest(except: artifactsInUse(by: client)) == true
+      else { throw StoreError.limitReached(.manifests) }
     }
     let cost = ClientArtifacts.cost(Int64(data.count))
     try reserve(cost, for: client)
@@ -372,7 +378,7 @@ public actor Store {
     try jobDirectory.save(stored, at: now)
     for old in replaced {
       // The new job is stored already. If this fails, the next submission tries again.
-      try? jobDirectory.remove(old.job.id)
+      try? remove(old.job.id)
     }
     return stored
   }
@@ -398,6 +404,79 @@ public actor Store {
     // The job may end while the request is on its way.
     if try job(id, of: client).isFinished { return .tooLate }
     return try update(id) { try $0.requestCancellation() }
+  }
+
+  /// The job and what comes with it. The results go first, so that none is left without its job.
+  private func remove(_ job: JobID) throws {
+    try results.remove(job)
+    try jobDirectory.remove(job)
+  }
+
+  private func artifactsInUse(by client: ClientID) -> Set<ContentDigest> {
+    Set(
+      jobDirectory.records.values.filter { $0.client == client && !$0.isFinished }
+        .map(\.artifact.id))
+  }
+
+  /// The results of a job of this client.
+  public func report(of id: JobID, client: ClientID) throws -> OpenFile {
+    try open(.report, of: try job(id, of: client).id)
+  }
+
+  /// What the tests of a job of this client printed.
+  public func log(of id: JobID, client: ClientID) throws -> OpenFile {
+    try open(.log, of: try job(id, of: client).id)
+  }
+
+  private func open(_ kind: JobResults.Kind, of job: JobID) throws -> OpenFile {
+    guard let file = try results.open(kind, of: job) else { throw StoreError.noResults }
+    return file
+  }
+
+  // MARK: Results from a runner
+
+  /// The job of this attempt, if the runner still has something to say about it.
+  func job(_ reference: AttemptReference, of runner: RunnerID) throws(StoreError) -> StoredJob {
+    guard let stored = jobDirectory.records[reference.job],
+      let attempt = stored.attempt, attempt.number == reference.number, attempt.runner == runner,
+      stored.acceptsResults
+    else { throw .unknownJob }
+    return stored
+  }
+
+  func saveReport(
+    _ report: TestReport, of reference: AttemptReference, from runner: RunnerID
+  ) throws {
+    let data = try APICoding.encode(report)
+    guard data.count <= limits.reportBytes else { throw StoreError.limitReached(.resultSize) }
+    let stored = try job(reference, of: runner)
+    try reserveResults(Int64(data.count))
+    try results.write(data, of: stored.id, at: now())
+  }
+
+  /// Receives what the tests printed. The caller must end a body that is too slow.
+  func saveLog<Body: AsyncSequence & Sendable>(
+    size: Int64, of reference: AttemptReference, from runner: RunnerID, body: Body
+  ) async throws where Body.Element: DataProtocol & Sendable {
+    guard (0...limits.logBytes).contains(size) else { throw StoreError.limitReached(.resultSize) }
+    _ = try job(reference, of: runner)
+    try reserveResults(size)
+    let temporary = results.temporaryFile()
+    do {
+      _ = try await Self.receive(body, digest: nil, size: size, path: temporary.path, now: now)
+      // The job may have ended or disappeared in the meantime.
+      try results.publishLog(
+        temporaryName: temporary.name, of: try job(reference, of: runner).id)
+    } catch {
+      results.discard(temporaryName: temporary.name)
+      throw error
+    }
+  }
+
+  private func reserveResults(_ bytes: Int64) throws {
+    guard try freeBytes() - reservedBytes - bytes >= limits.freeBytes else {
+      throw StoreError.limitReached(.freeSpace)
+    }
   }
 
   // MARK: Jobs for the queue and the runners
@@ -444,6 +523,11 @@ public actor Store {
       self.manifests = manifests
       self.files = files
     }
+
+    /// Long enough to look at the results of last month. Artifacts can be sent again, and only
+    /// changed files travel.
+    public static let standard = Expiry(
+      jobs: 30 * 24 * 60 * 60, manifests: 7 * 24 * 60 * 60, files: 24 * 60 * 60)
   }
 
   /// Deletes what is older than the given periods and no longer needed.
@@ -456,14 +540,13 @@ public actor Store {
       guard let finishedAt = stored.finishedAt,
         now.timeIntervalSince(finishedAt) > expiry.jobs
       else { continue }
-      do { try jobDirectory.remove(id) } catch { firstError = firstError ?? error }
+      do { try remove(id) } catch { firstError = firstError ?? error }
     }
-    let inUse = Set(jobDirectory.records.values.filter { !$0.isFinished }.map(\.artifact))
     for client in clients.keys {
       let error = clients[client]?.expire(
         manifestsBefore: now.addingTimeInterval(-expiry.manifests),
         filesBefore: now.addingTimeInterval(-expiry.files),
-        inUse: Set(inUse.filter { $0.client == client }.map(\.id)))
+        inUse: artifactsInUse(by: client))
       firstError = firstError ?? error ?? nil
     }
     if let firstError { throw firstError }

@@ -7,6 +7,7 @@ import XcodeLinuxCloudCore
 import XcodeLinuxCloudFiles
 
 @testable import XcodeLinuxCloudCoordinator
+@testable import XcodeLinuxCloudRunner
 
 /// A complete coordinator, as the command `serve` runs it.
 final class CoordinatorFixture: Sendable {
@@ -25,6 +26,7 @@ final class CoordinatorFixture: Sendable {
     logger.logLevel = .critical
     let coordinator = try Coordinator(
       directories: directories, controlDirectory: control,
+      runnerDirectory: root.appending(path: "runners"),
       configuration: .init(
         address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
       logger: logger)
@@ -343,6 +345,7 @@ struct ControlTests {
       #expect(throws: Coordinator.Failure.controlPathTooLong) {
         try Coordinator(
           directories: directories, controlDirectory: url,
+          runnerDirectory: coordinator.root.appending(path: "other runners"),
           configuration: .init(
             address: PrivateAddress("127.0.0.1")!, port: 0, limits: .standard),
           logger: Logger(label: "test"))
@@ -359,11 +362,38 @@ struct ControlTests {
       #expect(throws: Coordinator.Failure.controlDirectoryInUse) {
         try Coordinator(
           directories: directories, controlDirectory: coordinator.root.appending(path: "control"),
+          runnerDirectory: coordinator.root.appending(path: "other runners"),
+          configuration: .init(
+            address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
+          logger: Logger(label: "test"))
+      }
+      let other = coordinator.root.appending(path: "other control")
+      let runners = coordinator.root.appending(path: "runners")
+      #expect(throws: Coordinator.Failure.runnerDirectoryInUse) {
+        try Coordinator(
+          directories: directories, controlDirectory: other, runnerDirectory: runners,
           configuration: .init(
             address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
           logger: Logger(label: "test"))
       }
       #expect(try await coordinator.client.credentials().isEmpty)
+    }
+  }
+
+  @Test("The owner creates a token for the runner, which can use its socket and nothing else")
+  func addRunner() async throws {
+    try await withCoordinator { coordinator async throws in
+      let token = try await coordinator.client.addRunner(named: MachineName("My PC")!)
+      let summary = try #require(try await coordinator.client.credentials().first)
+      #expect(summary.kind == .runner)
+      #expect(summary.name.description == "My PC")
+      let runner = RunnerConnection(
+        directory: coordinator.root.appending(path: "runners"), token: token)
+      try await runner.begin()
+      try await coordinator.client.revoke(summary.id)
+      await #expect(throws: RunnerConnection.Failure.refused(APIError(.unauthorized))) {
+        try await runner.begin()
+      }
     }
   }
 
@@ -526,6 +556,7 @@ struct ControlTests {
       #expect(throws: StorageError.unsafeDirectory(url.path())) {
         try Coordinator(
           directories: directories, controlDirectory: url,
+          runnerDirectory: root.appending(path: "runners"),
           configuration: .init(
             address: PrivateAddress("127.0.0.1")!, port: 0, limits: StoreFixture.limits),
           logger: Logger(label: "test"))

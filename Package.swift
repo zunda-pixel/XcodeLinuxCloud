@@ -88,7 +88,12 @@ let package = Package(
       dependencies: [
         "XcodeLinuxCloudCore",
         "XcodeLinuxCloudFiles",
+        .product(name: "AsyncHTTPClient", package: "async-http-client"),
         .product(name: "Crypto", package: "swift-crypto"),
+        .product(name: "NIOCore", package: "swift-nio"),
+        .product(name: "NIOFoundationCompat", package: "swift-nio"),
+        .product(name: "NIOHTTP1", package: "swift-nio"),
+        .product(name: "NIOPosix", package: "swift-nio"),
       ]
     ),
     .testTarget(
@@ -124,6 +129,7 @@ let package = Package(
         "XcodeLinuxCloudClient",
         "XcodeLinuxCloudCoordinator",
         "XcodeLinuxCloudFiles",
+        "XcodeLinuxCloudRunner",
         .product(name: "AsyncHTTPClient", package: "async-http-client"),
         .product(name: "Logging", package: "swift-log"),
         .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),

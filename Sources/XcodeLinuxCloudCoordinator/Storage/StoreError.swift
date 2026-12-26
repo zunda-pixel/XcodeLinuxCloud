@@ -23,12 +23,15 @@ public enum StoreError: Error, Hashable, Sendable {
   case missingFiles(Set<ContentDigest>)
   /// This client has no such artifact, or the artifact has no such file.
   case unknownArtifact
-  /// This client has no such job.
+  /// This client has no such job, or the runner has no such attempt.
   case unknownJob
+  /// The runner has not sent this about the job, or there is nothing to send.
+  case noResults
 
   public enum Limit: Hashable, Sendable {
     case fileSize
     case jobRequestSize
+    case resultSize
     case space
     case files
     case manifests
@@ -53,6 +56,7 @@ extension StoreError: CustomStringConvertible {
     case .missingFiles(let files): "\(files.count) files are missing."
     case .unknownArtifact: "There is no such artifact."
     case .unknownJob: "There is no such job."
+    case .noResults: "There are no such results of the job."
     }
   }
 }

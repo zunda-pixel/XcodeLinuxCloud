@@ -20,6 +20,14 @@ public struct APIError: Error, Hashable, Sendable, Codable {
     case missingFiles
     case unknownArtifact
     case unknownJob
+    /// The job has no results or no output of the tests, or not yet.
+    case noResults
+    /// Only for runners. The job is no longer in a state in which the runner can do this.
+    case staleAttempt
+    /// Only for runners. The coordinator has restarted. The runner announces itself again.
+    case unknownSession
+    /// Only for runners. Another process uses the same token. This one has to end.
+    case replacedSession
     /// Another machine used the secret first, or it was used twice.
     case pairingAlreadyUsed
     case pairingDeclined

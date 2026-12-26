@@ -29,8 +29,11 @@ package struct FileDescriptor: ~Copyable {
   }
 
   /// Creates a file that only this user can read. Fails if anything has that name already.
-  package static func create(_ path: String) throws -> FileDescriptor {
-    try open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)
+  package static func create(
+    _ path: String, isExecutable: Bool = false
+  ) throws -> FileDescriptor {
+    try open(
+      path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode: isExecutable ? 0o700 : 0o600)
   }
 
   /// Opens a regular file and nothing else. A pipe would block, and a link could lead anywhere.
@@ -95,13 +98,15 @@ package struct FileDescriptor: ~Copyable {
     }
   }
 
-  /// Returns the owner of a directory that nobody else can enter, and of the socket in it.
+  /// Returns the owner of a directory that nobody else can change, and of the socket in it.
+  ///
+  /// - Parameter othersMayEnter: `false` if nobody else may even reach the socket.
   package static func owner(
-    ofPrivateDirectory directory: String, containingSocket socket: String
+    ofDirectory directory: String, containingSocket socket: String, othersMayEnter: Bool = false
   ) throws -> uid_t {
     let status = try openDirectory(directory).status()
-    guard status.st_mode & 0o077 == 0 else {
-      throw SystemError("Trusting a directory that others can enter", code: EPERM)
+    guard status.st_mode & (othersMayEnter ? 0o022 : 0o077) == 0 else {
+      throw SystemError("Trusting a directory that others can use", code: EPERM)
     }
     var socketStatus = stat()
     guard lstat(socket, &socketStatus) == 0 else { throw SystemError("Looking for the socket") }
@@ -124,11 +129,13 @@ package struct FileDescriptor: ~Copyable {
     return nil
   }
 
-  private static func open(_ path: String, _ flags: Int32) throws -> FileDescriptor {
+  private static func open(
+    _ path: String, _ flags: Int32, mode: mode_t = 0o600
+  ) throws -> FileDescriptor {
     #if canImport(Darwin)
-      let number = Darwin.open(path, flags | O_CLOEXEC, 0o600)
+      let number = Darwin.open(path, flags | O_CLOEXEC, mode)
     #else
-      let number = Glibc.open(path, flags | O_CLOEXEC, 0o600)
+      let number = Glibc.open(path, flags | O_CLOEXEC, mode)
     #endif
     guard number >= 0 else { throw SystemError("Opening a file") }
     return FileDescriptor(number: number)

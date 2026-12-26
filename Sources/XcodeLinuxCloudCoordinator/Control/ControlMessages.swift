@@ -17,6 +17,16 @@ struct PairingDecision: Sendable, Codable {
   var code: String?
 }
 
+struct RunnerTokenRequest: Sendable, Codable {
+  var name: MachineName
+}
+
+/// The only answer that contains a token. The command writes it to the file of the runner.
+struct RunnerToken: Sendable, Codable {
+  var credential: CredentialSummary
+  var token: String
+}
+
 /// The answer to a command that did not succeed.
 struct ControlFailure: Error, Sendable, Codable {
   var pairing: PairingError?

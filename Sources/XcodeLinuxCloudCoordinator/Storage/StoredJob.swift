@@ -32,6 +32,24 @@ public struct StoredJob: Hashable, Sendable, Codable, DirectoryRecord {
     if case .finished(let outcome) = job.state { outcome.mayStillBeRunning } else { false }
   }
 
+  /// The current attempt, or the last one.
+  var attempt: Job.Attempt? {
+    switch job.state {
+    case .queued: nil
+    case .assigned(let attempt), .running(let attempt): attempt
+    case .finished(let ending): ending.attempt
+    }
+  }
+
+  /// Whether the runner of the attempt may still send its results.
+  var acceptsResults: Bool {
+    switch job.state {
+    case .queued: false
+    case .assigned, .running: true
+    case .finished(let ending): ending.isAbandoned && ending.lateReport == nil
+    }
+  }
+
   var artifact: ArtifactKey {
     switch job.request.work {
     case .iOSDeviceTests(let artifact, _): ArtifactKey(client: client, id: artifact)

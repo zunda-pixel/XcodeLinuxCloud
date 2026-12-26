@@ -9,7 +9,7 @@ struct XLCCoordinator: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "xlc-coordinator",
     abstract: "Accepts artifacts and jobs from paired machines in the home network.",
-    subcommands: [Setup.self, Serve.self, Pair.self, Tokens.self])
+    subcommands: [Setup.self, Serve.self, Pair.self, AddRunner.self, Tokens.self])
 }
 
 struct DataOptions: ParsableArguments {
@@ -53,6 +53,10 @@ struct Serve: AsyncParsableCommand {
 
   @OptionGroup var data: DataOptions
   @OptionGroup var control: ControlOptions
+  @Option(
+    name: .customLong("runners"),
+    help: "The directory of the socket for the runner. The runner must be able to enter it.")
+  var runners = "/run/xlc-coordinator-runner"
   @Option(help: "A private address of this PC. There is no default, because this opens a port.")
   var address: PrivateAddress
   @Option(help: "The port for clients.")
@@ -64,6 +68,7 @@ struct Serve: AsyncParsableCommand {
     let logger = Logger(label: "xlc-coordinator")
     let coordinator = try Coordinator(
       directories: try data.directories(), controlDirectory: control.directory,
+      runnerDirectory: URL(filePath: runners),
       configuration: .init(address: address, port: Int(port), limits: .standard), logger: logger)
     try await coordinator.run { port in
       logger.info("Clients can connect", metadata: ["address": "\(address)", "port": "\(port)"])

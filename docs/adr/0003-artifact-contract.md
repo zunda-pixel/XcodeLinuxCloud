@@ -61,7 +61,7 @@ The runner writes into a new directory that only its own user can read. It creat
 
 ### Lifetime
 
-Artifacts and results are private to the submitting user, the coordinator, and the assigned runner. They are deleted after a retention period, but not while a job needs them. They are never uploaded to a public service such as GitHub Actions artifacts. [Issue #14](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/14) sets the period.
+Artifacts and results are private to the submitting user, the coordinator, and the assigned runner. They are deleted after a retention period, but not while a job needs them. They are never uploaded to a public service such as GitHub Actions artifacts. [ADR-0009](0009-runner-protocol.md#deleting-old-data) sets the periods.
 
 ## Alternatives
 

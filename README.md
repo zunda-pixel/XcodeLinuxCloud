@@ -25,7 +25,7 @@ Out of scope for the MVP:
 | --- | --- | --- |
 | Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux |
 | CLI | Submit jobs and read their status, logs, and results | `xlc` pairs a machine, sends tests that Xcode built, and submits, lists, shows, and cancels jobs. No runner takes a job yet, so there are no logs or results |
-| Coordinator | Accept jobs and artifacts, queue jobs, and lease devices | Storage of jobs and artifacts, an HTTP API for clients, pairing, and the command `xlc-coordinator`. No runner takes its jobs yet |
+| Coordinator | Accept jobs and artifacts, queue jobs, and lease devices | Storage of jobs, artifacts, and results, an HTTP API for clients, a socket for a runner, pairing, and the command `xlc-coordinator`. `xlc-runner` does not take its jobs yet |
 | Runner | Run jobs on a host and report its capabilities | `xlc-runner test` runs tests from a directory on the PC. It does not take jobs from the coordinator yet |
 | Xcode backend | Build and sign tests on a Mac | Not started |
 | SwiftPM backend | Build and test Swift packages | Not started |

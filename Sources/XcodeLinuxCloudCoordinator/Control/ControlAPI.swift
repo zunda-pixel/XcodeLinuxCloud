@@ -46,6 +46,7 @@ actor ControlAPI {
     router.add(middleware: ControlErrors())
     router.post("pairing", use: pair)
     router.post("pairing/decision", use: decide)
+    router.post("runners", use: addRunner)
     router.get("credentials", use: list)
     router.delete("credentials", use: revokeAll)
     router.delete("credentials/{credential}", use: revoke)
@@ -100,13 +101,7 @@ actor ControlAPI {
   private func decide(
     _ request: Request, _ context: ControlRequestContext
   ) async throws -> Response {
-    // A request that never ends would keep the service from ending.
-    let body = try await withTimeout(.seconds(10)) {
-      try await request.body.collect(upTo: Self.maximumSize)
-    }
-    guard let body else { throw ControlFailure(message: "The request took too long") }
-    let decision = try APICoding.decode(
-      PairingDecision.self, from: Data(body.readableBytesView))
+    let decision = try await Self.read(PairingDecision.self, from: request)
     guard let offer = current?.offer, current?.id == decision.id else {
       throw PairingError.closed
     }
@@ -118,11 +113,35 @@ actor ControlAPI {
     return try .json(CredentialSummary(credential, isRevocationUnfinished: false))
   }
 
+  private static func read<Value: Decodable>(
+    _ type: Value.Type, from request: Request
+  ) async throws -> Value {
+    // A request that never ends would keep the service from ending.
+    let body = try await withTimeout(.seconds(10)) {
+      try await request.body.collect(upTo: Self.maximumSize)
+    }
+    guard let body else { throw ControlFailure(message: "The request took too long") }
+    return try APICoding.decode(type, from: Data(body.readableBytesView))
+  }
+
   private static func line(_ event: PairingEvent) throws -> ByteBuffer {
     ByteBuffer(bytes: try APICoding.encode(event) + Data("\n".utf8))
   }
 
   // MARK: Tokens
+
+  /// The runner is on this PC, and the owner carries the token there. So it needs no pairing.
+  @Sendable
+  private func addRunner(
+    _ request: Request, _ context: ControlRequestContext
+  ) async throws -> Response {
+    let name = try await Self.read(RunnerTokenRequest.self, from: request).name
+    let (credential, token) = try await credentials.issue(.runner(RunnerID()), name: name)
+    return try .json(
+      RunnerToken(
+        credential: CredentialSummary(credential, isRevocationUnfinished: false), token: token.text)
+    )
+  }
 
   @Sendable
   private func list(
