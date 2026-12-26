@@ -79,9 +79,12 @@ actor RunnerDesk {
     sessions[runner]?.polls += 1
     let number = sessions[runner]?.polls
     let end = ContinuousClock.now + configuration.waitingTime
+    // A full disk stays full for a while. One attempt and one message for each question are enough.
+    var canAssign = true
     while isConnected() {
       sessions[runner]?.lastPoll = uptime()
-      let instructions = try await instructions(for: runner, poll)
+      let instructions = try await instructions(
+        for: runner, poll, canAssign: &canAssign, isConnected: isConnected)
       if !instructions.isEmpty || ContinuousClock.now >= end { return instructions }
       try await Task.sleep(for: configuration.pause)
       // The runner has asked again, or has started again. Nobody reads this answer.
@@ -93,7 +96,8 @@ actor RunnerDesk {
   }
 
   private func instructions(
-    for runner: RunnerID, _ poll: RunnerPoll
+    for runner: RunnerID, _ poll: RunnerPoll, canAssign: inout Bool,
+    isConnected: @Sendable () -> Bool
   ) async throws -> RunnerInstructions {
     let jobs = await store.activeJobs()
     let own = jobs.filter { $0.attempt.runner == runner }
@@ -120,8 +124,9 @@ actor RunnerDesk {
         result.assignment = assignment(stored, attempt)
       }
     }
-    if result.assignment == nil {
-      do { result.assignment = try await assign(to: runner, poll) } catch {
+    if result.assignment == nil, canAssign {
+      do { result.assignment = try await assign(to: runner, poll, isConnected) } catch {
+        canAssign = false
         // The rest of the answer is still right.
         logger.error("A job could not be assigned", metadata: ["error": "\(error)"])
       }
@@ -130,11 +135,11 @@ actor RunnerDesk {
   }
 
   private func assign(
-    to runner: RunnerID, _ poll: RunnerPoll
+    to runner: RunnerID, _ poll: RunnerPoll, _ isConnected: @Sendable () -> Bool
   ) async throws -> RunnerInstructions.Assignment? {
     guard
       let (stored, attempt) = try await store.assignNextJob(
-        to: runner, poll, lastAssignment: lastAssignment)
+        to: runner, poll, lastAssignment: lastAssignment, isConnected: isConnected)
     else { return nil }
     assignments += 1
     lastAssignment[stored.client] = assignments
@@ -239,19 +244,23 @@ extension Store {
   /// client, the oldest job comes first.
   ///
   /// This happens in one step. With a pause between the look at the devices and the assignment, two
-  /// questions at the same time could both see a free device.
+  /// questions at the same time could both see a free device. The same is true for the token of the
+  /// runner: once it is revoked, no job goes to it.
   fileprivate func assignNextJob(
-    to runner: RunnerID, _ poll: RunnerPoll, lastAssignment: [ClientID: Int]
+    to runner: RunnerID, _ poll: RunnerPoll, lastAssignment: [ClientID: Int],
+    isConnected: @Sendable () -> Bool
   ) throws -> ActiveJob? {
+    guard isConnected() else { return nil }
     // The runner may not know yet that a device has a job. The other way round, it can still work on
     // one that the coordinator has given up.
     let listed = Set(poll.active.map(\.attempt))
     let occupied = Set(
-      records.compactMap { stored -> JobPlacement? in
-        guard let attempt = stored.attempt, attempt.runner == runner,
-          !stored.isFinished || listed.contains(AttemptReference(stored, attempt))
-        else { return nil }
-        return attempt.placement
+      records.flatMap { stored in
+        [stored.attempt, stored.previousAttempt].compactMap(\.self).filter {
+          let isCurrent = !stored.isFinished && $0 == stored.attempt
+          return $0.runner == runner
+            && (isCurrent || listed.contains(AttemptReference(stored, $0)))
+        }.map(\.placement)
       })
     var free = poll.capabilities
     free.devices.removeAll { occupied.contains(.device($0.id)) }

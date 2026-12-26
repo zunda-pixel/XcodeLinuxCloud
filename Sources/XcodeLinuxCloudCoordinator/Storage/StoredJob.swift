@@ -14,6 +14,8 @@ public struct StoredJob: Hashable, Sendable, Codable, DirectoryRecord {
   public let submittedAt: Date
   /// When the job went back to the queue. Its time with a runner does not count as waiting.
   public internal(set) var requeuedAt: Date?
+  /// The last attempt that ended with a return to the queue. Its runner may still work on it.
+  public internal(set) var previousAttempt: Job.Attempt?
   /// When the current attempt was assigned, to find runners that exceed their time limits.
   public internal(set) var assignedAt: Date?
   /// When the runner was allowed to start.
@@ -68,7 +70,9 @@ public struct StoredJob: Hashable, Sendable, Codable, DirectoryRecord {
     case (.queued, .assigned): (assignedAt, startedAt) = (date, nil)
     case (.queued, .running): (assignedAt, startedAt) = (date, date)
     case (.assigned, .running): startedAt = date
-    case (_, .queued): (requeuedAt, assignedAt, startedAt) = (date, nil, nil)
+    case (.assigned(let attempt), .queued), (.running(let attempt), .queued):
+      (requeuedAt, assignedAt, startedAt) = (date, nil, nil)
+      previousAttempt = attempt
     case (.finished, .finished): break
     case (_, .finished): finishedAt = date
     default: break

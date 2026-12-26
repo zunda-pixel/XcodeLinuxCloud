@@ -24,6 +24,8 @@ struct RunnerAPI: Sendable {
   let store: Store
   let desk: RunnerDesk
   let limits: StoreLimits
+  /// Whether somebody with a valid token still waits for an answer on this channel.
+  let isConnected: @Sendable (any Channel) -> Bool
 
   private static let maximumPoll = 256 << 10
   private static let bodyTime = Duration.seconds(60)
@@ -65,7 +67,7 @@ struct RunnerAPI: Sendable {
     return try .json(
       await desk.instructions(
         for: context.runner, session: try context.session(), poll: poll,
-        isConnected: { channel.isActive }))
+        isConnected: { [isConnected] in isConnected(channel) }))
   }
 
   // MARK: Artifacts

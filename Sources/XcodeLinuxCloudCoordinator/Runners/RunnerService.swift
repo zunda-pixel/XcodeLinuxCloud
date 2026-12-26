@@ -42,8 +42,10 @@ struct RunnerService: Service {
     router.add(middleware: ErrorAnswers())
     router.add(
       middleware: RunnerAuthentication(credentials: credentials, connections: connections))
-    RunnerAPI(store: store, desk: desk, limits: limits)
-      .addRoutes(to: router.group("v1", context: RunnerRequestContext.self))
+    RunnerAPI(
+      store: store, desk: desk, limits: limits, isConnected: { connections.contains($0) }
+    )
+    .addRoutes(to: router.group("v1", context: RunnerRequestContext.self))
     let path = Self.socket(in: directory)
     try await Application(
       router: router,
@@ -80,11 +82,18 @@ private final class RunnerConnections: Sendable {
     }
   }
 
+  /// Closing takes a moment. A channel no longer counts as soon as its token is revoked.
+  func contains(_ channel: any Channel) -> Bool {
+    channel.isActive && channels.withLockedValue { $0[ObjectIdentifier(channel)] != nil }
+  }
+
   func close(_ credential: CredentialID) {
-    for (channel, owner) in channels.withLockedValue({ Array($0.values) }) where owner == credential
-    {
-      channel.close(promise: nil)
+    let revoked = channels.withLockedValue { channels in
+      let revoked = channels.filter { $0.value.1 == credential }
+      for id in revoked.keys { channels[id] = nil }
+      return revoked.values.map(\.0)
     }
+    for channel in revoked { channel.close(promise: nil) }
   }
 }
 

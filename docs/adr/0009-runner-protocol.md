@@ -54,6 +54,7 @@ If the coordinator has given the attempt up, `conclusion` is refused. `report` a
 - A runner that has not asked for 60 seconds is lost. The clock of the PC does not matter for this, because somebody can change it. After a start of the coordinator, every runner has the same time to come back.
 - The coordinator sends the time limits of the owner, shortened by the wishes of the job. The runner enforces them. If it takes 60 seconds longer than all of them together, the coordinator ends the job.
 - The time that a lost runner had the job does not count as waiting.
+- The time in the queue starts again when a job goes back to it.
 - The most a job can get is 24 hours in the queue, 5 minutes to prepare, 1 hour to install and run, and 2 minutes to clean up.
 
 ### Results

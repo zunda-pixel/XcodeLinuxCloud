@@ -37,7 +37,10 @@ public struct RunnerConnection: Sendable {
     var isTemporary: Bool {
       switch self {
       case .unreachable: true
-      case .refused(let error): error.code == .unavailable || error.code == .internalError
+      case .refused(let error):
+        // An earlier upload of the same log can still be open for a moment.
+        error.code == .unavailable || error.code == .internalError
+          || error.code == .limitReached && error.limit == .uploads
       case .untrusted, .unexpected, .damagedFile: false
       }
     }

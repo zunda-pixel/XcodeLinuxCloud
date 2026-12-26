@@ -681,6 +681,74 @@ struct RunnerTests {
     }
   }
 
+  @Test("A device stays busy while the runner lists an attempt that went back to the queue")
+  func busyWithRequeuedJob() async throws {
+    try await withFixture { fixture in
+      _ = try await fixture.submit()
+      let runner = try await fixture.runner()
+      try await runner.begin()
+      let attempt = try #require(try await runner.instructions(fixture.poll()).assignment).attempt
+      fixture.advance(by: 61)
+      await fixture.desk.checkTimes()
+      let answer = try await runner.instructions(
+        fixture.poll([.init(attempt, isStopping: false)]))
+      #expect(answer.abandoned == [attempt])
+      #expect(answer.assignment == nil)
+      #expect(try await runner.instructions(fixture.poll()).assignment?.attempt.number == 2)
+    }
+  }
+
+  @Test("If a job cannot be assigned, the rest of the answer still arrives, with one message")
+  func failingDisk() async throws {
+    try await withFixture { fixture in
+      let abandoned = try await fixture.submit()
+      _ = try await fixture.submit()
+      let messages = NIOLockedValueBox(0)
+      let desk = RunnerDesk(
+        store: fixture.store, configuration: RunnerFixture.configuration,
+        logger: Logger(label: "test") { _ in CountingLog(count: messages) })
+      let (runner, session) = (RunnerID(), RunnerSessionID())
+      await desk.begin(session, of: runner, .init(active: []))
+      // Moved instead of protected, because root can write everywhere.
+      let jobs = fixture.root.appending(path: "store/jobs")
+      let away = fixture.root.appending(path: "away")
+      try FileManager.default.moveItem(at: jobs, to: away)
+      let empty = try await desk.instructions(for: runner, session: session, poll: fixture.poll())
+      #expect(empty.isEmpty)
+      #expect(messages.withLockedValue { $0 } == 1)
+      let unknown = AttemptReference(job: abandoned, number: 1)
+      let answer = try await desk.instructions(
+        for: runner, session: session, poll: fixture.poll([.init(unknown, isStopping: false)]))
+      #expect(answer.abandoned == [unknown])
+      try FileManager.default.moveItem(at: away, to: jobs)
+      let assignment = try await desk.instructions(
+        for: runner, session: session, poll: fixture.poll()
+      ).assignment
+      #expect(assignment != nil)
+    }
+  }
+
+  @Test("A runner that loses its token during a question gets no job")
+  func revocationBeforeAssignment() async throws {
+    try await withFixture { fixture in
+      let job = try await fixture.submit()
+      let (runner, session) = (RunnerID(), RunnerSessionID())
+      await fixture.desk.begin(session, of: runner, .init(active: []))
+      // Valid when the question arrives, and revoked before the assignment.
+      let checks = NIOLockedValueBox(0)
+      let answer = try await fixture.desk.instructions(
+        for: runner, session: session, poll: fixture.poll(),
+        isConnected: {
+          checks.withLockedValue {
+            $0 += 1
+            return $0 == 1
+          }
+        })
+      #expect(answer.isEmpty)
+      #expect(try await fixture.state(job) == .queued)
+    }
+  }
+
   @Test("The time with a runner does not count as waiting")
   func requeuedJob() async throws {
     try await withFixture { fixture in
@@ -973,4 +1041,17 @@ struct RunnerTests {
       }
     }
   }
+}
+
+private struct CountingLog: LogHandler {
+  let count: NIOLockedValueBox<Int>
+  var metadata: Logger.Metadata = [:]
+  var logLevel = Logger.Level.error
+
+  subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+    get { metadata[key] }
+    set { metadata[key] = newValue }
+  }
+
+  func log(event: LogEvent) { count.withLockedValue { $0 += 1 } }
 }
