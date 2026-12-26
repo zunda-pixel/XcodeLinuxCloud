@@ -1101,13 +1101,14 @@ struct RunnerTests {
     #expect(!FileManager.default.fileExists(atPath: file.path()))
   }
 
-  @Test("Others must not be able to change the directory of the socket")
+  @Test("The directory of the socket is useful for its group, and nobody else can use it")
   func directory() throws {
     let url = FileManager.default.temporaryDirectory.appending(path: "runners-\(UUID())")
     defer { try? FileManager.default.removeItem(at: url) }
     try RunnerService.prepare(url)
     try RunnerService.prepare(url)
-    for mode in [0o770, 0o755, 0o751] {
+    #expect(try FileManager.default.contentsOfDirectory(atPath: url.path()).isEmpty)
+    for mode in [0o770, 0o755, 0o751, 0o710, 0o740] {
       try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path())
       #expect(throws: Coordinator.Failure.unsafeRunnerDirectory(url.path())) {
         try RunnerService.prepare(url)

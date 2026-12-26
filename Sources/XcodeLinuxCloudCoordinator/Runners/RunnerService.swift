@@ -30,8 +30,17 @@ struct RunnerService: Service {
         at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o750])
     }
     let status = try FileDescriptor.openDirectory(path).status()
-    guard status.st_uid == geteuid(), status.st_mode & 0o027 == 0 else {
+    // The runner also reads the directory, to check its owner.
+    guard status.st_uid == geteuid(), [0o700, 0o750].contains(status.st_mode & 0o777) else {
       throw Coordinator.Failure.unsafeRunnerDirectory(path)
+    }
+    // The socket will need this. Without it, the coordinator would run, but no runner could connect.
+    let probe = directory.appending(path: ".group").path(percentEncoded: false)
+    unlink(probe)
+    defer { unlink(probe) }
+    _ = try FileDescriptor.create(probe)
+    guard lchown(probe, uid_t.max, status.st_gid) == 0 else {
+      throw Coordinator.Failure.foreignRunnerGroup(path)
     }
   }
 

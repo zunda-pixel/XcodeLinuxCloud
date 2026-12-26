@@ -77,6 +77,8 @@ Once an hour, the coordinator deletes jobs 30 days after their end, artifacts 7 
 
 The directory of the socket belongs to the coordinator. Its group may enter it, but nobody else may change it. The coordinator checks that at its start. Before every request, the runner checks that the directory and the socket belong to the user of the coordinator, and only then sends its token.
 
+The coordinator gives the socket the group of its directory. For this, its user must be a member of that group. Otherwise the coordinator does not start.
+
 The socket accepts 32 connections and closes an idle one after a minute. When a token is revoked, its connections are closed at once, and a waiting question gets no job.
 
 ## Alternatives
