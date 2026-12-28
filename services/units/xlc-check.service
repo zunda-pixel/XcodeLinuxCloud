@@ -1,0 +1,11 @@
+[Unit]
+Description=Check that only the XcodeLinuxCloud runner can reach the iPhone
+Documentation=https://github.com/zunda-pixel/XcodeLinuxCloud/blob/main/docs/installation.md
+# A check that systemd refuses to start would not stop the runner.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xlc-service check
+# It runs every minute. Only problems belong in the journal.
+LogLevelMax=notice

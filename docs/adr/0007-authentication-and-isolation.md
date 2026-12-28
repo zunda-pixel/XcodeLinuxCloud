@@ -66,8 +66,10 @@ A runner on another PC is not supported yet. It would need a network connection 
 - **Coordinator.** It cannot see USB devices or the files of the runner. `IPAddressDeny=any` with a list of the owner's clients limits where it can connect. A client therefore needs a fixed address in the home network. Changing the list is a separate step as root. The coordinator never sees an unlisted client. `xlc-coordinator pair` therefore prints the allowed addresses before it waits, and `xlc pair` names this as a likely cause when it gets no answer.
 - **Permanent directories.** `tmpfiles.d` creates the shared directories at boot with fixed owners and modes. `RuntimeDirectory=` would delete them when a service stops, and the other service would keep the deleted one and never reconnect.
 - **End.** After SIGTERM, the coordinator ends within about 30 seconds and drops running uploads. `TimeoutStopSec` in its unit must be longer than that.
+- **Another build of `usbmuxd`.** The drop-in does not name a program, so the owner can use another build through a drop-in of their own.
+- **Signals.** systemd sends SIGTERM only to the runner itself, because it still needs go-ios to remove the apps from the iPhone.
 - **Hardening.** The coordinator and the runner run without root and without new privileges, and see the file system as read-only except for their own directories.
-- **Fail closed.** A check outside the sandbox runs before the runner starts, when an iPhone is plugged in, and every minute. It confirms that the drop-in is active, that the host has no `/run/usbmuxd`, and that `/var/lib/lockdown` on the host is empty or missing. Otherwise it stops the runner and writes the reason to the journal. A job that was running ends like the job of a lost runner, see [ADR-0002](0002-job-lifecycle.md). The runner cannot do this check itself, because its private view hides the mistake. It does refuse to start if it has a network interface other than loopback.
+- **Fail closed.** A check outside the sandbox runs before the runner starts, when an iPhone is plugged in, and every minute. It confirms that the unit and the running process of `usbmuxd` use the private directories, that these and the USB device of the iPhone are closed to others, that the host has no `/run/usbmuxd`, and that `/var/lib/lockdown` on the host is empty or missing. Otherwise it stops the runner and writes the reason to the journal. If `usbmuxd` is open to others, it stops that too. A job that was running ends like the job of a lost runner, see [ADR-0002](0002-job-lifecycle.md). The runner cannot do this check itself, because its private view hides the mistake. It does refuse to start if it has a network interface other than loopback.
 - **Old processes.** systemd ends every process of the runner's unit when it stops, so none survives a restart.
 
 ### Setup of the iPhone
@@ -85,10 +87,12 @@ Mounting the developer disk image needs a connection to Apple's server, which th
 - **A VPN such as WireGuard or Tailscale instead of TLS.** It protects the path but does not say which program calls. The owner can add one to reach the coordinator from outside the home. It does not replace tokens.
 - **Firewall rules for loopback by user.** They leave the runner with access to the network, and a forgotten rule fails silently.
 - **Changing the mode of the `usbmuxd` socket after its start.** The socket is open to everyone for a moment, every time.
+- **A Debian package instead of a script.** It would undo most changes by itself, but it cannot ask for the addresses, and the repository would have to build and publish it. A script of one file is easier to read before running it as root.
 - **Containers.** They use the same kernel features and add an image to maintain. systemd is already there.
 
 ## Consequences
 
+- The coordinator shares the network namespace of the PC. It can therefore reach *abstract* Unix sockets, which have no file, such as the one of the X server. Neither the private `/run` nor the limit on addresses covers them. The runner cannot reach them.
 - Other tools on the PC no longer find the iPhone, and the desktop no longer shows its photos. The owner must know this before installation.
 - Installation needs root once. [Issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) must provide a way to undo every change, and must move or delete pairing records that already exist.
 - The isolation protects only partly against programs of the owner's own account, because that account can become root.
@@ -110,4 +114,6 @@ On 2026-12-25, on Ubuntu 26.04.1 (x86_64) with Swift 6.4.4, without root and wit
 | DNS query through the socket of systemd-resolved, inside `bwrap --unshare-net` | Worked, which is why both services need a private `/run` |
 | Bind mount in `bwrap` whose source directory is deleted and created again | It stayed empty, which is why the directories must be permanent |
 
-**Not verified:** the systemd units and the udev rule, separate OS users, everything with a real iPhone (plugging it in, unplugging, restarting, and the permissions of its USB device), the check of the socket's owner, go-ios inside the whole isolation, pairing with `ios pair` in this setup, and everything on macOS, including TLS, the limit of 825 days, and the Keychain. The tests used a certificate valid for ten years without `serverAuth`.
+On 2026-12-28, [`test-installation`](../../services/test-installation) installed the units, the users, and the drop-in with systemd 259 and `usbmuxd` 1.1.1-7 of Ubuntu 26.04.1, and passed. [Installation](../installation.md#verified) says what it covers. It found that the coordinator needs `@chown`, which `@privileged` contains, to give the socket to the group of the runner.
+
+**Not verified:** the udev rule, everything with a real iPhone (plugging it in, unplugging, restarting, and the permissions of its USB device), go-ios inside the whole isolation, pairing with `ios pair` in this setup, and everything on macOS, including TLS, the limit of 825 days, and the Keychain. The tests used a certificate valid for ten years without `serverAuth`.

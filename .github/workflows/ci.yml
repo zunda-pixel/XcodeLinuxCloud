@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
-      # Keep the version equal to .swift-version, here and above. The first step compares them.
+      # Keep the version equal to .swift-version, here, above, and below. The first step compares them.
       image: swift:6.4.4-resolute@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,6 +44,40 @@ jobs:
       - run: swift build --build-tests --force-resolved-versions
       # One after another. The machine has few cores, and some tests measure time.
       - run: swift test --skip-build --force-resolved-versions --no-parallel
+
+  installation:
+    name: Installation
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install usbmuxd and go-ios
+        env:
+          GO_IOS: https://github.com/danielpaulus/go-ios/releases/download/v1.3.2/go-ios-linux.zip
+          GO_IOS_SHA256: a55fdb4c507391c0548252e01d1deb6ae3c7fd99cfbce842c6f80569cc125604
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --quiet usbmuxd
+          mkdir "$RUNNER_TEMP/go-ios"
+          cd "$RUNNER_TEMP/go-ios"
+          curl --fail --silent --show-error --location --output go-ios.zip "$GO_IOS"
+          echo "$GO_IOS_SHA256  go-ios.zip" | sha256sum --check --strict
+          unzip -q go-ios.zip ios
+      - name: Build the programs like the owner does
+        env:
+          IMAGE: swift:6.4.4-resolute@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e
+        run: |
+          docker run --rm --volume "$PWD:/package" --workdir /package "$IMAGE" \
+            sh -c 'swift build -c release --static-swift-stdlib --force-resolved-versions &&
+              ln -s "$(swift build -c release --static-swift-stdlib --show-bin-path)" /package/programs'
+          mkdir "$RUNNER_TEMP/programs"
+          # The link has the path inside of the container.
+          target=$(readlink programs)
+          cp "$PWD/${target#/package/}"/xlc* "$RUNNER_TEMP/programs/"
+      # Needs root and changes the services of the machine. GitHub throws it away afterwards.
+      - run: sudo services/test-installation --throwaway-machine "$RUNNER_TEMP/programs" "$RUNNER_TEMP/go-ios/ios"
 
   workflows:
     name: Workflows
@@ -82,7 +116,7 @@ jobs:
     name: Required checks
     # Lets the rules for main name one check, whatever jobs exist above.
     if: always()
-    needs: [format, linux, workflows]
+    needs: [format, linux, installation, workflows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

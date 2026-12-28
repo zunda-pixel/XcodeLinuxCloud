@@ -1,0 +1,56 @@
+[Unit]
+Description=XcodeLinuxCloud runner
+Documentation=https://github.com/zunda-pixel/XcodeLinuxCloud/blob/main/docs/installation.md
+# The runner cannot see from inside whether the iPhone is open to others, so it needs the check.
+Requires=xlc-check.service
+Wants=xlc-check.timer
+After=xlc-check.service xlc-coordinator.service
+
+[Service]
+User=xlc-runner
+ExecStart=/usr/local/bin/xlc-runner serve --go-ios /usr/local/lib/xlc/ios --coordinator-user xlc-coordinator --token /var/lib/xlc-runner/token
+Environment=USBMUXD_SOCKET_ADDRESS=unix:///run/xlc-usbmuxd/usbmuxd
+Restart=on-failure
+RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=5min
+# Only the runner gets SIGTERM. It still needs go-ios to remove the apps from the iPhone.
+KillMode=mixed
+TimeoutStopSec=3min
+UMask=0077
+
+# Only loopback, which nobody outside of this service can reach.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/xlc-coordinator-runner /run/xlc-usbmuxd
+InaccessiblePaths=-/var/snap -/var/lib/xlc-coordinator
+ReadWritePaths=/var/lib/xlc-runner
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
