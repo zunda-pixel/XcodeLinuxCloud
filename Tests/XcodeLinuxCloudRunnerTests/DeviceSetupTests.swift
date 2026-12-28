@@ -39,9 +39,16 @@ struct DeviceSetupTests {
     let state = try await setup.state()
     #expect(state.model == "iPhone16,1")
     #expect(!state.isLocked)
-    #expect(!state.hasDeveloperImage)
+    #expect(state.developerImage == .missing)
     try fake.write("image", "mounted")
-    #expect(try await setup.state().hasDeveloperImage)
+    #expect(try await setup.state().developerImage == .mounted)
+  }
+
+  @Test func `A problem with the image does not look like a missing pairing`() async throws {
+    try fake.before("image", #"fail "device locked""#)
+    let state = try await setup.state()
+    #expect(state.version == "18.5")
+    #expect(state.developerImage == .unknown("go-ios image failed: device locked: for <iPhone>"))
   }
 
   @Test func `Pairing waits until the iPhone answers`() async throws {

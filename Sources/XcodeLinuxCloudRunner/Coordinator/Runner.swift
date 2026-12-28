@@ -208,6 +208,7 @@ public actor Runner {
     var execution = JobExecution(
       assignment: assignment, connection: connection, program: configuration.program, udid: udid,
       agentPort: port(of: device), leases: configuration.leases,
+      // "services/xlc-service" finds a running job by this name.
       directory: configuration.directory.appending(path: "job-\(attempt.job)-\(attempt.number)"),
       logger: logger)
     execution.settlingTime = configuration.settlingTime

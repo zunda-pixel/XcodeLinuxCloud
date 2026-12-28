@@ -5,12 +5,13 @@ Documentation=https://github.com/zunda-pixel/XcodeLinuxCloud/blob/main/docs/inst
 Requires=xlc-check.service
 Conflicts=xlc-runner.service
 After=xlc-check.service xlc-runner.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 User=xlc-runner
 ExecStart=/usr/local/bin/xlc-runner iphone state --go-ios /usr/local/lib/xlc/ios
-Environment=USBMUXD_SOCKET_ADDRESS=unix:///run/xlc-usbmuxd/usbmuxd
+Environment=USBMUXD_SOCKET_ADDRESS=unix:///run/xlc-usbmuxd/usbmuxd XDG_STATE_HOME=/tmp/state
 TimeoutStartSec=10min
 TimeoutStopSec=15s
 KillMode=mixed
@@ -23,12 +24,10 @@ LimitCORE=0
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
-# Nothing but the directories that it needs, see xlc-coordinator.service.
+# Nothing but usbmuxd, see xlc-coordinator.service. Not the data of the runner either, because "mount"
+# has a network. The files of the setup are in its own /tmp and disappear with it.
 TemporaryFileSystem=/run:ro /var:ro /dev/shm:ro
 BindReadOnlyPaths=/run/xlc-usbmuxd
-BindPaths=/var/lib/xlc-runner
-# The setup does not need it, and "mount" can reach the internet.
-InaccessiblePaths=-/var/lib/xlc-runner/token
 
 ProtectSystem=strict
 ProtectHome=yes

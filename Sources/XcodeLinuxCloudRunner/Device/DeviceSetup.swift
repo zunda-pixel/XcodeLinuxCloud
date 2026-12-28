@@ -12,13 +12,21 @@ public struct DeviceSetup: Sendable {
     public let model: String
     public let version: String
     public let isLocked: Bool
-    public let hasDeveloperImage: Bool
+    public let developerImage: DeveloperImage
+  }
+
+  public enum DeveloperImage: Hashable, Sendable {
+    case mounted
+    case missing
+    /// The iPhone did not say. It may do so if it is locked.
+    case unknown(String)
   }
 
   public enum Problem: Error, Hashable, Sendable, CustomStringConvertible {
     case notAnImage
     case notARootCertificate
     case imageNotMounted
+    case locked
 
     public var description: String {
       switch self {
@@ -32,6 +40,7 @@ public struct DeviceSetup: Sendable {
         This is not the certificate "Apple Root CA". Download "Apple Inc. Root Certificate" from \
         https://www.apple.com/certificateauthority/
         """
+      case .locked: "The iPhone is locked. Unlock it first."
       case .imageNotMounted: "go-ios reported no error, but the iPhone has no developer disk image."
       }
     }
@@ -47,9 +56,12 @@ public struct DeviceSetup: Sendable {
   /// Fails if the iPhone is not paired, because it tells a stranger nothing.
   public func state() async throws -> State {
     let info = try await goIOS.info(timeout: .seconds(20))
+    let image: DeveloperImage
+    do {
+      image = try await goIOS.hasDeveloperImage(timeout: .seconds(20)) ? .mounted : .missing
+    } catch let error as GoIOS.Problem { image = .unknown(error.description) }
     return State(
-      model: info.model, version: info.version, isLocked: info.isLocked,
-      hasDeveloperImage: try await goIOS.hasDeveloperImage(timeout: .seconds(20)))
+      model: info.model, version: info.version, isLocked: info.isLocked, developerImage: image)
   }
 
   /// Waits until a person has accepted on the iPhone.

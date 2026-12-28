@@ -18,7 +18,7 @@ This page is for the owner of the PC. [`xlc-service`](../services/xlc-service) i
 - go-ios 1.3.2 for Linux. The runner accepts no other build.
 - A fixed address for the PC and for each client in the home network, for example through the settings of the router. Forward no port of the router to the PC.
 - An iPhone with Developer Mode turned on.
-- Apple's developer disk image, for example a copy from your own Xcode, and "Apple Inc. Root Certificate" from [Apple](https://www.apple.com/certificateauthority/). Read [Licensing](licensing.md) first. Apple's agreements probably prohibit using the image on Linux.
+- Apple's developer disk image, for example a copy from your own Xcode, and "Apple Inc. Root Certificate" from [Apple](https://www.apple.com/certificateauthority/). Read [Licensing](licensing.md) first. The image probably counts as Apple Software. The Xcode agreement then prohibits installing or using it on Linux (2.7) and limits copying it (2.5), and the agreements limit how a computer may use Apple's services (Xcode 2.7 and 2.9, DPLA 2.8).
 
 ## Install or update
 
@@ -52,7 +52,9 @@ sudo xlc-service iphone mount --image PATH/TO/Restore --root-certificate PATH/TO
 
 The first command shows what is missing. `pair` waits until you accept on the iPhone. `mount` is needed again whenever the iPhone has restarted. The directory of the image contains `BuildManifest.plist`.
 
-The runner pauses during these commands, and they refuse to start while a job runs. A job that starts in the same moment ends. `mount` asks a server of Apple for a signature. For that time, go-ios can reach the internet over IPv4, but not the home network, other services of this PC, or the token of the runner.
+The runner pauses during these commands. They refuse to start while a job runs. A job that starts in the same moment ends.
+
+`mount` asks a server of Apple for a signature. For that time, go-ios has a network. It can connect to `gs.apple.com` over IPv4, but to no other address, neither on this PC nor in the home network. It cannot see the data of the runner. It can use `usbmuxd`, which also hands out the pairing record of the iPhone.
 
 The iPhone must stay unlocked for jobs.
 

@@ -97,7 +97,8 @@ func connectedDevice(_ program: URL, _ directory: URL) async throws -> String {
     throw DeviceUnavailable(description: "No iPhone is connected.")
   }
   guard devices.count == 1 else {
-    throw UsageError("More than one iPhone is connected. Name one in the variable GO_IOS_UDID.")
+    throw UsageError(
+      "More than one iPhone is connected. Disconnect the others, or name one in GO_IOS_UDID.")
   }
   return device
 }

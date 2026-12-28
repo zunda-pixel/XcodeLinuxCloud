@@ -60,10 +60,12 @@ struct IPhone: AsyncParsableCommand {
         }
         show("\(state.model) with iOS \(state.version), paired".neutralizedForTerminal)
         show(state.isLocked ? "Locked. Unlock it for jobs." : "Unlocked")
-        show(
-          state.hasDeveloperImage
-            ? "The developer disk image is mounted."
-            : "The developer disk image is not mounted, see \"iphone mount\".")
+        switch state.developerImage {
+        case .mounted: show("The developer disk image is mounted.")
+        case .missing: show("The developer disk image is not mounted, see \"iphone mount\".")
+        case .unknown(let reason):
+          show("Developer disk image: unknown. \(reason)".neutralizedForTerminal)
+        }
       }
     }
   }
@@ -103,10 +105,12 @@ struct IPhone: AsyncParsableCommand {
 
     func run() async throws {
       try await options.run { [image, rootCertificate] setup, directories in
-        guard try await !setup.state().hasDeveloperImage else {
+        let state = try await setup.state()
+        guard state.developerImage != .mounted else {
           show("A developer disk image is mounted already.")
           return
         }
+        guard !state.isLocked else { throw DeviceSetup.Problem.locked }
         try await setup.mount(
           URL(filePath: image), certificate: URL(filePath: rootCertificate),
           directory: directories.agent)
