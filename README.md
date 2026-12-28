@@ -34,7 +34,7 @@ Out of scope for the MVP:
 | Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux |
 | CLI | Submit jobs and read their status, logs, and results | `xlc` pairs a machine, sends tests that Xcode built, and submits, lists, shows, and cancels jobs. It can wait for a job, and shows its results and the output of the tests |
 | Coordinator | Accept jobs and artifacts, queue jobs, and lease devices | Storage of jobs, artifacts, and results, an HTTP API for clients, a socket for a runner, pairing, and the command `xlc-coordinator`. It gives each free iPhone one job |
-| Runner | Run jobs on a host and report its capabilities | `xlc-runner serve` takes jobs from the coordinator, and `xlc-runner test` runs tests from a directory on the PC. `xlc-service` installs both services with their isolation, not yet tried with an iPhone |
+| Runner | Run jobs on a host and report its capabilities | `xlc-runner serve` takes jobs from the coordinator, `xlc-runner iphone` pairs the iPhone and mounts the disk image, and `xlc-runner test` runs tests from a directory on the PC. `xlc-service` installs both services with their isolation, not yet tried with an iPhone |
 | Xcode backend | Build and sign tests on a Mac | Not started |
 | SwiftPM backend | Build and test Swift packages | Not started |
 | go-ios backend | Run tests on a physical device | Installs the apps, runs unit and UI tests, reads the results, and removes the apps. Tried on an iPhone 15 Pro with iOS 18.5 |

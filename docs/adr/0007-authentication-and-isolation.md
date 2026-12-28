@@ -75,10 +75,12 @@ A runner on another PC is not supported yet. It would need a network connection 
 
 ### Setup of the iPhone
 
-Mounting the developer disk image needs a connection to Apple's server, which the runner does not have. Setup is a separate command that the owner starts.
+Mounting the developer disk image needs a connection to Apple's server, which the runner does not have. Setup is a separate command that the owner starts, `xlc-service iphone`.
 
-- It runs as `xlc-runner` in a temporary systemd unit with network access. The unit conflicts with the runner's and is ordered after it, so systemd stops the runner completely first. The command refuses to start while a job is running. The check described above runs first. When setup ends, also after an error, the runner starts again if it was running before.
-- It runs only `pair`, `image mount`, and commands that read the state of the device. The owner turns on Developer Mode on the iPhone itself. It never starts the tunnel agent, whose ports would be open to every local user here, and never runs `image auto`.
+- It runs as `xlc-runner` in a unit of its own, with the same isolation as the runner. The unit conflicts with the runner's and is ordered after it, so systemd stops the runner completely first. The command refuses to start while a job is running. A job that starts between this check and the stop ends like after a restart of the runner. The check described above runs first. When setup ends, also after an error, the runner starts again if it was running before.
+- Only mounting has a network. It reaches the internet over IPv4 and the name service of the PC, but neither other services of the PC nor private addresses. An IPv6 address of the home network looks like any other, so IPv6 is off. The token of the runner is hidden from every setup.
+- It runs only `list`, `info`, `pair`, `image list`, and `image mount` of go-ios. It believes the iPhone and not go-ios, which can report success after a failure ([issue #43](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/43)). The owner turns on Developer Mode on the iPhone itself. It never starts the tunnel agent, whose ports would be open to every local user while there is a network, and never runs `image auto`.
+- go-ios trusts only `Apple Root CA` for this connection. The owner downloads the certificate, and `xlc-runner` compares its digest before it uses a copy ([issue #46](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/46)).
 
 ## Alternatives
 

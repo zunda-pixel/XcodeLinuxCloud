@@ -153,6 +153,7 @@ ok "no service has rights of root"
 ok "usbmuxd gave up root"
 
 step "Network"
+has_limits=0
 # Runs a command under the limits of the coordinator's unit.
 inside_unit() {
   sh -c 'echo $$ >"$0/cgroup.procs" && exec "$@"' \
@@ -183,6 +184,7 @@ socket.create_connection(("127.0.0.1", int(sys.argv[2])), 3, (sys.argv[1], 0))' 
   expect "another address can connect elsewhere" from_other_address 8765
   refuse "another address cannot connect to the coordinator" from_other_address 7443
   kill $server
+  has_limits=1
 fi
 
 step "Pairing"
@@ -201,6 +203,58 @@ soon "the PC asks for it" grep -q decline "$work/pair"
 grep -oE '[0-9]{4} [0-9]{4}' "$work/mac" | head -1 >&9
 expect "the machines are paired" wait $mac
 expect "the client can ask for its jobs" "$programs/xlc" jobs
+
+step "Setup of the iPhone"
+said() { # TEXT PATTERN
+  journalctl --no-pager -u xlc-iphone --since=-1min >"$work/out"
+  grep -q "$2" "$work/out" || { cat "$work/out"; broken "$1"; }
+  ok "$1"
+}
+refuse "there is no iPhone" xlc-service iphone
+said "the command says so" "No iPhone is connected"
+soon "the runner continues" active xlc-runner
+mkdir "$work/image" "$work/an image"
+touch "$work/image/BuildManifest.plist" "$work/root.cer"
+refuse "an image needs a certificate" xlc-service iphone mount --image "$work/image"
+refuse "a path that a unit cannot have" xlc-service iphone mount --image "$work/an image" \
+  --root-certificate "$work/root.cer"
+refuse "no iPhone for an image" xlc-service iphone mount --image "$work/image" \
+  --root-certificate "$work/root.cer"
+said "the command says so too" "No iPhone is connected"
+soon "the runner continues" active xlc-runner
+
+# The same units with a program that looks around.
+cat >/usr/local/lib/xlc/probe <<'END'
+#!/bin/bash
+reach() { timeout 2 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; }
+[[ -r /var/lib/xlc-runner/token ]] && echo "PROBE token"
+[[ -r /run/xlc-image/BuildManifest.plist ]] && echo "PROBE image"
+[[ $(grep -c : /proc/net/dev) == 1 ]] || echo "PROBE network"
+for address in 127.0.0.1 "$1"; do reach "$address" 8766 && echo "PROBE $address"; done
+echo PROBE run $(ls /run)
+END
+chmod 0755 /usr/local/lib/xlc/probe
+probe=/run/systemd/system/xlc-iphone.service.d/zz-test.conf
+probed() { # EXPECTED COMMAND ...
+  printf '[Service]\nExecStart=\nExecStart=/usr/local/lib/xlc/probe %s\n' "${mine:-127.0.0.1}" >$probe
+  "${@:2}" >"$work/out" 2>&1 || { cat "$work/out"; broken "the probe ended"; }
+  [[ $(sed -n 's/^.*: PROBE //p' "$work/out" | tr '\n' ',') == "$1" ]] ||
+    { cat "$work/out"; broken "the setup sees something else than $1"; }
+}
+systemctl stop xlc-runner
+probed "run xlc-usbmuxd," xlc-service iphone state
+ok "the setup sees only usbmuxd, no network, and no token"
+if ((has_limits)); then
+  python3 -I -m http.server --bind 0.0.0.0 8766 >/dev/null 2>&1 &
+  server=$!
+  soon "a server on this PC" connect "$mine" 8766
+  probed "image,network,run xlc-image xlc-root-certificate xlc-usbmuxd," xlc-service iphone mount \
+    --image "$work/image" --root-certificate "$work/root.cer"
+  kill $server
+  ok "with an image, it reaches the internet but not this PC or the home network"
+fi
+rm $probe /usr/local/lib/xlc/probe
+systemctl start xlc-runner
 
 step "Mistakes"
 systemctl stop xlc-check.timer

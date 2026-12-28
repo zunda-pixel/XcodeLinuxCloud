@@ -14,7 +14,9 @@ readonly records=/var/lib/xlc-usbmuxd/lockdown
 readonly public_records=/var/lib/lockdown
 readonly token=/var/lib/xlc-runner/token
 readonly unit_files=(
-  xlc-coordinator.service xlc-runner.service xlc-check.service xlc-check.timer)
+  xlc-coordinator.service xlc-runner.service xlc-iphone.service xlc-check.service
+  xlc-check.timer)
+readonly iphone_command=/run/systemd/system/xlc-iphone.service.d/command.conf
 
 usage() {
   cat <<'END'
@@ -27,6 +29,13 @@ Usage: sudo xlc-service COMMAND
       Changes the private address and port of this PC, and the only machines that may connect.
   pair
       Pairs one of these machines.
+  iphone [state]
+  iphone pair
+  iphone mount --image DIRECTORY --root-certificate FILE
+      Shows the state of the iPhone, pairs it with this PC, or mounts the developer disk image, which
+      the iPhone loses when it restarts. The runner pauses meanwhile. DIRECTORY contains
+      BuildManifest.plist. FILE is "Apple Inc. Root Certificate" from
+      https://www.apple.com/certificateauthority/
   runner-token
       Gives the runner a new token, for example after all tokens were revoked. Ends a running job.
   check
@@ -231,7 +240,7 @@ move_records() { # FROM TO
   mkdir -p "$2"
   for file in "$1"/*; do mv --no-clobber "$file" "$2/"; done
   # "mv" says nothing if it leaves a file behind, and the caller may delete the directory.
-  [[ -z $(ls -A "$1") ]] || fail "Some files are in $1 and in $2. Nothing is lost." \
+  [[ -z $(ls -A "$1" 2>/dev/null) ]] || fail "Some files are in $1 and in $2. Nothing is lost." \
     "Delete one of each, and start again."
 }
 
@@ -322,11 +331,85 @@ replace_token() {
   (($# == 0)) || fail "runner-token has no options."
   # The old runner may be the reason for the new token, so it must not read it or replace the file.
   systemctl stop xlc-runner.service
+  echo "The runner stops until it has its new token."
   await_coordinator
   write_token
   start_runner
   echo "The runner has a new token. Revoke the old one if it is still in the list:"
   echo "sudo -u xlc-coordinator xlc-coordinator tokens"
+}
+
+# MARK: iPhone
+
+# Every job has a tunnel of its own.
+is_job_running() {
+  local pid
+  for pid in $(cat "/sys/fs/cgroup$(systemctl show xlc-runner.service --property=ControlGroup \
+    --value)/cgroup.procs" 2>/dev/null); do
+    if tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline" | grep -q ' tunnel start '; then return 0; fi
+  done
+  return 1
+}
+
+# The path goes into a unit file, where some characters have a meaning.
+plain_path() {
+  local path
+  path=$(realpath --canonicalize-existing "$1" 2>/dev/null) || fail "There is no $1."
+  [[ $path =~ ^/[A-Za-z0-9/._+-]+$ ]] ||
+    fail "Move $path to a path with only letters, digits, and the characters . _ + -"
+  echo "$path"
+}
+
+iphone() {
+  need_root
+  [[ -e $units/xlc-iphone.service ]] || fail "The services are not installed."
+  local action=${1:-state} arguments='' image='' certificate=''
+  (($# == 0)) || shift
+  case $action in
+    state | pair) (($# == 0)) || fail "iphone $action has no options." ;;
+    mount)
+      while (($#)); do
+        (($# >= 2)) || fail "The option $1 needs a value."
+        case $1 in
+          --image) image=$(plain_path "$2") ;;
+          --root-certificate) certificate=$(plain_path "$2") ;;
+          *) fail "The option $1 is unknown here." ;;
+        esac
+        shift 2
+      done
+      [[ -d $image && -f $certificate ]] ||
+        fail "iphone mount needs --image DIRECTORY and --root-certificate FILE."
+      arguments=" --image /run/xlc-image --root-certificate /run/xlc-root-certificate"
+      ;;
+    *) fail "iphone knows only state, pair, and mount." ;;
+  esac
+  ! is_job_running ||
+    fail "A job is running. Wait until it ends, or end it with: systemctl stop xlc-runner"
+
+  mkdir -p "${iphone_command%/*}"
+  {
+    echo "[Service]"
+    echo "ExecStart="
+    echo "ExecStart=/usr/local/bin/xlc-runner iphone $action --go-ios /usr/local/lib/xlc/ios$arguments"
+    if [[ $action == mount ]]; then
+      # Only the internet and the name service of this PC, not the home network. IPv6 addresses of the
+      # home network look like any other, so it is IPv4 only.
+      echo "BindReadOnlyPaths=$image:/run/xlc-image $certificate:/run/xlc-root-certificate"
+      echo "BindReadOnlyPaths=-/run/systemd/resolve/stub-resolv.conf"
+      echo "PrivateNetwork=no"
+      echo "RestrictAddressFamilies="
+      echo "RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK"
+      echo "IPAddressAllow=127.0.0.53"
+      echo "IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16" \
+        "100.64.0.0/10"
+    fi
+  } >"$iphone_command"
+  systemctl daemon-reload
+  if systemctl is-active --quiet xlc-runner.service; then
+    trap 'systemctl start xlc-runner.service' EXIT
+    systemctl stop xlc-runner.service
+  fi
+  systemctl start --verbose xlc-iphone.service
 }
 
 uninstall() {
@@ -341,6 +424,7 @@ uninstall() {
     if getent passwd "$name" >/dev/null; then pkill -KILL -u "$name" || true; fi
   done
   hold_usbmuxd
+  rm -rf "${iphone_command%/*}"
   rm -f "$drop_in" "$udev_rule" "$network" "${unit_files[@]/#/$units/}"
   rmdir --ignore-fail-on-non-empty "${drop_in%/*}" "${network%/*}" 2>/dev/null || true
   if [[ -d $records ]]; then move_records "$records" "$public_records"; fi
@@ -370,6 +454,7 @@ case $command in
   install) install_all "$@" ;;
   network) change_network "$@" ;;
   pair) pair "$@" ;;
+  iphone) iphone "$@" ;;
   runner-token) replace_token "$@" ;;
   check) check ;;
   uninstall) uninstall "$@" ;;

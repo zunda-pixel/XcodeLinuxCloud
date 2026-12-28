@@ -180,12 +180,31 @@ public struct GoIOS: Sendable {
       let msg: String
     }
     let result = try await run(process, ["image", "list"], timeout: timeout)
-    guard result.exitCode == 0 else {
-      throw Problem.failed("go-ios image failed\(Self.reason(in: result.log, udid: udid))")
-    }
+    try check(result, "image")
     // go-ios writes the answer to its log.
     return result.log.split(separator: UInt8(ascii: "\n"))
       .contains { (try? JSONDecoder().decode(Record.self, from: $0))?.msg == "image signature" }
+  }
+
+  /// Asks the iPhone to trust this PC. A person has to accept on the iPhone.
+  func pair(timeout: Duration) async throws { try await command(["pair"], timeout: timeout) }
+
+  /// The only certificate that go-ios trusts for a connection to a server.
+  struct Trust {
+    let file: URL
+    let emptyDirectory: URL
+  }
+
+  func mountImage(_ image: URL, trust: Trust, timeout: Duration) async throws {
+    var environment = Self.environment(udid: udid, directory: process.directory)
+    environment["SSL_CERT_FILE"] = trust.file.path(percentEncoded: false)
+    environment["SSL_CERT_DIR"] = trust.emptyDirectory.path(percentEncoded: false)
+    let process = ChildProcess(
+      executable: process.executable, environment: environment, directory: process.directory,
+      maximumBytes: process.maximumBytes)
+    let path = image.path(percentEncoded: false)
+    let result = try await run(process, ["image", "mount", "--path=\(path)"], timeout: timeout)
+    try check(result, "image")
   }
 
   /// The apps that a person or a job installed. The list is private to the owner, so keep only what
@@ -303,11 +322,16 @@ public struct GoIOS: Sendable {
   @discardableResult
   private func command(_ arguments: [String], timeout: Duration) async throws -> Data {
     let result = try await run(process, arguments, timeout: timeout)
-    guard result.exitCode == 0 else {
-      throw Problem.failed(
-        "go-ios \(arguments[0]) failed\(Self.reason(in: result.log, udid: udid))")
-    }
+    try check(result, arguments[0])
     return result.output
+  }
+
+  private func check(
+    _ result: (exitCode: Int32, output: Data, log: Data), _ command: String
+  ) throws {
+    guard result.exitCode == 0 else {
+      throw Problem.failed("go-ios \(command) failed\(Self.reason(in: result.log, udid: udid))")
+    }
   }
 
   /// The last error in the log, without the identifier of the iPhone.

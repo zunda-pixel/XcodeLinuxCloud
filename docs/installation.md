@@ -3,7 +3,7 @@
 This page is for the owner of the PC. [`xlc-service`](../services/xlc-service) installs the coordinator, the runner, and the [isolation](adr/0007-authentication-and-isolation.md#isolation-on-the-pc) that they need. It needs root, so only the owner runs it. Read it and the files next to it first.
 
 > [!WARNING]
-> Nobody has installed this on a PC with an iPhone yet. What was tried is [below](#verified). There is also no command yet that mounts the developer disk image after the installation. The iPhone loses the image when it restarts.
+> Nobody has installed this on a PC with an iPhone yet. What was tried is [below](#verified).
 
 ## What changes on the PC
 
@@ -17,7 +17,8 @@ This page is for the owner of the PC. [`xlc-service`](../services/xlc-service) i
 - Ubuntu 26.04 on x86_64 with the package `usbmuxd`.
 - go-ios 1.3.2 for Linux. The runner accepts no other build.
 - A fixed address for the PC and for each client in the home network, for example through the settings of the router. Forward no port of the router to the PC.
-- An iPhone with Developer Mode, paired with this PC, and with the developer disk image mounted. Read [Licensing](licensing.md) before you mount one.
+- An iPhone with Developer Mode turned on.
+- Apple's developer disk image, for example a copy from your own Xcode, and "Apple Inc. Root Certificate" from [Apple](https://www.apple.com/certificateauthority/). Read [Licensing](licensing.md) first. Apple's agreements probably prohibit using the image on Linux.
 
 ## Install or update
 
@@ -38,6 +39,22 @@ Then unplug the iPhone and connect it again. A program that had opened it before
 Until now, every user of this PC could read the pairing records of the iPhone. The installation moves them, but a copy that somebody made before stays valid. If that is possible, pair the iPhone again.
 
 The same command updates everything. It keeps the certificate, the tokens, and the jobs. A running job ends. The command fails if the coordinator or the runner does not keep running.
+
+## Prepare the iPhone
+
+Unlock the iPhone and connect it. Then:
+
+```sh
+sudo xlc-service iphone
+sudo xlc-service iphone pair
+sudo xlc-service iphone mount --image PATH/TO/Restore --root-certificate PATH/TO/AppleIncRootCertificate.cer
+```
+
+The first command shows what is missing. `pair` waits until you accept on the iPhone. `mount` is needed again whenever the iPhone has restarted. The directory of the image contains `BuildManifest.plist`.
+
+The runner pauses during these commands, and they refuse to start while a job runs. A job that starts in the same moment ends. `mount` asks a server of Apple for a signature. For that time, go-ios can reach the internet over IPv4, but not the home network, other services of this PC, or the token of the runner.
+
+The iPhone must stay unlocked for jobs.
 
 ## Use
 
