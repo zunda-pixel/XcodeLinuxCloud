@@ -1,7 +1,8 @@
 #!/bin/bash
 # Installs the services for real, breaks the isolation in every known way, and removes everything.
 # Only for a machine that is thrown away afterwards, such as one of GitHub. Needs no iPhone.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "FAIL  line $LINENO ended with $?"' ERR
 export LC_ALL=C
 
 [[ $EUID == 0 && $# == 3 && $1 == --throwaway-machine ]] || {
@@ -48,8 +49,9 @@ install_services() {
     --client 127.0.0.1
 }
 snapshot() {
-  find /etc/systemd /etc/udev /etc/sysusers.d /etc/tmpfiles.d /usr/local /var/lib/lockdown \
-    -printf '%p %y %U:%G %m %l\n' 2>/dev/null | sort
+  # Not every machine has all of these.
+  { find /etc/systemd /etc/udev /etc/sysusers.d /etc/tmpfiles.d /usr/local /var/lib/lockdown \
+    -printf '%p %y %U:%G %m %l\n' 2>/dev/null || true; } | sort
   ls -d /run/*xlc* /var/lib/*xlc* 2>/dev/null || true
   getent passwd | sort
   getent group | sort

@@ -75,7 +75,8 @@ jobs:
           mkdir "$RUNNER_TEMP/programs"
           # The link has the path inside of the container.
           target=$(readlink programs)
-          cp "$PWD/${target#/package/}"/xlc* "$RUNNER_TEMP/programs/"
+          cd "${target#/package/}"
+          cp xlc xlc-coordinator xlc-runner "$RUNNER_TEMP/programs/"
       # Needs root and changes the services of the machine. GitHub throws it away afterwards.
       - run: sudo services/test-installation --throwaway-machine "$RUNNER_TEMP/programs" "$RUNNER_TEMP/go-ios/ios-amd64"
 
