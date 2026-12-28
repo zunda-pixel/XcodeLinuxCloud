@@ -7,5 +7,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/xlc-service check
+TimeoutStartSec=30s
+# Also if the check hangs or cannot start.
+ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || systemctl stop --no-block xlc-runner.service'
 # It runs every minute. Only problems belong in the journal.
 LogLevelMax=notice

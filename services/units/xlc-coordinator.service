@@ -17,24 +17,26 @@ RestartMaxDelaySec=5min
 TimeoutStopSec=45
 LimitNOFILE=8192
 UMask=0077
+# A core dump would contain keys and tokens.
+LimitCORE=0
 
 # Only the clients that network.conf allows.
 IPAddressDeny=any
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
-# Nothing in /run except its own directories. The sockets of other services would lead around the
-# limits above.
-TemporaryFileSystem=/run:ro
-BindPaths=/run/xlc-coordinator /run/xlc-coordinator-runner
-InaccessiblePaths=-/var/snap -/var/lib/xlc-runner
-ReadWritePaths=/var/lib/xlc-coordinator
+# Nothing but its own directories. The sockets of other services would lead around the limits above,
+# and some are in /var. Both services could exchange data through /dev/shm.
+TemporaryFileSystem=/run:ro /var:ro /dev/shm:ro
+BindPaths=/run/xlc-coordinator /run/xlc-coordinator-runner /var/lib/xlc-coordinator
 
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateIPC=yes
-ProtectProc=invisible
+# The commands of the owner run as the same user, but outside. Through /proc, a service could enter
+# their view of the file system. "ProtectProc=" hides only processes of other users.
+PrivatePIDs=yes
 ProtectClock=yes
 ProtectControlGroups=yes
 ProtectHostname=yes
@@ -50,7 +52,7 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-SystemCallFilter=~@privileged
+SystemCallFilter=~@privileged @keyring
 # Gives the socket to the group of the runner. "@privileged" includes it.
 SystemCallFilter=@chown
 SystemCallErrorNumber=EPERM

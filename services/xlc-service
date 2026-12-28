@@ -134,15 +134,17 @@ has_mode() { # PATH MODE OWNER:GROUP
   [[ ! -L $1 && $(stat --format='%a %U:%G' "$1" 2>/dev/null) == "$2 $3" ]]
 }
 
+are_directories_closed() {
+  has_mode "$socket_directory" 750 root:xlc-runner && has_mode "${records%/*}" 700 root:root
+}
+
 problems() {
   is_usbmuxd_private || echo "usbmuxd does not use the private directories"
+  are_directories_closed ||
+    echo "$socket_directory or ${records%/*} does not have the right owner or mode"
   [[ ! -e /run/usbmuxd && ! -L /run/usbmuxd ]] || echo "/run/usbmuxd exists, and others can use it"
   [[ ! -L $public_records && -z $(ls -A "$public_records" 2>/dev/null) ]] ||
     echo "$public_records is not empty, and others can read pairing records there"
-  has_mode "$socket_directory" 750 root:xlc-runner ||
-    echo "$socket_directory does not have the right owner or mode"
-  has_mode "${records%/*}" 700 root:root ||
-    echo "${records%/*} does not have the right owner or mode"
   local device node
   for device in /sys/bus/usb/devices/*; do
     [[ $(cat "$device/idVendor" 2>/dev/null) == 05ac ]] || continue
@@ -164,16 +166,27 @@ check() {
   echo "<3>Stopping the runner. \"xlc-service install\" repairs this." >&2
   # Without waiting, because the runner may be waiting for this check, or removes apps first.
   systemctl stop --no-block xlc-runner.service || true
-  is_usbmuxd_private || systemctl stop usbmuxd.service || true
+  # This also ends connections that others have already.
+  { is_usbmuxd_private && are_directories_closed; } || systemctl stop usbmuxd.service || true
   exit 1
 }
 
 # MARK: Install and uninstall
 
-reload_devices() {
+# An iPhone that is plugged in meanwhile would start usbmuxd between two steps.
+hold_usbmuxd() {
+  trap 'systemctl unmask --quiet --runtime usbmuxd.service' EXIT
+  systemctl mask --quiet --runtime usbmuxd.service
+  systemctl stop usbmuxd.service
+}
+
+release_usbmuxd() {
+  systemctl unmask --quiet --runtime usbmuxd.service
+  trap - EXIT
+  systemctl daemon-reload
   udevadm control --reload
-  # usbmuxd must not run, because "add" resets the USB configuration of the iPhone.
   udevadm trigger --action=add --subsystem-match=usb --attr-match=idVendor=05ac --settle
+  systemctl start usbmuxd.service
 }
 
 move_records() { # FROM TO
@@ -185,7 +198,6 @@ move_records() { # FROM TO
     [[ ! -e $2/${file##*/} ]] ||
       fail "Both $1 and $2 contain ${file##*/}. Delete the one that you do not need."
     mv --no-clobber "$file" "$2/"
-    chmod 0600 "$2/${file##*/}"
   done
 }
 
@@ -212,19 +224,20 @@ install_all() {
   systemd-sysusers /etc/sysusers.d/xlc.conf
 
   # usbmuxd changes to the private directories. The iPhone stays paired.
-  systemctl stop usbmuxd.service
+  hold_usbmuxd
   install -d -m 0700 "${records%/*}"
   move_records "$public_records" "$records"
+  # Only now. In the public directory, others could have put links in the place of the files.
+  [[ -z $(find "$records" -mindepth 1 ! -type f) ]] || fail "$records contains more than files."
   chown -R usbmux:root "$records"
+  find "$records" -type f -exec chmod 0600 {} +
   rm -f /run/usbmuxd /run/usbmuxd.pid
   systemd-tmpfiles --create /etc/tmpfiles.d/xlc.conf
   install -D -m 0644 "$source/units/usbmuxd.service.d/xlc.conf" "$drop_in"
   install -D -m 0644 "$source/72-xlc-iphone.rules" "$udev_rule"
   for file in "${unit_files[@]}"; do install -m 0644 "$source/units/$file" "$units/$file"; done
   write_network
-  systemctl daemon-reload
-  reload_devices
-  systemctl start usbmuxd.service
+  release_usbmuxd
 
   if [[ -z $(find /var/lib/xlc-coordinator/certificate -type f -size +0 -print -quit 2>/dev/null) ]]
   then
@@ -254,23 +267,25 @@ uninstall() {
   [[ $# == 1 && $1 == --delete-data ]] ||
     fail "This also deletes the certificate, the tokens, and all jobs. Confirm with --delete-data."
   systemctl disable --now --quiet "${unit_files[@]}" 2>/dev/null || true
-  systemctl stop usbmuxd.service
+  # The commands of the owner may still run, for example "pair".
+  local name
+  for name in xlc-coordinator xlc-runner; do
+    if getent passwd "$name" >/dev/null; then pkill -KILL -u "$name" || true; fi
+  done
+  hold_usbmuxd
   rm -f "$drop_in" "$udev_rule" "$network" "${unit_files[@]/#/$units/}"
   rmdir --ignore-fail-on-non-empty "${drop_in%/*}" "${network%/*}" 2>/dev/null || true
-  systemctl daemon-reload
   if [[ -d $records ]]; then move_records "$records" "$public_records"; fi
   # Not "usbmux:", which leaves the group unchanged on Ubuntu 26.04 (issue #66).
   chown -R "usbmux:$(id -gn usbmux)" "$public_records"
   chmod 2775 "$public_records"
   rm -rf "${records%/*}" "$socket_directory"
-  reload_devices
-  systemctl start usbmuxd.service
+  release_usbmuxd
 
   rm -rf /run/xlc-coordinator /run/xlc-coordinator-runner /var/lib/xlc-coordinator \
     /var/lib/xlc-runner /usr/local/lib/xlc
   rm -f /etc/sysusers.d/xlc.conf /etc/tmpfiles.d/xlc.conf /usr/local/bin/xlc-coordinator \
     /usr/local/bin/xlc-runner
-  local name
   for name in xlc-coordinator xlc-runner; do
     if getent passwd "$name" >/dev/null; then userdel "$name"; fi
   done

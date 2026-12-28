@@ -16,6 +16,11 @@ readonly other=nobody
 
 step() { printf '\n== %s\n' "$*"; }
 ok() { printf 'ok    %s\n' "$*"; }
+skipped=0
+skip() {
+  printf 'SKIP  %s\n' "$*"
+  skipped=1
+}
 broken() {
   printf 'FAIL  %s\n' "$*"
   journalctl --no-pager -n 60 -u 'xlc-*' -u usbmuxd || true
@@ -82,9 +87,9 @@ soon "the coordinator knows the runner" runner_is_known
 
 step "Isolation"
 runner=$(pid_of xlc-runner) coordinator=$(pid_of xlc-coordinator) usbmuxd=$(pid_of usbmuxd)
-in_runner() { nsenter --target "$runner" --mount --net setpriv --reuid xlc-runner \
+in_runner() { nsenter --target "$runner" --mount --net --pid setpriv --reuid xlc-runner \
   --regid xlc-runner --init-groups --inh-caps=-all --bounding-set=-all -- "$@"; }
-in_coordinator() { nsenter --target "$coordinator" --mount setpriv --reuid xlc-coordinator \
+in_coordinator() { nsenter --target "$coordinator" --mount --pid setpriv --reuid xlc-coordinator \
   --regid xlc-coordinator --init-groups --inh-caps=-all --bounding-set=-all -- "$@"; }
 expect "the record moved" test -s /var/lib/xlc-usbmuxd/lockdown/00000000-TEST.plist
 refuse "the old socket is gone" test -e /run/usbmuxd
@@ -103,10 +108,19 @@ ok "the runner sees only two directories in /run"
 [[ $(in_coordinator ls /run | tr '\n' ' ') == "xlc-coordinator xlc-coordinator-runner " ]] ||
   broken "the coordinator sees more in /run: $(in_coordinator ls /run)"
 ok "the coordinator sees only two directories in /run"
-[[ $(in_runner sh -c 'grep -c : /proc/net/dev') == 1 ]] || broken "the runner has a network"
+[[ $(in_runner grep -c : /proc/net/dev) == 1 ]] || broken "the runner has a network"
 ok "the runner has only loopback"
 refuse "the runner cannot see the coordinator's data" in_runner ls /var/lib/xlc-coordinator
 refuse "the coordinator cannot see the runner's data" in_coordinator ls /var/lib/xlc-runner
+for service in runner coordinator; do
+  [[ $(in_$service ls /var/lib) == "xlc-$service" ]] || broken "the $service sees more in /var/lib"
+  refuse "the $service cannot write to /dev/shm" in_$service touch /dev/shm/test
+done
+{ as xlc-coordinator sleep 60 || true; } &
+soon "the owner runs a command as the coordinator" pgrep -u xlc-coordinator -x sleep
+[[ $(in_coordinator sh -c 'cat /proc/[0-9]*/comm') != *sleep* ]] ||
+  broken "the coordinator sees commands of the owner"
+ok "the coordinator does not see it"
 refuse "the coordinator cannot write elsewhere" in_coordinator touch /var/tmp/../lib/xlc-test
 for pid in $runner $coordinator; do
   [[ $(awk '/^Cap(Inh|Prm|Eff|Bnd|Amb)/ && $2 !~ /^0+$/' "/proc/$pid/status") == "" ]] ||
@@ -128,10 +142,10 @@ connect() { timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2"' bash "$1" "$2"; }
 expect "an allowed client can connect" connect 127.0.0.1 7443
 mine=$(ip -4 -oneline address show scope global | awk '{sub("/.*", "", $4); print $4; exit}')
 if [[ -z $mine ]]; then
-  echo "not checked: this machine has no second address"
+  skip "limits on addresses: this machine has no second address"
 elif ! grep -qs . <(systemctl show xlc-coordinator --property=IPIngressBytes --value | grep '^[0-9]')
 then
-  echo "not checked: this machine does not support limits on addresses"
+  skip "limits on addresses: this machine does not support them"
 else
   export -f connect
   python3 -I -m http.server --bind "$mine" 8765 >/dev/null 2>&1 &
@@ -190,6 +204,7 @@ for directory in /run/xlc-usbmuxd /var/lib/xlc-usbmuxd; do
   mode=$(stat --format=%a $directory)
   chmod 0755 $directory
   caught "an open $directory"
+  expect "usbmuxd stops too" inactive usbmuxd
   chmod "$mode" $directory
   repaired
 done
@@ -207,6 +222,15 @@ rm /run/usbmuxd
 find /var/lib/lockdown -type f -delete
 caught "a public process of usbmuxd"
 expect "usbmuxd stops too" inactive usbmuxd
+repaired
+
+mkdir -p /run/systemd/system/xlc-check.service.d
+printf '[Service]\nExecStart=\nExecStart=/bin/sleep 60\nTimeoutStartSec=1s\n' \
+  >/run/systemd/system/xlc-check.service.d/test.conf
+systemctl daemon-reload
+caught "a check that hangs"
+rm -r /run/systemd/system/xlc-check.service.d
+systemctl daemon-reload
 repaired
 
 # The same timer, but faster.
@@ -254,6 +278,10 @@ soon "the port changes" connect 127.0.0.1 7444
 
 step "Removal"
 refuse "not without the confirmation" xlc-service uninstall
+mkfifo "$work/open"
+sleep 60 >"$work/open" &
+xlc-service pair <"$work/open" >"$work/pair" 2>&1 &
+soon "a pairing is still open" grep -q "END XLC" "$work/pair"
 xlc-service uninstall --delete-data
 sleep 1
 snapshot >"$work/after"
@@ -261,4 +289,8 @@ expect "nothing is left" diff "$work/before" "$work/after"
 expect "the record is back" grep -q "made up" /var/lib/lockdown/00000000-TEST.plist
 soon "usbmuxd works as before" as $other test -w /run/usbmuxd
 rm -rf "$work"
+if ((skipped)); then
+  printf '\nNot everything was checked.\n'
+  exit 3
+fi
 printf '\nEverything passed.\n'

@@ -33,6 +33,10 @@ Then install, with the address of this PC and one `--client` for each machine th
 sudo services/xlc-service install --programs "$(swift build -c release --static-swift-stdlib --show-bin-path)" --go-ios PATH/TO/ios --address 192.168.1.10 --client 192.168.1.20
 ```
 
+Then unplug the iPhone and connect it again. A program that had opened it before could otherwise keep it.
+
+Until now, every user of this PC could read the pairing records of the iPhone. The installation moves them, but a copy that somebody made before stays valid. If that is possible, pair the iPhone again.
+
 The same command updates everything. It keeps the certificate, the tokens, and the jobs. A running job ends.
 
 ## Use
@@ -47,7 +51,7 @@ The same command updates everything. It keeps the certificate, the tokens, and t
 
 ## The check
 
-Every minute, when an iPhone is plugged in, and before the runner starts, `xlc-check.service` looks from outside whether others could reach the iPhone. If so, it writes the reason to the journal and stops the runner. If `usbmuxd` itself is open to others, it stops that too. The runner does not come back by itself. Repair the cause, or run the installation again, and then:
+Every minute, when an iPhone is plugged in, and before the runner starts, `xlc-check.service` looks from outside whether others could reach the iPhone. If so, it writes the reason to the journal and stops the runner. If `usbmuxd` itself is open to others, it stops that too, which also ends their connections. A check that takes longer than 30 seconds counts as failed. The runner does not come back by itself. Repair the cause, or run the installation again, and then:
 
 ```sh
 sudo systemctl start usbmuxd xlc-runner
@@ -69,4 +73,4 @@ This deletes the certificate, all tokens, and all jobs with their results, and e
 
 - Everything with an iPhone: that `usbmuxd` still finds it, the rule for its USB device, the check when it is plugged in, and a job in this isolation.
 - A restart of the PC.
-- A client on another machine, and the limit on addresses for incoming connections from one.
+- A client on another machine, and the limit on addresses for its incoming connections. The test covers only what the coordinator may connect to.

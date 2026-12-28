@@ -18,22 +18,26 @@ RestartMaxDelaySec=5min
 KillMode=mixed
 TimeoutStopSec=3min
 UMask=0077
+# A core dump would contain keys and tokens.
+LimitCORE=0
 
 # Only loopback, which nobody outside of this service can reach.
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
-TemporaryFileSystem=/run:ro
+# Nothing but the directories that it needs, see xlc-coordinator.service.
+TemporaryFileSystem=/run:ro /var:ro /dev/shm:ro
 BindReadOnlyPaths=/run/xlc-coordinator-runner /run/xlc-usbmuxd
-InaccessiblePaths=-/var/snap -/var/lib/xlc-coordinator
-ReadWritePaths=/var/lib/xlc-runner
+BindPaths=/var/lib/xlc-runner
 
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateIPC=yes
-ProtectProc=invisible
+# The commands of the owner run as the same user, but outside. Through /proc, a service could enter
+# their view of the file system. "ProtectProc=" hides only processes of other users.
+PrivatePIDs=yes
 ProtectClock=yes
 ProtectControlGroups=yes
 ProtectHostname=yes
@@ -49,7 +53,7 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-SystemCallFilter=~@privileged
+SystemCallFilter=~@privileged @keyring
 SystemCallErrorNumber=EPERM
 
 [Install]
