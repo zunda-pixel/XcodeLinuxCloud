@@ -10,7 +10,7 @@ This page is for the owner of the PC. [`xlc-service`](../services/xlc-service) i
 - **Only the runner can use the iPhone.** Other programs no longer find it, such as `ios`, `idevice_id`, and the file manager.
 - `usbmuxd` keeps its program and its settings, also if you have replaced them with a [drop-in file](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html) of your own. It gets private directories for its socket and the pairing records. The existing records move there, so the iPhone stays paired.
 - The PC listens on one private address. Only the machines that you name can connect.
-- Two users without a login (`xlc-coordinator` and `xlc-runner`), three services, a timer, and a rule for the USB device of the iPhone are added.
+- Two users without a login (`xlc-coordinator` and `xlc-runner`), two groups (`usbmux` joins one of them), three services, a timer, and a rule for the USB device of the iPhone are added.
 
 ## Before you start
 

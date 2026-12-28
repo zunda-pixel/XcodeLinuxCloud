@@ -109,6 +109,9 @@ in_usbmuxd() { nsenter --target "$usbmuxd" --mount setpriv --reuid usbmux \
 # usbmuxd connects to itself to look at a new iPhone, and hides the iPhone if that fails.
 expect "usbmuxd can use its own socket" in_usbmuxd python3 -I -c \
   'import socket; socket.socket(socket.AF_UNIX).connect("/var/run/usbmuxd")'
+refuse "usbmuxd cannot change the directory of its socket" in_usbmuxd touch /run/test
+refuse "usbmuxd cannot delete its pid file" in_usbmuxd rm -f /run/usbmuxd.pid
+refuse "usbmuxd cannot open the directory to others" in_usbmuxd chmod 0755 /run
 expect "usbmuxd can read the records" in_usbmuxd cat /var/lib/lockdown/00000000-TEST.plist
 expect "the record moved" test -s /var/lib/xlc-usbmuxd/lockdown/00000000-TEST.plist
 devices() {
