@@ -52,7 +52,7 @@ The same command updates everything. It keeps the certificate, the tokens, and t
 
 ## The check
 
-Every minute, when an iPhone is plugged in, and before the runner starts, `xlc-check.service` looks from outside whether others could reach the iPhone. If so, it writes the reason to the journal and stops the runner. If `usbmuxd` itself is open to others, it stops that too, which also ends their connections. A check that takes longer than 30 seconds counts as failed. The runner does not come back by itself. Repair the cause, or run the installation again, and then:
+Every minute, when an iPhone is plugged in, and before the runner starts, `xlc-check.service` looks from outside whether others could reach the iPhone. If so, it writes the reason to the journal and stops the runner. If `usbmuxd` itself is open to others, it stops that too, which also ends their connections. If a check takes longer than 30 seconds, it stops both. The runner does not come back by itself. Repair the cause, or run the installation again, and then:
 
 ```sh
 sudo systemctl start usbmuxd xlc-runner

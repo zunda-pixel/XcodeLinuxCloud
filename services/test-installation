@@ -69,6 +69,8 @@ echo "made up" >/var/lib/lockdown/00000000-TEST.plist
 chown "usbmux:$(id -gn usbmux)" /var/lib/lockdown/*
 chmod 0600 /var/lib/lockdown/*
 expect "another user can use the socket" as $other test -w /run/usbmuxd
+# The removal leaves these standard directories, also if they are empty.
+mkdir -p /etc/sysusers.d /etc/tmpfiles.d /etc/udev/rules.d
 snapshot >"$work/before"
 
 step "Installation"
@@ -272,6 +274,7 @@ printf '[Service]\nExecStart=\nExecStart=/bin/sleep 60\nTimeoutStartSec=1s\n' \
   >/run/systemd/system/xlc-check.service.d/test.conf
 systemctl daemon-reload
 caught "a check that hangs"
+expect "usbmuxd stops too" inactive usbmuxd
 rm -r /run/systemd/system/xlc-check.service.d
 systemctl daemon-reload
 repaired

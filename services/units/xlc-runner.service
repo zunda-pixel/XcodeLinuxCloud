@@ -12,7 +12,8 @@ StartLimitIntervalSec=0
 Type=exec
 User=xlc-runner
 # With "PrivatePIDs=", the kernel drops SIGTERM until the program handles it, and stopping would take
-# until the timeout. A blocked signal waits instead. If it was waiting, the program ends with 130.
+# until the timeout. A blocked signal waits instead, and the program then ends with 130. This does not
+# help in the first milliseconds, before "env" runs. "Type=exec" waits for them.
 ExecStart=/usr/bin/env --block-signal=TERM /usr/local/bin/xlc-runner serve --go-ios /usr/local/lib/xlc/ios --coordinator-user xlc-coordinator --token /var/lib/xlc-runner/token
 Environment=USBMUXD_SOCKET_ADDRESS=unix:///run/xlc-usbmuxd/usbmuxd
 SuccessExitStatus=130
@@ -23,6 +24,7 @@ RestartMaxDelaySec=5min
 # Only the runner gets SIGTERM. It still needs go-ios to remove the apps from the iPhone.
 KillMode=mixed
 TimeoutStopSec=3min
+SyslogIdentifier=xlc-runner
 UMask=0077
 # A core dump would contain keys and tokens.
 LimitCORE=0

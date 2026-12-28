@@ -28,7 +28,7 @@ Usage: sudo xlc-service COMMAND
   pair
       Pairs one of these machines.
   runner-token
-      Gives the runner a new token, for example after all tokens were revoked.
+      Gives the runner a new token, for example after all tokens were revoked. Ends a running job.
   check
       Checks that only the runner can reach the iPhone, and stops the runner otherwise. This runs
       by itself every minute.
@@ -217,8 +217,10 @@ release_usbmuxd() {
 # Call this before anything stops.
 check_records() {
   local file
-  for file in "$public_records"/*; do
+  for file in "$public_records"/* "$records"/*; do
     [[ -f $file && ! -L $file ]] || fail "$file is not an ordinary file. Remove it."
+  done
+  for file in "$public_records"/*; do
     [[ ! -e $records/${file##*/} ]] || fail "${file##*/} is in $public_records and in $records." \
       "Delete one. The one in $records is normally right."
   done
@@ -228,6 +230,9 @@ move_records() { # FROM TO
   local file
   mkdir -p "$2"
   for file in "$1"/*; do mv --no-clobber "$file" "$2/"; done
+  # "mv" says nothing if it leaves a file behind, and the caller may delete the directory.
+  [[ -z $(ls -A "$1") ]] || fail "Some files are in $1 and in $2. Nothing is lost." \
+    "Delete one of each, and start again."
 }
 
 install_all() {
@@ -242,6 +247,9 @@ install_all() {
     [[ -f $file ]] || fail "There is no file $file."
   done
   has_usbmuxd || fail "Install the package usbmuxd first."
+  # It would come before the mask of hold_usbmuxd. A drop-in does not.
+  [[ ! -e $units/usbmuxd.service ]] ||
+    fail "Replace $units/usbmuxd.service by a file in $units/usbmuxd.service.d."
   check_records
 
   systemctl stop "${unit_files[@]}" 2>/dev/null || true
@@ -282,9 +290,10 @@ install_all() {
 
 # Until it answers a command of the owner, which it does as soon as clients can connect.
 await_coordinator() {
-  local tries=0
-  until runuser -u xlc-coordinator -- /usr/local/bin/xlc-coordinator tokens >/dev/null 2>&1; do
-    ((++tries <= 50)) || fail "The coordinator does not run. See: journalctl -u xlc-coordinator"
+  local end=$((SECONDS + 20))
+  until timeout 5 runuser -u xlc-coordinator -- /usr/local/bin/xlc-coordinator tokens \
+    >/dev/null 2>&1; do
+    ((SECONDS < end)) || fail "The coordinator does not run. See: journalctl -u xlc-coordinator"
     sleep 0.2
   done
 }
@@ -303,12 +312,16 @@ start_runner() {
 # they could place links.
 write_token() {
   runuser -u xlc-coordinator -- /usr/local/bin/xlc-coordinator add-runner |
-    runuser -u xlc-runner -- sh -c 'umask 077 && rm -f "$1" && cat >"$1"' sh "$token"
+    runuser -u xlc-runner -- sh -c \
+      'umask 077 && rm -f "$1.new" && cat >"$1.new" && test -s "$1.new" && mv "$1.new" "$1"' \
+      sh "$token"
 }
 
 replace_token() {
   need_root
   (($# == 0)) || fail "runner-token has no options."
+  # The old runner may be the reason for the new token, so it must not read it or replace the file.
+  systemctl stop xlc-runner.service
   await_coordinator
   write_token
   start_runner

@@ -12,7 +12,8 @@ StartLimitIntervalSec=0
 Type=exec
 User=xlc-coordinator
 # With "PrivatePIDs=", the kernel drops SIGTERM until the program handles it, and stopping would take
-# until the timeout. A blocked signal waits instead. If it was waiting, the program ends with 130.
+# until the timeout. A blocked signal waits instead, and the program then ends with 130. This does not
+# help in the first milliseconds, before "env" runs. "Type=exec" waits for them.
 ExecStart=/usr/bin/env --block-signal=TERM /usr/local/bin/xlc-coordinator serve --address ${XLC_ADDRESS} --port ${XLC_PORT}
 SuccessExitStatus=130
 Restart=on-failure
@@ -22,6 +23,7 @@ RestartMaxDelaySec=5min
 # The coordinator needs up to 30 seconds to end.
 TimeoutStopSec=45
 LimitNOFILE=8192
+SyslogIdentifier=xlc-coordinator
 UMask=0077
 # A core dump would contain keys and tokens.
 LimitCORE=0
