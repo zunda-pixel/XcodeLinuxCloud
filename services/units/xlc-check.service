@@ -8,7 +8,8 @@ StartLimitIntervalSec=0
 Type=oneshot
 ExecStart=/usr/local/sbin/xlc-service check
 TimeoutStartSec=30s
-# If the check fails, it has stopped everything by itself. If it hangs, nobody knows what is open.
-ExecStopPost=/bin/sh -c 'case $$SERVICE_RESULT in success) ;; exit-code) systemctl stop --no-block xlc-runner.service ;; *) systemctl stop --no-block xlc-runner.service usbmuxd.service ;; esac'
+# If the check fails with 1, it has stopped everything by itself. If it hangs or cannot start, nobody
+# knows what is open.
+ExecStopPost=/bin/sh -c 'case $$SERVICE_RESULT/$$EXIT_STATUS in success/*) ;; exit-code/1) systemctl stop --no-block xlc-runner.service ;; *) systemctl stop --no-block xlc-runner.service usbmuxd.service ;; esac'
 # It runs every minute. Only problems belong in the journal.
 LogLevelMax=notice

@@ -5,15 +5,20 @@ set -Eeuo pipefail
 trap 'echo "FAIL  line $LINENO ended with $?"' ERR
 export LC_ALL=C
 
-[[ $EUID == 0 && $# == 3 && $1 == --throwaway-machine ]] || {
-  echo "Usage: sudo services/test-installation --throwaway-machine PROGRAMS GO-IOS" >&2
+[[ $EUID == 0 && $# -ge 3 && $1 == --throwaway-machine ]] || {
+  echo "Usage: sudo services/test-installation --throwaway-machine PROGRAMS GO-IOS [PART ...]" >&2
+  echo "Parts: setup mistakes restarts. Without any, all of them run." >&2
   exit 64
 }
 readonly programs=$2 go_ios=$3
+readonly parts=" ${*:4} "
 readonly here=$(dirname "$(readlink -f "$0")")
 readonly work=$(mktemp -d)
 readonly other=nobody
 
+# The installation, its isolation, and the removal belong to every part. The lines of a part are not
+# indented, because some of them are texts for other programs.
+part() { [[ $parts == "  " || $parts == *" $1 "* ]]; }
 step() { printf '\n== %s\n' "$*"; }
 ok() { printf 'ok    %s\n' "$*"; }
 skipped=0
@@ -153,6 +158,7 @@ ok "no service has rights of root"
 ok "usbmuxd gave up root"
 
 step "Network"
+has_limits=0
 # Runs a command under the limits of the coordinator's unit.
 inside_unit() {
   sh -c 'echo $$ >"$0/cgroup.procs" && exec "$@"' \
@@ -183,6 +189,7 @@ socket.create_connection(("127.0.0.1", int(sys.argv[2])), 3, (sys.argv[1], 0))' 
   expect "another address can connect elsewhere" from_other_address 8765
   refuse "another address cannot connect to the coordinator" from_other_address 7443
   kill $server
+  has_limits=1
 fi
 
 step "Pairing"
@@ -202,6 +209,122 @@ grep -oE '[0-9]{4} [0-9]{4}' "$work/mac" | head -1 >&9
 expect "the machines are paired" wait $mac
 expect "the client can ask for its jobs" "$programs/xlc" jobs
 
+if part setup; then
+step "Setup of the iPhone"
+readonly setup_unit=/run/systemd/system/xlc-iphone.service.d
+said() { # TEXT PATTERN
+  grep -q "$2" "$work/out" || { cat "$work/out"; broken "$1"; }
+  ok "$1"
+}
+cleaned() {
+  [[ ! -e $setup_unit/command.conf && ! -e /run/xlc-iphone-hosts ]] || broken "the setup left files"
+}
+refuse "there is no iPhone" xlc-service iphone
+said "the command says so" "No iPhone is connected"
+soon "the runner continues" active xlc-runner
+cleaned
+mkdir "$work/image" "$work/an image"
+touch "$work/image/BuildManifest.plist" "$work/root.cer"
+refuse "an image needs a certificate" xlc-service iphone mount --image "$work/image"
+refuse "a path that a unit cannot have" xlc-service iphone mount --image "$work/an image" \
+  --root-certificate "$work/root.cer"
+said "the command says so" "only letters"
+cp /etc/hosts "$work/hosts"
+echo "203.0.113.9 gs.apple.com" >/etc/hosts
+refuse "a wrong address of Apple" xlc-service iphone mount --image "$work/image" \
+  --root-certificate "$work/root.cer"
+said "the command says so" "does not belong to Apple"
+cat "$work/hosts" >/etc/hosts
+refuse "a directory that is no image" xlc-service iphone mount --image /run \
+  --root-certificate "$work/root.cer"
+said "the command says so" "does not contain"
+refuse "no iPhone for an image" xlc-service iphone mount --image "$work/image" \
+  --root-certificate "$work/root.cer"
+said "the command says so" "No iPhone is connected"
+soon "the runner continues" active xlc-runner
+cleaned
+job=/var/lib/xlc-runner/.local/state/xlc-runner/current/work/job-test
+as xlc-runner mkdir $job
+refuse "not while a job runs" xlc-service iphone
+said "the command says so" "A job is running"
+as xlc-runner rmdir $job
+
+# The same units with a program that looks around.
+cat >/usr/local/lib/xlc/probe <<'END'
+#!/bin/bash
+reach() { timeout 2 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; }
+[[ -e /var/lib/xlc-runner ]] && echo "PROBE runner"
+[[ -r /run/xlc-image/BuildManifest.plist ]] && echo "PROBE image"
+[[ $(grep -c : /proc/net/dev) == 1 ]] || echo "PROBE network"
+for address in 127.0.0.1 127.0.0.53 "$1"; do reach "$address" 8766 && echo "PROBE $address"; done
+reach gs.apple.com 443 && echo "PROBE Apple"
+reach 1.1.1.1 443 && echo "PROBE internet"
+echo PROBE run $(ls /run)
+END
+chmod 0755 /usr/local/lib/xlc/probe
+probe=/run/systemd/system/xlc-iphone.service.d/zz-test.conf
+with_program() { # PROGRAM
+  mkdir -p $setup_unit
+  printf '[Service]\nExecStart=\nExecStart=%s\n' "$1" >$probe
+}
+probed() { # EXPECTED COMMAND ...
+  with_program "/usr/local/lib/xlc/probe ${mine:-127.0.0.1}"
+  "${@:2}" >"$work/out" 2>&1 || { cat "$work/out"; broken "the probe ended"; }
+  [[ $(sed -n 's/^.*: PROBE //p' "$work/out" | tr '\n' ',') == "$1" ]] ||
+    { cat "$work/out"; broken "the setup sees something else than $1"; }
+}
+probed "run xlc-usbmuxd," xlc-service iphone state
+ok "the setup sees only usbmuxd, no network, and no data of the runner"
+if ((has_limits)); then
+  python3 -I -m http.server --bind 0.0.0.0 8766 >/dev/null 2>&1 &
+  server=$!
+  soon "a server on this PC" connect "$mine" 8766
+  expect "this machine reaches the internet" connect 1.1.1.1 443
+  probed "image,network,Apple,run xlc-image xlc-root-certificate xlc-usbmuxd," \
+    xlc-service iphone mount --image "$work/image" --root-certificate "$work/root.cer"
+  kill $server
+  ok "with an image, it reaches the server of Apple and nothing else"
+fi
+
+cat >/usr/local/lib/xlc/slow <<'END'
+#!/bin/bash
+trap 'sleep 1; exit' TERM
+sleep 60 & wait
+END
+chmod 0755 /usr/local/lib/xlc/slow
+with_program /usr/local/lib/xlc/slow
+xlc-service iphone >/dev/null 2>&1 &
+setup=$!
+soon "a setup runs" test -e $setup_unit/command.conf
+refuse "$other cannot take the lock" as $other flock --nonblock /run/xlc-service.lock true
+refuse "not twice at the same time" xlc-service iphone
+said "the command says so" "Another xlc-service is running"
+running() { [[ $(systemctl show xlc-iphone --property=ActiveState --value) == activating ]]; }
+soon "the program runs" running
+expect "the runner is stopped" inactive xlc-runner
+systemctl stop xlc-iphone
+wait $setup || true
+expect "the runner continues after a setup that somebody ended" active xlc-runner
+cleaned
+
+# Like a terminal, which sends the signal to the whole group. A shell starts "&" with SIGINT ignored.
+python3 -I -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.setsid()
+os.execvp(sys.argv[1], sys.argv[1:])' xlc-service iphone >/dev/null 2>&1 &
+setup=$!
+soon "the program runs" running
+kill -INT -- -$setup
+sleep 0.2
+kill -INT -- -$setup 2>/dev/null || true # Somebody without patience.
+soon "Ctrl-C ends the setup" inactive xlc-iphone
+soon "the runner continues" active xlc-runner
+soon "nothing is left of the setup" test ! -e $setup_unit/command.conf
+rm -r $setup_unit /usr/local/lib/xlc/{probe,slow}
+systemctl daemon-reload
+fi
+
+if part mistakes; then
 step "Mistakes"
 systemctl stop xlc-check.timer
 readonly drop_in=/etc/systemd/system/usbmuxd.service.d/xlc.conf
@@ -299,7 +422,9 @@ done
 systemctl stop xlc-check.timer
 rm -r /run/systemd/system/xlc-check.timer.d
 systemctl daemon-reload
+fi
 
+if part restarts; then
 step "Restarts"
 for unit in xlc-runner xlc-coordinator; do
   for ((i = 0; i < 20; i++)); do
@@ -341,6 +466,7 @@ expect "the runner runs" active xlc-runner
 refuse "an address of another PC is reported" xlc-service network --address 192.168.255.254 \
   --client 127.0.0.1
 xlc-service network --address 127.0.0.1 --client 127.0.0.1
+fi
 
 step "Removal"
 refuse "not without the confirmation" xlc-service uninstall

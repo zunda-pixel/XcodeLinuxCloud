@@ -3,19 +3,23 @@ import XcodeLinuxCloudCommandLine
 import XcodeLinuxCloudRunner
 
 func checkSurroundings() throws {
+  try checkRights()
+  guard NetworkIsolation.isIsolated else {
+    throw UsageError(
+      """
+      This process can reach a network, so others could reach the ports of go-ios and control the \
+      iPhone. See "xlc-runner test --help".
+      """)
+  }
+}
+
+func checkRights() throws {
   guard geteuid() != 0 else { throw UsageError("Do not run this as root.") }
   guard try !hasCapabilities() else {
     throw UsageError(
       """
       This process has special rights of the system, which it does not need. Start it with setpriv, \
       see "xlc-runner test --help".
-      """)
-  }
-  guard NetworkIsolation.isIsolated else {
-    throw UsageError(
-      """
-      This process can reach a network, so others could reach the ports of go-ios and control the \
-      iPhone. See "xlc-runner test --help".
       """)
   }
 }
@@ -78,4 +82,23 @@ func withSignals<Success: Sendable>(
   } during: {
     try await task.value
   }
+}
+
+/// The only connected iPhone, or the one that the variable names.
+func connectedDevice(_ program: URL, _ directory: URL) async throws -> String {
+  let devices = try await GoIOS.devices(executable: program, directory: directory)
+  if let name = ProcessInfo.processInfo.environment["GO_IOS_UDID"], !name.isEmpty {
+    guard devices.contains(name) else {
+      throw DeviceUnavailable(description: "The iPhone in GO_IOS_UDID is not connected.")
+    }
+    return name
+  }
+  guard let device = devices.first else {
+    throw DeviceUnavailable(description: "No iPhone is connected.")
+  }
+  guard devices.count == 1 else {
+    throw UsageError(
+      "More than one iPhone is connected. Disconnect the others, or name one in GO_IOS_UDID.")
+  }
+  return device
 }

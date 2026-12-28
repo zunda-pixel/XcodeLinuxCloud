@@ -9,7 +9,7 @@ struct XLCRunner: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "xlc-runner",
     abstract: "Runs tests on an iPhone that is connected to this PC.",
-    subcommands: [Serve.self, Test.self])
+    subcommands: [Serve.self, Test.self, IPhone.self])
 }
 
 @main
@@ -86,7 +86,7 @@ struct Test: AsyncParsableCommand {
   private func run(
     _ products: Products, _ program: URL, _ directories: Directories
   ) async throws -> DeviceTestRun.Result {
-    let udid = try await device(program, directories.work)
+    let udid = try await connectedDevice(program, directories.work)
     let leases = directories.leases
     let agent = TunnelAgent(executable: program, udid: udid, directory: directories.agent)
     let goIOS = GoIOS(executable: program, udid: udid, directory: directories.work)
@@ -102,23 +102,6 @@ struct Test: AsyncParsableCommand {
         limits: TimeLimits(queue: 0, preparation: 60, run: timeLimit, cleanup: 60)
       ).run()
     }
-  }
-
-  private func device(_ program: URL, _ directory: URL) async throws -> String {
-    let devices = try await GoIOS.devices(executable: program, directory: directory)
-    if let name = ProcessInfo.processInfo.environment["GO_IOS_UDID"], !name.isEmpty {
-      guard devices.contains(name) else {
-        throw DeviceUnavailable(description: "The iPhone in GO_IOS_UDID is not connected.")
-      }
-      return name
-    }
-    guard let device = devices.first else {
-      throw DeviceUnavailable(description: "No iPhone is connected.")
-    }
-    guard devices.count == 1 else {
-      throw UsageError("More than one iPhone is connected. Name one in the variable GO_IOS_UDID.")
-    }
-    return device
   }
 
   /// Before the run, so that nobody waits for a result that cannot be saved.

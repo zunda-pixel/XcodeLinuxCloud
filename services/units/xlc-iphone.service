@@ -1,0 +1,56 @@
+# Started by "xlc-service iphone", which adds another command. The runner must not work at the same time.
+[Unit]
+Description=Setup of the iPhone for the XcodeLinuxCloud runner
+Documentation=https://github.com/zunda-pixel/XcodeLinuxCloud/blob/main/docs/installation.md
+Requires=xlc-check.service
+Conflicts=xlc-runner.service
+After=xlc-check.service xlc-runner.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=xlc-runner
+ExecStart=/usr/local/bin/xlc-runner iphone state --go-ios /usr/local/lib/xlc/ios
+Environment=USBMUXD_SOCKET_ADDRESS=unix:///run/xlc-usbmuxd/usbmuxd XDG_STATE_HOME=/tmp/state
+TimeoutStartSec=10min
+TimeoutStopSec=15s
+KillMode=mixed
+SyslogIdentifier=xlc-iphone
+UMask=0077
+# A core dump would contain keys and tokens.
+LimitCORE=0
+
+# "mount" needs a server of Apple and changes this.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# Nothing but usbmuxd, see xlc-coordinator.service. Not the data of the runner either, because "mount"
+# has a network. The files of the setup are in its own /tmp and disappear with it.
+TemporaryFileSystem=/run:ro /var:ro /dev/shm:ro
+BindReadOnlyPaths=/run/xlc-usbmuxd
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+# The commands of the owner run as the same user, but outside. Through /proc, a service could enter
+# their view of the file system. "ProtectProc=" hides only processes of other users.
+PrivatePIDs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @keyring
+SystemCallErrorNumber=EPERM
