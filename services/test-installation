@@ -1,0 +1,362 @@
+#!/bin/bash
+# Installs the services for real, breaks the isolation in every known way, and removes everything.
+# Only for a machine that is thrown away afterwards, such as one of GitHub. Needs no iPhone.
+set -Eeuo pipefail
+trap 'echo "FAIL  line $LINENO ended with $?"' ERR
+export LC_ALL=C
+
+[[ $EUID == 0 && $# == 3 && $1 == --throwaway-machine ]] || {
+  echo "Usage: sudo services/test-installation --throwaway-machine PROGRAMS GO-IOS" >&2
+  exit 64
+}
+readonly programs=$2 go_ios=$3
+readonly here=$(dirname "$(readlink -f "$0")")
+readonly work=$(mktemp -d)
+readonly other=nobody
+
+step() { printf '\n== %s\n' "$*"; }
+ok() { printf 'ok    %s\n' "$*"; }
+skipped=0
+skip() {
+  printf 'SKIP  %s\n' "$*"
+  skipped=1
+}
+broken() {
+  printf 'FAIL  %s\n' "$*"
+  journalctl --no-pager -n 60 -u 'xlc-*' -u usbmuxd || true
+  exit 1
+}
+expect() { # TEXT COMMAND ...
+  local text=$1
+  shift
+  if "$@" >"$work/out" 2>&1; then ok "$text"; else cat "$work/out"; broken "$text"; fi
+}
+refuse() { # TEXT COMMAND ...
+  local text=$1
+  shift
+  if "$@" >"$work/out" 2>&1; then cat "$work/out"; broken "$text"; else ok "$text"; fi
+}
+soon() { # TEXT COMMAND ...
+  local text=$1 tries=0
+  shift
+  until "$@" >/dev/null 2>&1; do
+    ((++tries <= 150)) || broken "$text"
+    sleep 0.1
+  done
+  ok "$text"
+}
+active() { systemctl is-active --quiet "$1"; }
+inactive() { ! systemctl is-active --quiet "$1"; }
+pid_of() { systemctl show "$1" --property=MainPID --value; }
+as() { runuser -u "$1" -- "${@:2}"; }
+install_services() {
+  "$here/xlc-service" install --programs "$programs" --go-ios "$go_ios" --address 127.0.0.1 \
+    --client 127.0.0.1
+}
+snapshot() {
+  # Not every machine has all of these.
+  { find /etc/systemd /etc/udev /etc/sysusers.d /etc/tmpfiles.d /usr/local /var/lib/lockdown \
+    -printf '%p %y %U:%G %m %l\n' 2>/dev/null || true; } | sort
+  ls -d /run/*xlc* /var/lib/*xlc* 2>/dev/null || true
+  getent passwd | sort
+  getent group | sort
+}
+
+step "A PC with the usbmuxd of Ubuntu and a pairing record"
+systemctl start usbmuxd
+soon "usbmuxd opens its socket to everybody" test -S /run/usbmuxd
+echo "made up" >/var/lib/lockdown/00000000-TEST.plist
+chown "usbmux:$(id -gn usbmux)" /var/lib/lockdown/*
+chmod 0600 /var/lib/lockdown/*
+expect "another user can use the socket" as $other test -w /run/usbmuxd
+# The removal leaves these standard directories, also if they are empty.
+mkdir -p /etc/sysusers.d /etc/tmpfiles.d /etc/udev/rules.d
+snapshot >"$work/before"
+
+step "Installation"
+refuse "a public address" "$here/xlc-service" install --programs "$programs" \
+  --go-ios "$go_ios" --address 8.8.8.8 --client 127.0.0.1
+refuse "a whole network as a client" "$here/xlc-service" install --programs "$programs" \
+  --go-ios "$go_ios" --address 127.0.0.1 --client 192.168.0.0/16
+install_services
+soon "the coordinator runs" active xlc-coordinator
+soon "the runner runs" active xlc-runner
+expect "usbmuxd runs" active usbmuxd
+expect "the check finds nothing" xlc-service check
+expect "the check runs every minute" active xlc-check.timer
+runner_is_known() { as xlc-coordinator xlc-coordinator tokens list 2>&1 | grep -q Runner; }
+soon "the coordinator knows the runner" runner_is_known
+
+for unit in xlc-coordinator.service xlc-runner.service xlc-check.timer; do
+  expect "$unit starts with the PC" systemctl is-enabled "$unit"
+done
+soon "the runner is connected" sh -c \
+  'journalctl --no-pager -u xlc-runner | grep -q "Connected to the coordinator"'
+
+step "Isolation"
+runner=$(pid_of xlc-runner) coordinator=$(pid_of xlc-coordinator) usbmuxd=$(pid_of usbmuxd)
+in_runner() { nsenter --target "$runner" --mount --net --pid setpriv --reuid xlc-runner \
+  --regid xlc-runner --init-groups --inh-caps=-all --bounding-set=-all -- "$@"; }
+in_coordinator() { nsenter --target "$coordinator" --mount --pid setpriv --reuid xlc-coordinator \
+  --regid xlc-coordinator --init-groups --inh-caps=-all --bounding-set=-all -- "$@"; }
+expect "the record moved" test -s /var/lib/xlc-usbmuxd/lockdown/00000000-TEST.plist
+devices() {
+  in_runner env -i "$(tr '\0' '\n' <"/proc/$runner/environ" | grep ^USBMUXD)" \
+    /usr/local/lib/xlc/ios list | grep -q '"deviceList":\[\]'
+}
+expect "go-ios reaches usbmuxd with the settings of the runner" devices
+refuse "the old socket is gone" test -e /run/usbmuxd
+for user in $other xlc-coordinator; do
+  refuse "$user cannot reach usbmuxd" as $user ls /run/xlc-usbmuxd/usbmuxd
+  refuse "$user cannot see the records" as $user ls /var/lib/xlc-usbmuxd/lockdown
+done
+refuse "the runner cannot see the records" as xlc-runner ls /var/lib/xlc-usbmuxd/lockdown
+refuse "$other cannot see the socket for the owner" as $other ls /run/xlc-coordinator/control.sock
+refuse "the runner cannot see the socket for the owner" as xlc-runner \
+  ls /run/xlc-coordinator/control.sock
+expect "the runner can use usbmuxd" in_runner test -w /run/xlc-usbmuxd/usbmuxd
+[[ $(in_runner ls /run | tr '\n' ' ') == "xlc-coordinator-runner xlc-usbmuxd " ]] ||
+  broken "the runner sees more in /run: $(in_runner ls /run)"
+ok "the runner sees only two directories in /run"
+[[ $(in_coordinator ls /run | tr '\n' ' ') == "xlc-coordinator xlc-coordinator-runner " ]] ||
+  broken "the coordinator sees more in /run: $(in_coordinator ls /run)"
+ok "the coordinator sees only two directories in /run"
+[[ $(in_runner grep -c : /proc/net/dev) == 1 ]] || broken "the runner has a network"
+ok "the runner has only loopback"
+refuse "the runner cannot see the coordinator's data" in_runner ls /var/lib/xlc-coordinator
+refuse "the coordinator cannot see the runner's data" in_coordinator ls /var/lib/xlc-runner
+for service in runner coordinator; do
+  [[ $(in_$service ls /var/lib) == "xlc-$service" ]] || broken "the $service sees more in /var/lib"
+  refuse "the $service cannot write to /dev/shm" in_$service touch /dev/shm/test
+done
+{ as xlc-coordinator sleep 60 || true; } &
+soon "the owner runs a command as the coordinator" pgrep -u xlc-coordinator -x sleep
+[[ $(in_coordinator sh -c 'cat /proc/[0-9]*/comm') != *sleep* ]] ||
+  broken "the coordinator sees commands of the owner"
+ok "the coordinator does not see it"
+mkdir -m 0777 /opt/xlc-test /home/xlc-test
+for service in runner coordinator; do
+  refuse "the $service cannot write elsewhere" in_$service touch /opt/xlc-test/file
+  refuse "the $service cannot see the homes" in_$service ls /home/xlc-test
+done
+rmdir /opt/xlc-test /home/xlc-test
+for pid in $runner $coordinator; do
+  [[ $(awk '/^Seccomp:/ {print $2}' "/proc/$pid/status") == 2 ]] ||
+    broken "process $pid can use every system call"
+  [[ $(awk '/^Cap(Inh|Prm|Eff|Bnd|Amb)/ && $2 !~ /^0+$/' "/proc/$pid/status") == "" ]] ||
+    broken "process $pid has rights of root"
+  [[ $(awk '/^NoNewPrivs/ {print $2}' "/proc/$pid/status") == 1 ]] ||
+    broken "process $pid could gain rights"
+done
+ok "no service has rights of root"
+[[ $(stat --format=%U "/proc/$usbmuxd") == usbmux ]] || broken "usbmuxd runs as root"
+ok "usbmuxd gave up root"
+
+step "Network"
+# Runs a command under the limits of the coordinator's unit.
+inside_unit() {
+  sh -c 'echo $$ >"$0/cgroup.procs" && exec "$@"' \
+    "/sys/fs/cgroup$(systemctl show xlc-coordinator --property=ControlGroup --value)" "$@"
+}
+connect() { timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2"' bash "$1" "$2"; }
+expect "an allowed client can connect" connect 127.0.0.1 7443
+mine=$(ip -4 -oneline address show scope global | awk '{sub("/.*", "", $4); print $4; exit}')
+if [[ -z $mine ]]; then
+  skip "limits on addresses: this machine has no second address"
+# A unit of its own, so that a missing limit in ours does not look like this.
+elif systemd-run --quiet --wait --pipe --property=IPAddressDeny=any \
+  timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/7443' 2>/dev/null; then
+  skip "limits on addresses: this machine does not support them"
+else
+  export -f connect
+  python3 -I -m http.server --bind 0.0.0.0 8765 >/dev/null 2>&1 &
+  server=$!
+  soon "a server at another address" connect "$mine" 8765
+  expect "a command inside the limits can connect to a client" \
+    inside_unit timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/7443'
+  refuse "the coordinator cannot connect to another address" \
+    inside_unit timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/8765"' "$mine"
+  from_other_address() { # PORT
+    python3 -I -c 'import socket, sys
+socket.create_connection(("127.0.0.1", int(sys.argv[2])), 3, (sys.argv[1], 0))' "$mine" "$1"
+  }
+  expect "another address can connect elsewhere" from_other_address 8765
+  refuse "another address cannot connect to the coordinator" from_other_address 7443
+  kill $server
+fi
+
+step "Pairing"
+as $other mkdir -p "$work/none" 2>/dev/null || true
+export XDG_CONFIG_HOME=$work/config XDG_STATE_HOME=$work/state
+mkfifo "$work/answer"
+xlc-service pair <"$work/answer" >"$work/pair" 2>&1 &
+exec 9>"$work/answer"
+soon "the PC shows the text" grep -q "END XLC" "$work/pair"
+expect "it names the allowed machines" grep -q "Only these machines can connect: 127.0.0.1" \
+  "$work/pair"
+"$programs/xlc" pair --name "Test Mac" <"$work/pair" >"$work/mac" 2>&1 &
+mac=$!
+soon "the other machine shows a code" grep -qE '[0-9]{4} [0-9]{4}' "$work/mac"
+soon "the PC asks for it" grep -q decline "$work/pair"
+grep -oE '[0-9]{4} [0-9]{4}' "$work/mac" | head -1 >&9
+expect "the machines are paired" wait $mac
+expect "the client can ask for its jobs" "$programs/xlc" jobs
+
+step "Mistakes"
+systemctl stop xlc-check.timer
+readonly drop_in=/etc/systemd/system/usbmuxd.service.d/xlc.conf
+noticed() { # TEXT
+  refuse "$1: the check fails" systemctl start xlc-check.service
+  soon "$1: the runner stops" inactive xlc-runner
+}
+caught() { # TEXT
+  noticed "$1"
+  refuse "$1: the runner does not start" systemctl start xlc-runner
+  # The check cancels the start of the runner before it ends itself.
+  while [[ $(systemctl show xlc-check.service --property=ActiveState --value) == activating ]]; do
+    sleep 0.1
+  done
+  inactive xlc-runner || broken "$1: the runner started"
+}
+repaired() {
+  soon "usbmuxd runs again" systemctl start usbmuxd
+  soon "the runner starts again" systemctl start xlc-runner
+}
+touch /run/usbmuxd
+caught "a public socket"
+rm /run/usbmuxd
+repaired
+
+touch /var/lib/lockdown/new.plist
+caught "a public record"
+rm /var/lib/lockdown/new.plist
+repaired
+
+for directory in /run/xlc-usbmuxd /var/lib/xlc-usbmuxd; do
+  mode=$(stat --format=%a $directory)
+  chmod 0755 $directory
+  caught "an open $directory"
+  expect "usbmuxd stops too" inactive usbmuxd
+  chmod "$mode" $directory
+  repaired
+done
+
+mv $drop_in "$work/xlc.conf"
+caught "a missing file without a reload"
+systemctl daemon-reload
+caught "a missing file"
+expect "usbmuxd stops too" inactive usbmuxd
+systemctl start usbmuxd
+soon "usbmuxd is public" test -S /run/usbmuxd
+mv "$work/xlc.conf" $drop_in
+systemctl daemon-reload
+rm /run/usbmuxd
+find /var/lib/lockdown -type f -delete
+# After that, nothing is public, and the runner may start.
+noticed "a public process of usbmuxd"
+expect "usbmuxd stops too" inactive usbmuxd
+repaired
+
+touch $drop_in
+[[ $(systemctl show usbmuxd --property=NeedDaemonReload --value) == yes ]] || broken "no change"
+expect "a changed file that is not loaded yet, as in an upgrade, is no mistake" xlc-service check
+systemctl daemon-reload
+for ((i = 0; i < 30; i++)); do
+  systemctl stop usbmuxd
+  systemctl start --no-block usbmuxd
+  sleep 0.00$((i % 10))
+  xlc-service check >"$work/out" 2>&1 || { cat "$work/out"; broken "a false alarm"; }
+done
+ok "no false alarm while usbmuxd starts"
+
+mkdir -p /run/systemd/system/xlc-check.service.d
+printf '[Service]\nExecStart=\nExecStart=/bin/sleep 60\nTimeoutStartSec=1s\n' \
+  >/run/systemd/system/xlc-check.service.d/test.conf
+systemctl daemon-reload
+caught "a check that hangs"
+expect "usbmuxd stops too" inactive usbmuxd
+rm -r /run/systemd/system/xlc-check.service.d
+systemctl daemon-reload
+repaired
+
+# The same timer, but faster.
+[[ $(systemctl show xlc-check.timer --property=TimersMonotonic) == *OnUnitInactiveUSec=1min* ]] ||
+  broken "the timer does not run every minute"
+mkdir -p /run/systemd/system/xlc-check.timer.d
+printf '[Timer]\nOnActiveSec=\nOnActiveSec=1s\nOnUnitInactiveSec=2s\nAccuracySec=100ms\n' \
+  >/run/systemd/system/xlc-check.timer.d/test.conf
+systemctl daemon-reload
+systemctl start xlc-check.timer
+sleep 5
+expect "the timer leaves a good state alone" active xlc-runner
+for time in "by itself" "a second time"; do
+  touch /run/usbmuxd
+  soon "the timer finds a mistake $time" inactive xlc-runner
+  rm /run/usbmuxd
+  sleep 1
+  systemctl start xlc-runner
+done
+systemctl stop xlc-check.timer
+rm -r /run/systemd/system/xlc-check.timer.d
+systemctl daemon-reload
+
+step "Restarts"
+for unit in xlc-runner xlc-coordinator; do
+  for ((i = 0; i < 20; i++)); do
+    systemctl start $unit
+    sleep 0.0$((i % 10))
+    timeout 5 systemctl stop $unit || broken "$unit does not stop right after its start"
+  done
+  ok "$unit stops quickly, also right after its start"
+done
+systemctl start xlc-coordinator xlc-runner
+soon "the runner runs" active xlc-runner
+kill -KILL "$(pid_of xlc-runner)"
+restarted() { active xlc-runner && [[ $(pid_of xlc-runner) != 0 ]]; }
+sleep 1
+soon "the runner comes back after a crash" restarted
+systemctl restart xlc-coordinator
+soon "the coordinator comes back" connect 127.0.0.1 7443
+expect "the client is still paired" "$programs/xlc" jobs
+expect "the runner still runs" active xlc-runner
+
+step "Update"
+certificate=$(find /var/lib/xlc-coordinator/certificate -type f -exec sha256sum {} + | sort)
+token=$(sha256sum /var/lib/xlc-runner/token)
+install_services
+[[ $(find /var/lib/xlc-coordinator/certificate -type f -exec sha256sum {} + | sort) == "$certificate" &&
+  $(sha256sum /var/lib/xlc-runner/token) == "$token" ]] || broken "the certificate or token changed"
+ok "certificate and token are the same"
+expect "the client is still paired" "$programs/xlc" jobs
+expect "the runner runs" active xlc-runner
+xlc-service network --address 127.0.0.1 --port 7444 --client 127.0.0.1 --client 192.168.1.5
+soon "the port changes" connect 127.0.0.1 7444
+
+step "A new token for the runner"
+as xlc-coordinator xlc-coordinator tokens revoke-all
+soon "the runner cannot work any more" inactive xlc-runner
+refuse "an installation says so" install_services
+expect "a new token" xlc-service runner-token
+expect "the runner runs" active xlc-runner
+refuse "an address of another PC is reported" xlc-service network --address 192.168.255.254 \
+  --client 127.0.0.1
+xlc-service network --address 127.0.0.1 --client 127.0.0.1
+
+step "Removal"
+refuse "not without the confirmation" xlc-service uninstall
+mkfifo "$work/open"
+sleep 60 >"$work/open" &
+xlc-service pair <"$work/open" >"$work/pair" 2>&1 &
+soon "a pairing is still open" grep -q "END XLC" "$work/pair"
+xlc-service uninstall --delete-data
+sleep 1
+snapshot >"$work/after"
+expect "nothing is left" diff "$work/before" "$work/after"
+expect "the record is back" grep -q "made up" /var/lib/lockdown/00000000-TEST.plist
+soon "usbmuxd works as before" as $other test -w /run/usbmuxd
+rm -rf "$work"
+if ((skipped)); then
+  printf '\nNot everything was checked.\n'
+  exit 3
+fi
+printf '\nEverything passed.\n'

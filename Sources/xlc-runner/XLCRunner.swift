@@ -14,7 +14,10 @@ struct XLCRunner: AsyncParsableCommand {
 
 @main
 enum Main {
-  static func main() async { await run(XLCRunner.self) }
+  static func main() async {
+    endOnEarlySignals()
+    await run(XLCRunner.self)
+  }
 }
 
 struct Test: AsyncParsableCommand {

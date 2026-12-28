@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import Logging
+import XcodeLinuxCloudCommandLine
 import XcodeLinuxCloudCoordinator
 import XcodeLinuxCloudCore
 
@@ -10,6 +11,11 @@ struct XLCCoordinator: AsyncParsableCommand {
     commandName: "xlc-coordinator",
     abstract: "Accepts artifacts and jobs from paired machines in the home network.",
     subcommands: [Setup.self, Serve.self, Pair.self, AddRunner.self, Tokens.self])
+
+  static func main() async {
+    endOnEarlySignals()
+    await main(nil)
+  }
 }
 
 struct DataOptions: ParsableArguments {

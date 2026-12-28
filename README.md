@@ -3,7 +3,7 @@
 A self-hosted system that offloads builds and tests for Apple platform apps to your own Linux PC and physical iPhone.
 
 > [!IMPORTANT]
-> This project is not ready for use. Tests that Xcode built on a Mac have run on an iPhone through a Linux PC, but only in a supervised trial. Do not leave it running on a network: the [isolation](docs/adr/0007-authentication-and-isolation.md#isolation-on-the-pc) that it needs cannot be installed yet.
+> This project is not ready for use. Tests that Xcode built on a Mac have run on an iPhone through a Linux PC, but only in a supervised trial. Do not leave it running on a network: the [installation](docs/installation.md) of the isolation that it needs has not been tried with an iPhone yet.
 
 ## Planned MVP
 
@@ -18,7 +18,7 @@ On 2026-12-27, all four steps worked in a home network, with a Mac (macOS 27.4),
 - Unit tests can use XCTest and [Swift Testing](docs/adr/0005-go-ios-adapter.md#swift-testing). With Swift Testing, the test plan must not select or skip tests or pass arguments to the app, and UI tests have to use XCTest.
 - The iPhone must stay unlocked, with Apple's developer disk image mounted. Read [Licensing](docs/licensing.md) before you mount one.
 - The runner accepts only go-ios 1.3.2 for Linux on x86_64.
-- The services on the PC have to be started by hand, without the isolation that they need ([issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18)).
+- The [installation](docs/installation.md) of the services on the PC is new and not yet tried with an iPhone ([issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18)).
 
 `xlc-runner test` runs tests that are already on the PC, without a coordinator.
 
@@ -34,7 +34,7 @@ Out of scope for the MVP:
 | Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux |
 | CLI | Submit jobs and read their status, logs, and results | `xlc` pairs a machine, sends tests that Xcode built, and submits, lists, shows, and cancels jobs. It can wait for a job, and shows its results and the output of the tests |
 | Coordinator | Accept jobs and artifacts, queue jobs, and lease devices | Storage of jobs, artifacts, and results, an HTTP API for clients, a socket for a runner, pairing, and the command `xlc-coordinator`. It gives each free iPhone one job |
-| Runner | Run jobs on a host and report its capabilities | `xlc-runner serve` takes jobs from the coordinator, and `xlc-runner test` runs tests from a directory on the PC. The isolation of the services is not installed yet |
+| Runner | Run jobs on a host and report its capabilities | `xlc-runner serve` takes jobs from the coordinator, and `xlc-runner test` runs tests from a directory on the PC. `xlc-service` installs both services with their isolation, not yet tried with an iPhone |
 | Xcode backend | Build and sign tests on a Mac | Not started |
 | SwiftPM backend | Build and test Swift packages | Not started |
 | go-ios backend | Run tests on a physical device | Installs the apps, runs unit and UI tests, reads the results, and removes the apps. Tried on an iPhone 15 Pro with iOS 18.5 |

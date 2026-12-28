@@ -1,0 +1,68 @@
+[Unit]
+Description=XcodeLinuxCloud runner
+Documentation=https://github.com/zunda-pixel/XcodeLinuxCloud/blob/main/docs/installation.md
+# The runner cannot see from inside whether the iPhone is open to others, so it needs the check.
+Requires=xlc-check.service
+Wants=xlc-check.timer
+After=xlc-check.service xlc-coordinator.service
+# The pauses below limit how often it restarts. A limit here would end that for good.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=xlc-runner
+# With "PrivatePIDs=", the kernel drops SIGTERM until the program handles it, and stopping would take
+# until the timeout. A blocked signal waits instead, and the program then ends with 130. This does not
+# help in the first milliseconds, before "env" runs. "Type=exec" waits for them.
+ExecStart=/usr/bin/env --block-signal=TERM /usr/local/bin/xlc-runner serve --go-ios /usr/local/lib/xlc/ios --coordinator-user xlc-coordinator --token /var/lib/xlc-runner/token
+Environment=USBMUXD_SOCKET_ADDRESS=unix:///run/xlc-usbmuxd/usbmuxd
+SuccessExitStatus=130
+Restart=on-failure
+RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=5min
+# Only the runner gets SIGTERM. It still needs go-ios to remove the apps from the iPhone.
+KillMode=mixed
+TimeoutStopSec=3min
+SyslogIdentifier=xlc-runner
+UMask=0077
+# A core dump would contain keys and tokens.
+LimitCORE=0
+
+# Only loopback, which nobody outside of this service can reach.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# Nothing but the directories that it needs, see xlc-coordinator.service.
+TemporaryFileSystem=/run:ro /var:ro /dev/shm:ro
+BindReadOnlyPaths=/run/xlc-coordinator-runner /run/xlc-usbmuxd
+BindPaths=/var/lib/xlc-runner
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+# The commands of the owner run as the same user, but outside. Through /proc, a service could enter
+# their view of the file system. "ProtectProc=" hides only processes of other users.
+PrivatePIDs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @keyring
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

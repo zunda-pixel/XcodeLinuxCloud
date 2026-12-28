@@ -1,0 +1,14 @@
+[Unit]
+Description=Check that only the XcodeLinuxCloud runner can reach the iPhone
+Documentation=https://github.com/zunda-pixel/XcodeLinuxCloud/blob/main/docs/installation.md
+# A check that systemd refuses to start would not stop the runner.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xlc-service check
+TimeoutStartSec=30s
+# If the check fails, it has stopped everything by itself. If it hangs, nobody knows what is open.
+ExecStopPost=/bin/sh -c 'case $$SERVICE_RESULT in success) ;; exit-code) systemctl stop --no-block xlc-runner.service ;; *) systemctl stop --no-block xlc-runner.service usbmuxd.service ;; esac'
+# It runs every minute. Only problems belong in the journal.
+LogLevelMax=notice

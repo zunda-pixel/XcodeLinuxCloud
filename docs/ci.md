@@ -6,26 +6,27 @@
 | --- | --- | --- |
 | Format | Ubuntu, Swift container | `swift format lint --strict` |
 | Linux | Ubuntu, Swift container | Swift version, build, and tests, one after another because the machine is slow |
+| Installation | Ubuntu | [`test-installation`](../services/test-installation): installs the [services](installation.md) for real with a release build, breaks the isolation, and removes everything |
 | Workflows | Ubuntu | `actionlint`, `zizmor`, and the list of allowed runners |
 | Required checks | Ubuntu | Succeeds only if all the others did |
 
-CI checks the Swift package on Linux. It does not cover [macOS](#macos), and it does not use an iPhone, go-ios, `usbmuxd`, or a signing certificate. A device test needs the owner's PC and is recorded by hand in the pull request.
+CI checks the Swift package on Linux. It does not cover [macOS](#macos), and it does not use an iPhone or a signing certificate. The installation uses the real go-ios and `usbmuxd`, but without a device. A device test needs the owner's PC and is recorded by hand in the pull request.
 
 ## Security
 
 - Every runner belongs to GitHub. The home PC must never be one, because anybody can open a pull request. A pull request can change the workflow and the check of allowed runners. What protects the PC is that no self-hosted runner is registered.
 - The token can only read the repository, and the checkout does not keep it. There are no secrets.
-- Actions are pinned to commits, the Swift image to a digest, and the two downloaded tools to SHA-256 digests.
+- Actions are pinned to commits, the Swift image to a digest, and the three downloaded tools to SHA-256 digests. `usbmuxd` comes from Ubuntu's signed archive in its current version.
 
 ## Updates
 
 - **Dependabot** proposes new versions of actions and of the Swift packages in `Package.swift` once a week, seven days after their release at the earliest. Its pull requests are untrusted like any other. The owner approves them before they are merged or run on the PC. Fixes for known vulnerabilities do not wait seven days.
-- **Swift:** change [`.swift-version`](../.swift-version), and the tag and digest of the image in both Swift jobs of `ci.yml`. Docker uses the digest and ignores the tag. The Linux job fails if the version differs. Dependabot does not update the image. This command prints the digest of a tag:
+- **Swift:** change [`.swift-version`](../.swift-version), and the tag and digest of the image in the three Swift jobs of `ci.yml`. Docker uses the digest and ignores the tag. The Linux job fails if the version or one of the images differs. Dependabot does not update the image. This command prints the digest of a tag:
 
   ```sh
   docker buildx imagetools inspect swift:6.4.4-resolute
   ```
-- **actionlint and zizmor:** change the version and the digest in `ci.yml` by hand.
+- **actionlint, zizmor, and go-ios:** change the version and the digest in `ci.yml` by hand.
 
 ## macOS
 

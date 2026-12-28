@@ -1,0 +1,69 @@
+# The address and the allowed clients are in xlc-coordinator.service.d/network.conf, which
+# "xlc-service network" writes. Without that file, the service does not start.
+[Unit]
+Description=XcodeLinuxCloud coordinator
+Documentation=https://github.com/zunda-pixel/XcodeLinuxCloud/blob/main/docs/installation.md
+Wants=network-online.target
+After=network-online.target
+# The pauses below limit how often it restarts. A limit here would end that for good.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=xlc-coordinator
+# With "PrivatePIDs=", the kernel drops SIGTERM until the program handles it, and stopping would take
+# until the timeout. A blocked signal waits instead, and the program then ends with 130. This does not
+# help in the first milliseconds, before "env" runs. "Type=exec" waits for them.
+ExecStart=/usr/bin/env --block-signal=TERM /usr/local/bin/xlc-coordinator serve --address ${XLC_ADDRESS} --port ${XLC_PORT}
+SuccessExitStatus=130
+Restart=on-failure
+RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=5min
+# The coordinator needs up to 30 seconds to end.
+TimeoutStopSec=45
+LimitNOFILE=8192
+SyslogIdentifier=xlc-coordinator
+UMask=0077
+# A core dump would contain keys and tokens.
+LimitCORE=0
+
+# Only the clients that network.conf allows.
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# Nothing but its own directories. The sockets of other services would lead around the limits above,
+# and some are in /var. Both services could exchange data through /dev/shm.
+TemporaryFileSystem=/run:ro /var:ro /dev/shm:ro
+BindPaths=/run/xlc-coordinator /run/xlc-coordinator-runner /var/lib/xlc-coordinator
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+# The commands of the owner run as the same user, but outside. Through /proc, a service could enter
+# their view of the file system. "ProtectProc=" hides only processes of other users.
+PrivatePIDs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @keyring
+# Gives the socket to the group of the runner. "@privileged" includes it.
+SystemCallFilter=@chown
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,380 @@
+#!/bin/bash
+# Installs, checks, and removes the services of XcodeLinuxCloud. See docs/installation.md.
+set -euo pipefail
+shopt -s nullglob dotglob
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin LC_ALL=C
+umask 022
+
+readonly units=/etc/systemd/system
+readonly network=$units/xlc-coordinator.service.d/network.conf
+readonly drop_in=$units/usbmuxd.service.d/xlc.conf
+readonly udev_rule=/etc/udev/rules.d/72-xlc-iphone.rules
+readonly socket_directory=/run/xlc-usbmuxd
+readonly records=/var/lib/xlc-usbmuxd/lockdown
+readonly public_records=/var/lib/lockdown
+readonly token=/var/lib/xlc-runner/token
+readonly unit_files=(
+  xlc-coordinator.service xlc-runner.service xlc-check.service xlc-check.timer)
+
+usage() {
+  cat <<'END'
+Usage: sudo xlc-service COMMAND
+
+  install --programs DIRECTORY --go-ios FILE --address ADDRESS [--port PORT] --client ADDRESS ...
+      Installs or updates the services and starts them. DIRECTORY contains xlc-coordinator and
+      xlc-runner. FILE is the program "ios" of go-ios 1.3.2.
+  network --address ADDRESS [--port PORT] --client ADDRESS ...
+      Changes the private address and port of this PC, and the only machines that may connect.
+  pair
+      Pairs one of these machines.
+  runner-token
+      Gives the runner a new token, for example after all tokens were revoked. Ends a running job.
+  check
+      Checks that only the runner can reach the iPhone, and stops the runner otherwise. This runs
+      by itself every minute.
+  uninstall --delete-data
+      Removes everything, also the certificate, the tokens, and all jobs and results.
+END
+}
+
+fail() {
+  printf 'xlc-service: %s\n' "$*" >&2
+  exit 1
+}
+
+need_root() { [[ $EUID == 0 ]] || fail "Run this as root, with sudo."; }
+
+# MARK: Network
+
+# The same addresses as PrivateAddress in the coordinator.
+is_private() {
+  local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  local v4="^(127|10|172\.(1[6-9]|2[0-9]|3[01])|192\.168|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(\.$octet){2,3}$"
+  if [[ $1 =~ ^$octet(\.$octet){3}$ ]]; then
+    [[ $1 =~ $v4 ]]
+  else
+    [[ $1 == ::1 || $1 =~ ^[fF][cCdD][0-9a-fA-F]{2}:[0-9a-fA-F:]+$ ]]
+  fi
+}
+
+address='' port=7443 clients=() programs='' go_ios=''
+
+parse_options() {
+  local allowed=" $1 " name
+  shift
+  while (($#)); do
+    name=$1
+    [[ $allowed == *" $name "* ]] || fail "The option $name is unknown here."
+    (($# >= 2)) || fail "The option $name needs a value."
+    case $name in
+      --address) address=$2 ;;
+      --port) port=$2 ;;
+      --client) clients+=("$2") ;;
+      --programs) programs=$2 ;;
+      --go-ios) go_ios=$2 ;;
+    esac
+    shift 2
+  done
+  is_private "$address" || fail "--address needs a private address of this PC."
+  [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && ((port >= 1024 && port <= 65535)) ||
+    fail "--port must be between 1024 and 65535."
+  ((${#clients[@]})) || fail "--client needs the private address of a machine that may connect."
+  local client
+  for client in "${clients[@]}"; do
+    is_private "$client" || fail "--client $client is not a private address of one machine."
+  done
+}
+
+write_network() {
+  mkdir -p "${network%/*}"
+  {
+    echo "# Written by xlc-service network."
+    echo "[Service]"
+    echo "Environment=XLC_ADDRESS=$address XLC_PORT=$port"
+    printf 'IPAddressAllow=%s\n' "${clients[@]}"
+  } >"$network.new"
+  mv "$network.new" "$network"
+}
+
+change_network() {
+  need_root
+  parse_options "--address --port --client" "$@"
+  [[ -e $units/xlc-coordinator.service ]] || fail "The services are not installed."
+  write_network
+  systemctl daemon-reload
+  systemctl restart xlc-coordinator.service
+  await_coordinator
+}
+
+pair() {
+  need_root
+  (($# == 0)) || fail "pair has no options."
+  echo "Only these machines can connect: $(systemctl show xlc-coordinator.service \
+    --property=IPAddressAllow --value)"
+  echo "Another one needs \"xlc-service network\" first."
+  exec runuser -u xlc-coordinator -- /usr/local/bin/xlc-coordinator pair
+}
+
+# MARK: Check
+
+identity() { stat --dereference --format=%d:%i "$1" 2>/dev/null || echo missing; }
+
+# Whether the unit and the process of usbmuxd use the private directories. A file that changed but is
+# not loaded yet does not count. An upgrade of the package causes that, and nothing is open meanwhile.
+is_usbmuxd_private() {
+  local binds tries=0
+  [[ -e $drop_in ]] || return 1
+  binds=" $(systemctl show usbmuxd.service --property=BindPaths --value) "
+  [[ $binds == *" $socket_directory:/run:"* && $binds == *" $records:$public_records:"* ]] ||
+    return 1
+  # systemd names a new process before that has its private directories.
+  until is_process_private; do
+    ((++tries <= 10)) || return 1
+    sleep 0.1
+  done
+}
+
+is_process_private() {
+  local pid
+  pid=$(systemctl show usbmuxd.service --property=MainPID --value)
+  [[ $pid != 0 ]] || return 0
+  [[ $(identity "/proc/$pid/root/run") == "$(identity $socket_directory)" &&
+    $(identity "/proc/$pid/root$public_records") == "$(identity $records)" ]] ||
+    # It may have ended in the meantime.
+    [[ ! -e /proc/$pid ]]
+}
+
+has_mode() { # PATH MODE OWNER:GROUP
+  [[ ! -L $1 && $(stat --format='%a %U:%G' "$1" 2>/dev/null) == "$2 $3" ]]
+}
+
+are_directories_closed() {
+  has_mode "$socket_directory" 750 root:xlc-runner && has_mode "${records%/*}" 700 root:root
+}
+
+# Whether others could reach usbmuxd or its records.
+is_usbmuxd_closed() { is_usbmuxd_private && are_directories_closed; }
+
+problems() {
+  is_usbmuxd_private || echo "usbmuxd does not use the private directories"
+  are_directories_closed ||
+    echo "$socket_directory or ${records%/*} does not have the right owner or mode"
+  [[ ! -e /run/usbmuxd && ! -L /run/usbmuxd ]] || echo "/run/usbmuxd exists, and others can use it"
+  [[ ! -L $public_records && -z $(ls -A "$public_records" 2>/dev/null) ]] ||
+    echo "$public_records is not empty, and others can read pairing records there"
+  local device node
+  for device in /sys/bus/usb/devices/*; do
+    [[ $(cat "$device/idVendor" 2>/dev/null) == 05ac ]] || continue
+    [[ $(cat "$device/idProduct" 2>/dev/null) =~ ^(12[9ab].|190[1-4])$ ]] || continue
+    node=$(sed -n 's/^DEVNAME=//p' "$device/uevent" 2>/dev/null) || continue
+    # An entry in the access list of the file would show in the mode of the group. The kernel creates
+    # the file for root.
+    [[ -z $node || ! -e /dev/$node ]] || has_mode "/dev/$node" 600 usbmux:root ||
+      has_mode "/dev/$node" 600 root:root ||
+      echo "Others can open the USB device of the iPhone"
+  done
+}
+
+check() {
+  need_root
+  local found line
+  found=$(problems)
+  [[ -n $found ]] || return 0
+  # The prefix makes these errors in the journal.
+  while read -r line; do printf '<3>%s\n' "$line" >&2; done <<<"$found"
+  echo "<3>Stopping the runner. \"xlc-service install\" repairs this." >&2
+  # Without waiting, because the runner may be waiting for this check, or removes apps first.
+  systemctl stop --no-block xlc-runner.service || true
+  # This also ends connections that others have already.
+  is_usbmuxd_closed || systemctl stop usbmuxd.service || true
+  exit 1
+}
+
+# MARK: Install and uninstall
+
+has_usbmuxd() {
+  [[ -e /usr/lib/systemd/system/usbmuxd.service ]] && getent passwd usbmux >/dev/null
+}
+
+# An iPhone that is plugged in meanwhile would start usbmuxd between two steps.
+hold_usbmuxd() {
+  trap 'systemctl unmask --quiet --runtime usbmuxd.service' EXIT
+  systemctl mask --quiet --runtime usbmuxd.service
+  systemctl stop usbmuxd.service 2>/dev/null || true
+  ! systemctl is-active --quiet usbmuxd.service || fail "usbmuxd does not stop."
+}
+
+release_usbmuxd() {
+  systemctl unmask --quiet --runtime usbmuxd.service
+  trap - EXIT
+  systemctl daemon-reload
+  udevadm control --reload
+  udevadm trigger --action=add --subsystem-match=usb --attr-match=idVendor=05ac --settle
+  # Only a removal can go on without the package.
+  ! has_usbmuxd || systemctl start usbmuxd.service
+}
+
+# Call this before anything stops.
+check_records() {
+  local file
+  for file in "$public_records"/* "$records"/*; do
+    [[ -f $file && ! -L $file ]] || fail "$file is not an ordinary file. Remove it."
+  done
+  for file in "$public_records"/*; do
+    [[ ! -e $records/${file##*/} ]] || fail "${file##*/} is in $public_records and in $records." \
+      "Delete one. The one in $records is normally right."
+  done
+}
+
+move_records() { # FROM TO
+  local file
+  mkdir -p "$2"
+  for file in "$1"/*; do mv --no-clobber "$file" "$2/"; done
+  # "mv" says nothing if it leaves a file behind, and the caller may delete the directory.
+  [[ -z $(ls -A "$1") ]] || fail "Some files are in $1 and in $2. Nothing is lost." \
+    "Delete one of each, and start again."
+}
+
+install_all() {
+  need_root
+  parse_options "--address --port --client --programs --go-ios" "$@"
+  local source
+  source=$(dirname "$(readlink -f "$0")")
+  [[ -e $source/units/xlc-runner.service ]] ||
+    fail "Start this from the directory \"services\" of the repository."
+  local file
+  for file in "$programs/xlc-coordinator" "$programs/xlc-runner" "$go_ios"; do
+    [[ -f $file ]] || fail "There is no file $file."
+  done
+  has_usbmuxd || fail "Install the package usbmuxd first."
+  # It would come before the mask of hold_usbmuxd. A drop-in does not.
+  [[ ! -e $units/usbmuxd.service ]] ||
+    fail "Replace $units/usbmuxd.service by a file in $units/usbmuxd.service.d."
+  check_records
+
+  systemctl stop "${unit_files[@]}" 2>/dev/null || true
+  install -D -t /usr/local/bin "$programs/xlc-coordinator" "$programs/xlc-runner"
+  install -D "$go_ios" /usr/local/lib/xlc/ios
+  install -D -t /usr/local/sbin "$source/xlc-service"
+  install -D -m 0644 "$source/sysusers.conf" /etc/sysusers.d/xlc.conf
+  install -D -m 0644 "$source/tmpfiles.conf" /etc/tmpfiles.d/xlc.conf
+  systemd-sysusers /etc/sysusers.d/xlc.conf
+
+  # usbmuxd changes to the private directories. The iPhone stays paired.
+  hold_usbmuxd
+  install -d -m 0700 "${records%/*}"
+  move_records "$public_records" "$records"
+  # Only now. In the public directory, others could have put links in the place of the files.
+  [[ -z $(find "$records" -mindepth 1 ! -type f) ]] || fail "$records contains more than files."
+  chown -R usbmux:root "$records"
+  find "$records" -type f -exec chmod 0600 {} +
+  rm -f /run/usbmuxd /run/usbmuxd.pid
+  systemd-tmpfiles --create /etc/tmpfiles.d/xlc.conf
+  install -D -m 0644 "$source/units/usbmuxd.service.d/xlc.conf" "$drop_in"
+  install -D -m 0644 "$source/72-xlc-iphone.rules" "$udev_rule"
+  for file in "${unit_files[@]}"; do install -m 0644 "$source/units/$file" "$units/$file"; done
+  write_network
+  release_usbmuxd
+
+  if [[ -z $(find /var/lib/xlc-coordinator/certificate -type f -size +0 -print -quit 2>/dev/null) ]]
+  then
+    runuser -u xlc-coordinator -- /usr/local/bin/xlc-coordinator setup
+  fi
+  systemctl enable --quiet xlc-coordinator.service xlc-runner.service xlc-check.timer
+  systemctl start xlc-check.timer xlc-coordinator.service
+  await_coordinator
+  [[ -s $token ]] || write_token
+  start_runner
+  echo "Installed. \"sudo xlc-service pair\" pairs a machine."
+}
+
+# Until it answers a command of the owner, which it does as soon as clients can connect.
+await_coordinator() {
+  local end=$((SECONDS + 20))
+  until timeout 5 runuser -u xlc-coordinator -- /usr/local/bin/xlc-coordinator tokens \
+    >/dev/null 2>&1; do
+    ((SECONDS < end)) || fail "The coordinator does not run. See: journalctl -u xlc-coordinator"
+    sleep 0.2
+  done
+}
+
+# A runner with a wrong token or a wrong go-ios ends at once, and systemd tries again.
+start_runner() {
+  systemctl restart xlc-runner.service || fail "The runner does not start. See: journalctl -u 'xlc-*'"
+  sleep 3
+  [[ $(systemctl show xlc-runner.service --property=ActiveState --property=NRestarts --value |
+    tr '\n' ' ') == "active 0 " ]] ||
+    fail "The runner does not keep running. See: journalctl -u xlc-runner." \
+      "If its token was revoked, run \"xlc-service runner-token\"."
+}
+
+# Both commands run as the users of the services. Root must not write into their directories, where
+# they could place links.
+write_token() {
+  runuser -u xlc-coordinator -- /usr/local/bin/xlc-coordinator add-runner |
+    runuser -u xlc-runner -- sh -c \
+      'umask 077 && rm -f "$1.new" && cat >"$1.new" && test -s "$1.new" && mv "$1.new" "$1"' \
+      sh "$token"
+}
+
+replace_token() {
+  need_root
+  (($# == 0)) || fail "runner-token has no options."
+  # The old runner may be the reason for the new token, so it must not read it or replace the file.
+  systemctl stop xlc-runner.service
+  await_coordinator
+  write_token
+  start_runner
+  echo "The runner has a new token. Revoke the old one if it is still in the list:"
+  echo "sudo -u xlc-coordinator xlc-coordinator tokens"
+}
+
+uninstall() {
+  need_root
+  [[ $# == 1 && $1 == --delete-data ]] ||
+    fail "This also deletes the certificate, the tokens, and all jobs. Confirm with --delete-data."
+  check_records
+  systemctl disable --now --quiet "${unit_files[@]}" 2>/dev/null || true
+  # The commands of the owner may still run, for example "pair".
+  local name
+  for name in xlc-coordinator xlc-runner; do
+    if getent passwd "$name" >/dev/null; then pkill -KILL -u "$name" || true; fi
+  done
+  hold_usbmuxd
+  rm -f "$drop_in" "$udev_rule" "$network" "${unit_files[@]/#/$units/}"
+  rmdir --ignore-fail-on-non-empty "${drop_in%/*}" "${network%/*}" 2>/dev/null || true
+  if [[ -d $records ]]; then move_records "$records" "$public_records"; fi
+  if has_usbmuxd; then
+    # Not "usbmux:", which leaves the group unchanged on Ubuntu 26.04 (issue #66).
+    chown -R "usbmux:$(id -gn usbmux)" "$public_records"
+    chmod 2775 "$public_records"
+  fi
+  rm -rf "${records%/*}" "$socket_directory"
+  release_usbmuxd
+
+  rm -rf /run/xlc-coordinator /run/xlc-coordinator-runner /var/lib/xlc-coordinator \
+    /var/lib/xlc-runner /usr/local/lib/xlc
+  rm -f /etc/sysusers.d/xlc.conf /etc/tmpfiles.d/xlc.conf /usr/local/bin/xlc-coordinator \
+    /usr/local/bin/xlc-runner
+  for name in xlc-coordinator xlc-runner; do
+    if getent passwd "$name" >/dev/null; then userdel "$name"; fi
+  done
+  if getent group xlc-link >/dev/null; then groupdel xlc-link; fi
+  rm -f /usr/local/sbin/xlc-service
+  echo "Removed. The pairing records are in $public_records again."
+}
+
+command=${1:-}
+shift || true
+case $command in
+  install) install_all "$@" ;;
+  network) change_network "$@" ;;
+  pair) pair "$@" ;;
+  runner-token) replace_token "$@" ;;
+  check) check ;;
+  uninstall) uninstall "$@" ;;
+  *)
+    usage
+    [[ $command == --help || $command == help ]] || exit 64
+    ;;
+esac

@@ -36,6 +36,7 @@ let package = Package(
     .executableTarget(
       name: "xlc-coordinator",
       dependencies: [
+        "XcodeLinuxCloudCommandLine",
         "XcodeLinuxCloudCoordinator",
         "XcodeLinuxCloudCore",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
