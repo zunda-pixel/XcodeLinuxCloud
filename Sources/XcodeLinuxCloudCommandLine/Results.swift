@@ -48,7 +48,10 @@ package func withSignals<Result: Sendable>(
   during operation: () async throws -> Result
 ) async rethrows -> Result {
   let sources = signals.map { number in
-    signal(number, SIG_IGN)
+    // Not on Linux, where Dispatch replaces the action itself. Until then, a signal would be lost.
+    #if canImport(Darwin)
+      signal(number, SIG_IGN)
+    #endif
     let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
     source.setEventHandler(handler: handler)
     source.resume()

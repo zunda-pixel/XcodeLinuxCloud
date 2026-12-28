@@ -2,6 +2,18 @@ import ArgumentParser
 import Foundation
 import XcodeLinuxCloudClient
 
+/// Ends this process if one of these signals arrives before it handles them. Call this first.
+///
+/// That is what happens anyway, except for the first process of a PID namespace, such as a service
+/// with `PrivatePIDs=`. The kernel drops every signal that such a process does not handle, and
+/// stopping the service would take until its timeout.
+package func endOnEarlySignals() {
+  guard getpid() == 1 else { return }
+  for number in [SIGINT, SIGTERM] {
+    signal(number) { _ in _exit(CommandStatus.cancelled) }
+  }
+}
+
 /// Runs the command that the arguments name, and chooses the exit code for every error. Swift
 /// Argument Parser would end with 1 for most of them, which would look like a failed test (ADR-0002).
 package func run<Root: AsyncParsableCommand>(_ root: Root.Type) async {

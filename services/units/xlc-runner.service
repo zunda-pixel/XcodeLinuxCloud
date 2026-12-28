@@ -5,11 +5,17 @@ Documentation=https://github.com/zunda-pixel/XcodeLinuxCloud/blob/main/docs/inst
 Requires=xlc-check.service
 Wants=xlc-check.timer
 After=xlc-check.service xlc-coordinator.service
+# The pauses below limit how often it restarts. A limit here would end that for good.
+StartLimitIntervalSec=0
 
 [Service]
+Type=exec
 User=xlc-runner
-ExecStart=/usr/local/bin/xlc-runner serve --go-ios /usr/local/lib/xlc/ios --coordinator-user xlc-coordinator --token /var/lib/xlc-runner/token
+# With "PrivatePIDs=", the kernel drops SIGTERM until the program handles it, and stopping would take
+# until the timeout. A blocked signal waits instead. If it was waiting, the program ends with 130.
+ExecStart=/usr/bin/env --block-signal=TERM /usr/local/bin/xlc-runner serve --go-ios /usr/local/lib/xlc/ios --coordinator-user xlc-coordinator --token /var/lib/xlc-runner/token
 Environment=USBMUXD_SOCKET_ADDRESS=unix:///run/xlc-usbmuxd/usbmuxd
+SuccessExitStatus=130
 Restart=on-failure
 RestartSec=2
 RestartSteps=6

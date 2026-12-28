@@ -5,10 +5,16 @@ Description=XcodeLinuxCloud coordinator
 Documentation=https://github.com/zunda-pixel/XcodeLinuxCloud/blob/main/docs/installation.md
 Wants=network-online.target
 After=network-online.target
+# The pauses below limit how often it restarts. A limit here would end that for good.
+StartLimitIntervalSec=0
 
 [Service]
+Type=exec
 User=xlc-coordinator
-ExecStart=/usr/local/bin/xlc-coordinator serve --address ${XLC_ADDRESS} --port ${XLC_PORT}
+# With "PrivatePIDs=", the kernel drops SIGTERM until the program handles it, and stopping would take
+# until the timeout. A blocked signal waits instead. If it was waiting, the program ends with 130.
+ExecStart=/usr/bin/env --block-signal=TERM /usr/local/bin/xlc-coordinator serve --address ${XLC_ADDRESS} --port ${XLC_PORT}
+SuccessExitStatus=130
 Restart=on-failure
 RestartSec=2
 RestartSteps=6

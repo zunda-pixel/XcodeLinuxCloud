@@ -37,7 +37,7 @@ Then unplug the iPhone and connect it again. A program that had opened it before
 
 Until now, every user of this PC could read the pairing records of the iPhone. The installation moves them, but a copy that somebody made before stays valid. If that is possible, pair the iPhone again.
 
-The same command updates everything. It keeps the certificate, the tokens, and the jobs. A running job ends.
+The same command updates everything. It keeps the certificate, the tokens, and the jobs. A running job ends. The command fails if the coordinator or the runner does not keep running.
 
 ## Use
 
@@ -46,6 +46,7 @@ The same command updates everything. It keeps the certificate, the tokens, and t
 | Pair a Mac | `sudo xlc-service pair`, and `xlc pair` on the Mac |
 | Change the address of the PC or the clients | `sudo xlc-service network --address ADDRESS --client ADDRESS`. Name all clients |
 | List or revoke tokens | `sudo -u xlc-coordinator xlc-coordinator tokens` |
+| Give the runner a new token, for example after `tokens revoke-all` | `sudo xlc-service runner-token` |
 | See what happened | `journalctl -u 'xlc-*' -u usbmuxd` |
 | Stop taking jobs | `sudo systemctl stop xlc-runner` |
 
@@ -67,10 +68,10 @@ This deletes the certificate, all tokens, and all jobs with their results, and e
 
 ## Verified
 
-[`services/test-installation`](../services/test-installation) installs everything for real, tries what each user and service can reach, pairs a client, makes each mistake that the check knows, updates, and removes everything. It compares the PC before and after. Run it only on a machine that you throw away. [CI](ci.md) runs it on such a machine for every change.
+[`services/test-installation`](../services/test-installation) installs everything for real, tries what each user and service can reach, pairs a client, makes each mistake that the check knows, stops both services right after their start, updates, and removes everything. It compares the PC before and after. Run it only on a machine that you throw away. [CI](ci.md) runs it on such a machine for every change.
 
 **Not verified:**
 
 - Everything with an iPhone: that `usbmuxd` still finds it, the rule for its USB device, the check when it is plugged in, and a job in this isolation.
 - A restart of the PC.
-- A client on another machine, and the limit on addresses for its incoming connections. The test covers only what the coordinator may connect to.
+- A client on another machine. The test connects from two addresses of the same machine.

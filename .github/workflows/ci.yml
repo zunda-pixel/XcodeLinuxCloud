@@ -33,14 +33,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
-      # Keep the version equal to .swift-version, here, above, and below. The first step compares them.
+      # Keep the version equal to .swift-version, here, above, and below. The first step compares them all.
       image: swift:6.4.4-resolute@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check the Swift version
-        run: swift --version 2>&1 | grep -F "Swift version $(cat .swift-version) "
+        run: |
+          swift --version 2>&1 | grep -F "Swift version $(cat .swift-version) "
+          images=$(grep -oE 'swift:[0-9][^ ]+@sha256:[0-9a-f]+' .github/workflows/ci.yml)
+          test "$(echo "$images" | wc -l)" = 3
+          test "$(echo "$images" | sort -u | wc -l)" = 1
       - run: swift build --build-tests --force-resolved-versions
       # One after another. The machine has few cores, and some tests measure time.
       - run: swift test --skip-build --force-resolved-versions --no-parallel

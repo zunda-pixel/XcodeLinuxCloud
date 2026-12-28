@@ -21,7 +21,7 @@ CI checks the Swift package on Linux. It does not cover [macOS](#macos), and it 
 ## Updates
 
 - **Dependabot** proposes new versions of actions and of the Swift packages in `Package.swift` once a week, seven days after their release at the earliest. Its pull requests are untrusted like any other. The owner approves them before they are merged or run on the PC. Fixes for known vulnerabilities do not wait seven days.
-- **Swift:** change [`.swift-version`](../.swift-version), and the tag and digest of the image in the three Swift jobs of `ci.yml`. Docker uses the digest and ignores the tag. The Linux job fails if the version differs. Dependabot does not update the image. This command prints the digest of a tag:
+- **Swift:** change [`.swift-version`](../.swift-version), and the tag and digest of the image in the three Swift jobs of `ci.yml`. Docker uses the digest and ignores the tag. The Linux job fails if the version or one of the images differs. Dependabot does not update the image. This command prints the digest of a tag:
 
   ```sh
   docker buildx imagetools inspect swift:6.4.4-resolute
