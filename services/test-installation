@@ -229,6 +229,12 @@ refuse "an image needs a certificate" xlc-service iphone mount --image "$work/im
 refuse "a path that a unit cannot have" xlc-service iphone mount --image "$work/an image" \
   --root-certificate "$work/root.cer"
 said "the command says so" "only letters"
+cp /etc/hosts "$work/hosts"
+echo "203.0.113.9 gs.apple.com" >/etc/hosts
+refuse "a wrong address of Apple" xlc-service iphone mount --image "$work/image" \
+  --root-certificate "$work/root.cer"
+said "the command says so" "does not belong to Apple"
+cat "$work/hosts" >/etc/hosts
 refuse "a directory that is no image" xlc-service iphone mount --image /run \
   --root-certificate "$work/root.cer"
 said "the command says so" "does not contain"
@@ -273,16 +279,24 @@ if ((has_limits)); then
   python3 -I -m http.server --bind 0.0.0.0 8766 >/dev/null 2>&1 &
   server=$!
   soon "a server on this PC" connect "$mine" 8766
+  expect "this machine reaches the internet" connect 1.1.1.1 443
   probed "image,network,Apple,run xlc-image xlc-root-certificate xlc-usbmuxd," \
     xlc-service iphone mount --image "$work/image" --root-certificate "$work/root.cer"
   kill $server
   ok "with an image, it reaches the server of Apple and nothing else"
 fi
 
-with_program "/bin/sleep 60"
+cat >/usr/local/lib/xlc/slow <<'END'
+#!/bin/bash
+trap 'sleep 1; exit' TERM
+sleep 60 & wait
+END
+chmod 0755 /usr/local/lib/xlc/slow
+with_program /usr/local/lib/xlc/slow
 xlc-service iphone >/dev/null 2>&1 &
 setup=$!
 soon "a setup runs" test -e $setup_unit/command.conf
+refuse "$other cannot take the lock" as $other flock --nonblock /run/xlc-service.lock true
 refuse "not twice at the same time" xlc-service iphone
 said "the command says so" "Another xlc-service is running"
 running() { [[ $(systemctl show xlc-iphone --property=ActiveState --value) == activating ]]; }
@@ -301,10 +315,12 @@ os.execvp(sys.argv[1], sys.argv[1:])' xlc-service iphone >/dev/null 2>&1 &
 setup=$!
 soon "the program runs" running
 kill -INT -- -$setup
+sleep 0.2
+kill -INT -- -$setup 2>/dev/null || true # Somebody without patience.
 soon "Ctrl-C ends the setup" inactive xlc-iphone
 soon "the runner continues" active xlc-runner
 soon "nothing is left of the setup" test ! -e $setup_unit/command.conf
-rm -r $setup_unit /usr/local/lib/xlc/probe
+rm -r $setup_unit /usr/local/lib/xlc/{probe,slow}
 systemctl daemon-reload
 fi
 

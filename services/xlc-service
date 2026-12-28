@@ -59,7 +59,9 @@ need_root() { [[ $EUID == 0 ]] || fail "Run this as root, with sudo."; }
 
 # Two commands at once would change the same units.
 only_one() {
-  exec 9>"$lock"
+  # Everybody who can open the file could lock it, and keep root from working.
+  (umask 077 && : >>"$lock")
+  exec 9>>"$lock"
   flock --nonblock 9 || fail "Another xlc-service is running."
 }
 
@@ -354,10 +356,11 @@ replace_token() {
 
 # MARK: iPhone
 
-# The runner keeps such a directory from the download of a job until its results have arrived, and
-# while it removes what an earlier job left. It deletes old ones when it starts.
+# The runner keeps such a directory from the download of a job until its results have arrived. It
+# deletes old ones when it starts. "recovery-" does not count: The runner repeats a cleanup that ends
+# early, and it may need the setup first.
 is_job_running() {
-  local found=("$jobs"/job-* "$jobs"/recovery-*)
+  local found=("$jobs"/job-*)
   ((${#found[@]})) && systemctl is-active --quiet xlc-runner.service
 }
 
@@ -376,10 +379,9 @@ apple_addresses() {
   found=$(getent ahostsv4 gs.apple.com | cut -d ' ' -f 1 | sort -u) || true
   [[ -n $found ]] || fail "The address of gs.apple.com is unknown. Is the PC online?"
   for address in $found; do
-    # The answer of a wrong name service must not open the home network.
-    if is_private "$address" || [[ $address =~ ^(0|169\.254|22[4-9]|2[3-5][0-9])\. ]]; then
-      fail "The name service says that gs.apple.com is $address. That cannot be right."
-    fi
+    # All of 17.0.0.0/8 belongs to Apple. A wrong name service must not choose another server.
+    [[ $address == 17.* ]] ||
+      fail "The name service says that gs.apple.com is $address, which does not belong to Apple."
     echo "$address"
   done
 }
@@ -413,7 +415,8 @@ iphone() {
     *) fail "iphone knows only state, pair, and mount." ;;
   esac
   [[ $(systemctl show xlc-iphone.service --property=ActiveState --value) =~ ^(inactive|failed)$ ]] ||
-    fail "An earlier setup still runs. End it with: systemctl stop xlc-iphone"
+    fail "An earlier setup still runs. End it with: systemctl stop xlc-iphone." \
+      "Then start the runner: systemctl start xlc-runner"
   ! is_job_running ||
     fail "A job is running. Wait until it ends, or end it with: systemctl stop xlc-runner"
 
@@ -421,7 +424,7 @@ iphone() {
   local runner_state
   runner_state=$(systemctl show xlc-runner.service --property=ActiveState --value)
   if [[ $runner_state == active || $runner_state == activating ]]; then
-    trap 'end_iphone; systemctl start xlc-runner.service' EXIT
+    trap 'end_iphone start' EXIT
   else
     trap end_iphone EXIT
   fi
@@ -454,11 +457,15 @@ write_iphone_unit() {
   systemctl daemon-reload
 }
 
-end_iphone() {
-  systemctl stop xlc-iphone.service || true
+end_iphone() { # [start]
+  # A second Ctrl-C or a step that fails must not keep the runner from starting.
+  trap '' INT TERM HUP
+  set +e
+  systemctl stop xlc-iphone.service
   rm -f "$iphone_unit/command.conf" "$iphone_hosts"
-  rmdir --ignore-fail-on-non-empty "$iphone_unit" 2>/dev/null || true
+  rmdir --ignore-fail-on-non-empty "$iphone_unit" 2>/dev/null
   systemctl daemon-reload
+  [[ ${1:-} != start ]] || systemctl start xlc-runner.service
 }
 
 uninstall() {
