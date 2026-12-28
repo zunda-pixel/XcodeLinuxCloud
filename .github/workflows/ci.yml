@@ -64,7 +64,7 @@ jobs:
           cd "$RUNNER_TEMP/go-ios"
           curl --fail --silent --show-error --location --output go-ios.zip "$GO_IOS"
           echo "$GO_IOS_SHA256  go-ios.zip" | sha256sum --check --strict
-          unzip -q go-ios.zip ios
+          unzip -q go-ios.zip ios-amd64
       - name: Build the programs like the owner does
         env:
           IMAGE: swift:6.4.4-resolute@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e
@@ -77,7 +77,7 @@ jobs:
           target=$(readlink programs)
           cp "$PWD/${target#/package/}"/xlc* "$RUNNER_TEMP/programs/"
       # Needs root and changes the services of the machine. GitHub throws it away afterwards.
-      - run: sudo services/test-installation --throwaway-machine "$RUNNER_TEMP/programs" "$RUNNER_TEMP/go-ios/ios"
+      - run: sudo services/test-installation --throwaway-machine "$RUNNER_TEMP/programs" "$RUNNER_TEMP/go-ios/ios-amd64"
 
   workflows:
     name: Workflows
