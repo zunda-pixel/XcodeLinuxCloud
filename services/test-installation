@@ -104,6 +104,12 @@ in_runner() { nsenter --target "$runner" --mount --net --pid setpriv --reuid xlc
   --regid xlc-runner --init-groups --inh-caps=-all --bounding-set=-all -- "$@"; }
 in_coordinator() { nsenter --target "$coordinator" --mount --pid setpriv --reuid xlc-coordinator \
   --regid xlc-coordinator --init-groups --inh-caps=-all --bounding-set=-all -- "$@"; }
+in_usbmuxd() { nsenter --target "$usbmuxd" --mount setpriv --reuid usbmux \
+  --regid "$(id -g usbmux)" --init-groups --inh-caps=-all --bounding-set=-all -- "$@"; }
+# usbmuxd connects to itself to look at a new iPhone, and hides the iPhone if that fails.
+expect "usbmuxd can use its own socket" in_usbmuxd python3 -I -c \
+  'import socket; socket.socket(socket.AF_UNIX).connect("/var/run/usbmuxd")'
+expect "usbmuxd can read the records" in_usbmuxd cat /var/lib/lockdown/00000000-TEST.plist
 expect "the record moved" test -s /var/lib/xlc-usbmuxd/lockdown/00000000-TEST.plist
 devices() {
   in_runner env -i "$(tr '\0' '\n' <"/proc/$runner/environ" | grep ^USBMUXD)" \

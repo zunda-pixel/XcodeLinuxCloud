@@ -171,7 +171,7 @@ has_mode() { # PATH MODE OWNER:GROUP
 }
 
 are_directories_closed() {
-  has_mode "$socket_directory" 750 root:xlc-runner && has_mode "${records%/*}" 700 root:root
+  has_mode "$socket_directory" 750 usbmux:xlc-runner && has_mode "${records%/*}" 700 root:root
 }
 
 # Whether others could reach usbmuxd or its records.

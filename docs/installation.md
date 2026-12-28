@@ -91,6 +91,6 @@ This deletes the certificate, all tokens, and all jobs with their results, and e
 
 **Not verified:**
 
-- Everything with an iPhone: that `usbmuxd` still finds it, the rule for its USB device, the check when it is plugged in, and a job in this isolation.
+- With an iPhone: the check when it is plugged in, `xlc-service iphone`, and a job in this isolation. On 2026-12-28, the owner's PC had the services installed and the rule closed the USB device to others, but `usbmuxd` could not reach its own socket and hid the iPhone. That is fixed, but not tried again yet.
 - A restart of the PC.
 - A client on another machine. The test connects from two addresses of the same machine.
