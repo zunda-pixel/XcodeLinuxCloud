@@ -171,7 +171,7 @@ has_mode() { # PATH MODE OWNER:GROUP
 }
 
 are_directories_closed() {
-  has_mode "$socket_directory" 750 root:xlc-runner && has_mode "${records%/*}" 700 root:root
+  has_mode "$socket_directory" 750 root:xlc-usbmuxd && has_mode "${records%/*}" 700 root:root
 }
 
 # Whether others could reach usbmuxd or its records.
@@ -282,6 +282,7 @@ install_all() {
   install -D -m 0644 "$source/sysusers.conf" /etc/sysusers.d/xlc.conf
   install -D -m 0644 "$source/tmpfiles.conf" /etc/tmpfiles.d/xlc.conf
   systemd-sysusers /etc/sysusers.d/xlc.conf
+  gpasswd --add usbmux xlc-usbmuxd >/dev/null
 
   # usbmuxd changes to the private directories. The iPhone stays paired.
   hold_usbmuxd
@@ -500,7 +501,9 @@ uninstall() {
   for name in xlc-coordinator xlc-runner; do
     if getent passwd "$name" >/dev/null; then userdel "$name"; fi
   done
-  if getent group xlc-link >/dev/null; then groupdel xlc-link; fi
+  for name in xlc-link xlc-usbmuxd; do
+    if getent group "$name" >/dev/null; then groupdel "$name"; fi
+  done
   rm -f /usr/local/sbin/xlc-service "$lock"
   echo "Removed. The pairing records are in $public_records again."
 }
