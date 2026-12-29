@@ -103,23 +103,26 @@ On 2026-12-29, the owner's PC (Ubuntu 26.04.1, systemd 259, the owner's build 1.
 | `xlc-service iphone` | Showed the iPhone as paired and unlocked, with the disk image mounted. The runner continued |
 | `xlc-service pair` and `xlc pair` | The Mac was paired |
 | Unit tests with XCTest and with Swift Testing | The right results after 7 to 9 s |
-| The USB device of the iPhone, with `stat` | `600 usbmux:root`: only the user `usbmux` can open it. See below for an exception |
+| The USB device of the iPhone, with `stat` | `600 usbmux:root`: only the user `usbmux` can open it. See the exception below, which is fixed |
 | A connection to port 7443 from the PC itself, which is not a client | No answer |
 | Ctrl-C during a test of 60 s | The job was cancelled after 3 s, and the next job worked |
-| UI tests | Two runs failed after a minute. In the second one, the owner saw that the iPhone asked for its passcode. After that, two runs in a row gave the right results after 24 s |
+| UI tests | Two runs failed after a minute. In the second one, the owner saw that the iPhone asked for its passcode. After that, two runs in a row gave the right results after 24 s, and one after the restart of the PC below. On the next day, the iPhone asked again. The owner entered the passcode, and the tests started after 16 s |
 | A restart of the PC, with the iPhone connected and unlocked | The iPhone was available after 20 s, a minute before the owner logged in. No pairing was lost, and unit and UI tests ran |
 
 The first job failed because of the static build ([issue #71](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/71)). That is fixed.
+
+Also on 2026-12-29, an update left the USB device of the iPhone open to the desktop user for 6 s, and the check stopped the runner ([issue #76](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/76)). On 2026-12-30, with the corrected rule, the iPhone was unplugged and plugged in again. Its new device node had no entry for the desktop user, which the old rule had left behind. A program of that user checked about every 4 ms whether it could open the device, from before the update until after that. The answer was always no.
+
+After that update, the Mac sent one job each with XCTest, Swift Testing, and UI tests, under the limits on memory. All gave the right results. The runner with go-ios used at most 95 MiB of its 4 GiB, and the coordinator 17 MiB of its 1 GiB. The test apps were small.
 
 **Not verified:**
 
 - That a machine in the home network that is not on the list cannot connect. The test above covers it with two addresses of one machine.
 - That the check runs when the iPhone is plugged in.
 - `xlc-service iphone pair` and `iphone mount` with an iPhone. It was paired and had the image from before.
-- With an iPhone, a mistake that the check must notice. Without one, the test above covers them.
+- With an iPhone, the other mistakes that the check must notice. Without one, the test above covers them.
 - A restart of the iPhone, or of the PC while the iPhone is locked.
 - `xlc-service replace-certificate` with a Mac.
-- The limits on memory with an iPhone, for example while go-ios installs a large app.
-- That the desktop user never gets the USB device of the iPhone. On 2026-12-29, an update left it open to them for 6 s, and the check stopped the runner ([issue #76](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/76)). The rule is corrected, but nobody has tried it with an iPhone.
+- The memory that go-ios needs to install a large app on an iPhone, and what happens when a job there reaches the limit.
 - Several days without a break.
 - The `usbmuxd` of Ubuntu with an iPhone in this isolation.
