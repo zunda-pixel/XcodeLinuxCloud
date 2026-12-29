@@ -120,6 +120,21 @@ devices() {
 }
 expect "go-ios reaches usbmuxd with the settings of the runner" devices
 refuse "the old socket is gone" test -e /run/usbmuxd
+# The rule cannot be tried without an iPhone, but what it does can, with another device.
+# Prints what udev would run, and whether logind would give the device to the desktop user.
+simulate() { # ASSIGNMENTS
+  rm -rf "$work/rules"
+  mkdir "$work/rules"
+  echo 'KERNEL=="null", SUBSYSTEM=="mem", TAG+="uaccess"' >"$work/rules/71-test.rules"
+  echo "KERNEL==\"null\", SUBSYSTEM==\"mem\", $1" >"$work/rules/72-test.rules"
+  /usr/bin/udevadm test --extra-rules-dir="$work/rules" --action=add /sys/class/mem/null 2>/dev/null |
+    sed -n 's/^ *RUN{[a-z]*} : //p; s/^ *CURRENT_TAGS=.*:uaccess:.*/tagged/p' | sort | tr '\n' ' '
+}
+[[ $(simulate 'ENV{XLC_TEST}="1"') == "tagged uaccess " ]] ||
+  broken "udev does not show who gets a device"
+[[ $(simulate "$(grep ^OWNER /etc/udev/rules.d/72-xlc-iphone.rules)") == "/usr/bin/true " ]] ||
+  broken "the desktop user gets the USB device of the iPhone"
+ok "the desktop user does not get the USB device of the iPhone"
 for user in $other xlc-coordinator; do
   refuse "$user cannot reach usbmuxd" as $user ls /run/xlc-usbmuxd/usbmuxd
   refuse "$user cannot see the records" as $user ls /var/lib/xlc-usbmuxd/lockdown
