@@ -1,7 +1,7 @@
 # Installed by xlc-service. Only usbmuxd may open the iPhone, not the desktop user or a group.
 # Before 73-seat-late.rules, which gives the device to the desktop user with "RUN". ":=" keeps it from
-# adding anything. Removing the tag "uaccess" alone has no effect in systemd 259
-# (https://github.com/zunda-pixel/XcodeLinuxCloud/issues/76).
+# adding anything. Removing the tag "uaccess" has no effect on later rules in systemd 259
+# (https://github.com/zunda-pixel/XcodeLinuxCloud/issues/76), but logind respects it.
 ACTION=="remove", GOTO="xlc_iphone_end"
 SUBSYSTEM!="usb", GOTO="xlc_iphone_end"
 ENV{DEVTYPE}!="usb_device", GOTO="xlc_iphone_end"
