@@ -68,7 +68,7 @@ struct ReplaceCertificate: AsyncParsableCommand {
 
   func run() async throws {
     try refuseRoot()
-    let identity = try await Coordinator.replaceCertificate(try data.directories())
+    let identity = try Coordinator.replaceCertificate(try data.directories())
     print(
       "Revoked all tokens, and created a new certificate. It is valid until "
         + "\(identity.expiresAt.formatted(.iso8601)).")

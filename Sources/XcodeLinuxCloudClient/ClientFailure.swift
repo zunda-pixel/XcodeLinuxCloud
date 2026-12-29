@@ -63,8 +63,8 @@ public enum ClientFailure: Error, Hashable, Sendable, CustomStringConvertible {
     case .otherCertificate(let coordinator):
       """
       \(coordinator.address) port \(coordinator.port) did not show the certificate from the pairing, \
-      or it has expired. If the owner of the PC has replaced it, run "xlc unpair", and pair this \
-      machine again. Otherwise, something else answers at this address. Nothing was sent to it.
+      or it has expired. If the owner of the PC has replaced it, pair this machine again, after \
+      "xlc unpair" if it is paired. Otherwise, something else answers at this address. Nothing was sent to it.
       """
     case .damagedCertificate:
       "The certificate of the coordinator is damaged. Pair this machine again."

@@ -360,7 +360,7 @@ struct ControlTests {
       let running = try Coordinator.Directories(root: coordinator.root)
       _ = try await coordinator.client.addRunner(named: MachineName("Runner")!)
       await #expect(throws: Coordinator.Failure.stillRunning) {
-        try await Coordinator.replaceCertificate(running)
+        try Coordinator.replaceCertificate(running)
       }
       #expect(try await coordinator.client.credentials().count == 1)
 
@@ -373,9 +373,29 @@ struct ControlTests {
         _ = try await credentials.issue(.client(ClientID()), name: MachineName("Mac")!)
         _ = try await credentials.issue(.runner(RunnerID()), name: MachineName("Runner")!)
       }
-      let second = try await Coordinator.replaceCertificate(directories)
+      // A compromised coordinator could leave these to keep its key.
+      let tokens = access.appending(path: "credentials")
+      try Data("damaged".utf8).write(to: tokens.appending(path: "\(CredentialID()).json"))
+      try FileManager.default.createDirectory(
+        at: tokens.appending(path: "directory/other"), withIntermediateDirectories: true)
+      let second = try Coordinator.replaceCertificate(directories)
       #expect(second.certificate != first.certificate)
       #expect(try await CredentialStore(directory: access).credentials().isEmpty)
+
+      // A coordinator that starts during a replacement must not have read the old key before.
+      let other = try Coordinator.Directories(root: coordinator.root.appending(path: "third"))
+      let lock = try CredentialStore(
+        directory: coordinator.root.appending(path: "third/access"))
+      defer { withExtendedLifetime(lock) {} }
+      #expect(throws: StorageError.alreadyInUse) {
+        // Without the lock first, the missing certificate would be the error.
+        try Coordinator(
+          directories: other, controlDirectory: coordinator.root.appending(path: "other control"),
+          runnerDirectory: coordinator.root.appending(path: "other runners"),
+          configuration: .init(
+            address: PrivateAddress("127.0.0.1")!, port: 0, limits: .standard),
+          logger: Logger(label: "test"))
+      }
     }
   }
 
@@ -433,7 +453,7 @@ struct ControlTests {
     _ = try Coordinator.setUp(directories)
     let (client, runner) = (ClientID(), RunnerID())
     let clock = NIOLockedValueBox(Date() - 31 * 24 * 60 * 60)
-    let (old, lost) = try await {
+    let (old, lost, foreign) = try await {
       let store = try Store(
         directory: directories.store, limits: .standard,
         now: { clock.withLockedValue { $0 } }, freeBytes: { .max })
@@ -446,7 +466,10 @@ struct ControlTests {
       _ = try await store.update(lost) {
         try $0.assign(to: runner, placement: .device(DeviceID()))
       }
-      return (old, lost)
+      // Its client has no token, like one whose token was revoked.
+      let stranger = ClientID()
+      _ = try await RunnerFixture.upload(to: store, stranger)
+      return (old, lost, try await store.submit(request, from: stranger).id)
     }()
     _ = try await CredentialStore(directory: root.appending(path: "access"))
       .issue(.client(client), name: MachineName("Mac")!)
@@ -486,6 +509,8 @@ struct ControlTests {
     #expect(!FileManager.default.fileExists(atPath: jobs.appending(path: "\(old).json").path()))
     let data = try Data(contentsOf: jobs.appending(path: "\(lost).json"))
     #expect(String(decoding: data, as: UTF8.self).contains("requeuedAt"))
+    let other = try Data(contentsOf: jobs.appending(path: "\(foreign).json"))
+    #expect(String(decoding: other, as: UTF8.self).contains(#""outcome":"cancelled""#))
   }
 
   /// Something else that answers on the socket.

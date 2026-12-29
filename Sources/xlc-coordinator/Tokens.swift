@@ -30,7 +30,7 @@ struct Tokens: AsyncParsableCommand {
 
   struct Revoke: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-      abstract: "Revokes one token and closes its connections.")
+      abstract: "Revokes one token, closes its connections, and cancels the jobs of its client.")
 
     @OptionGroup var control: ControlOptions
     @Argument(help: "The ID from the list.")
@@ -47,7 +47,7 @@ struct Tokens: AsyncParsableCommand {
 
   struct RevokeAll: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-      abstract: "Revokes every token and ends an open pairing.")
+      abstract: "Revokes every token, ends an open pairing, and cancels all jobs.")
 
     @OptionGroup var control: ControlOptions
 

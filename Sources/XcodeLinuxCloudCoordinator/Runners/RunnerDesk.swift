@@ -47,7 +47,7 @@ actor RunnerDesk {
     store: Store, configuration: Configuration, logger: Logger,
     now: @escaping @Sendable () -> Date = { Date() },
     uptime: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
-    pairedClients: (@Sendable () async -> Set<ClientID>)? = nil
+    pairedClients: (@Sendable () async -> Set<ClientID>)?
   ) {
     self.store = store
     self.configuration = configuration
@@ -202,8 +202,10 @@ actor RunnerDesk {
   /// Nobody can read the results of a client whose token was revoked, and the token may have been
   /// stolen.
   private func cancelJobsOfOthers() async {
-    guard let clients = await pairedClients?() else { return }
-    for stored in await store.jobsToCancel(except: clients) {
+    // Before the clients, or the job of one that has just been paired could look like that of another.
+    let jobs = await store.jobsToCancel()
+    guard !jobs.isEmpty, let clients = await pairedClients?() else { return }
+    for stored in jobs where !clients.contains(stored.client) {
       await change(stored, "Cancelled a job of a client that is no longer paired") {
         try $0.requestCancellation()
       }
@@ -312,10 +314,10 @@ extension Store {
     return nil
   }
 
-  /// The unfinished jobs of all others that nobody has cancelled yet.
-  fileprivate func jobsToCancel(except clients: Set<ClientID>) -> [StoredJob] {
+  /// The unfinished jobs that nobody has cancelled yet.
+  fileprivate func jobsToCancel() -> [StoredJob] {
     records.filter { stored in
-      !clients.contains(stored.client) && !stored.isFinished
+      !stored.isFinished
         && stored.attempt?.isCancellationRequested != true && stored.attempt?.conclusion == nil
     }
   }

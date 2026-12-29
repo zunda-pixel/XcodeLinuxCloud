@@ -68,9 +68,9 @@ An app under test can show a page that looks like the request for the passcode. 
 | --- | --- |
 | Pair a Mac | `sudo xlc-service pair`, and `xlc pair` on the Mac |
 | Change the address of the PC or the clients | `sudo xlc-service network --address ADDRESS --client ADDRESS`. Name all clients |
-| List or revoke tokens | `sudo -u xlc-coordinator xlc-coordinator tokens` |
+| List or revoke tokens | `sudo -u xlc-coordinator xlc-coordinator tokens`. Revoking a token also cancels the jobs of its client |
 | Give the runner a new token, for example after `tokens revoke-all` | `sudo xlc-service runner-token` |
-| Replace the certificate before it expires, or after somebody may have copied its key | `sudo xlc-service replace-certificate --end-all-pairings`. Then pair every Mac again, with `xlc unpair` first |
+| Replace the certificate before it expires, or after somebody may have copied its key | `sudo xlc-service replace-certificate --end-all-pairings`. Then run `xlc unpair` on every Mac at once. Until then, whoever has the old key can still pose as the PC to it. Then pair it again. If the command fails, the coordinator stays off, also after a restart of the PC, until you repeat it |
 | See when the certificate expires | From 60 days before, the coordinator writes a warning to the journal every day |
 | See what happened | `journalctl -u 'xlc-*' -u usbmuxd` |
 | Stop taking jobs | `sudo systemctl stop xlc-runner` |

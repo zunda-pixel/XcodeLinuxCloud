@@ -21,6 +21,8 @@ readonly unit_files=(
 readonly iphone_unit=/run/systemd/system/xlc-iphone.service.d
 readonly iphone_hosts=/run/xlc-iphone-hosts
 readonly lock=/run/xlc-service.lock
+# While it exists, the coordinator does not start, because its key may be known to others.
+readonly replacing=/var/lib/xlc-replacing-certificate
 
 usage() {
   cat <<'END'
@@ -67,6 +69,12 @@ only_one() {
   (umask 077 && : >>"$lock")
   exec 9>>"$lock"
   flock --nonblock 9 || fail "Another xlc-service is running."
+}
+
+# Everything else that starts the coordinator would wait in vain.
+not_replacing() {
+  [[ ! -e $replacing ]] || fail "A replacement of the certificate is not finished." \
+    "Repeat it: xlc-service replace-certificate --end-all-pairings"
 }
 
 # MARK: Network
@@ -124,6 +132,7 @@ write_network() {
 change_network() {
   need_root
   only_one
+  not_replacing
   parse_options "--address --port --client" "$@"
   [[ -e $units/xlc-coordinator.service ]] || fail "The services are not installed."
   write_network
@@ -264,6 +273,7 @@ move_records() { # FROM TO
 install_all() {
   need_root
   only_one
+  not_replacing
   parse_options "--address --port --client --programs --go-ios" "$@"
   local source
   source=$(dirname "$(readlink -f "$0")")
@@ -341,13 +351,15 @@ start_runner() {
 write_token() {
   runuser -u xlc-coordinator -- /usr/local/bin/xlc-coordinator add-runner |
     runuser -u xlc-runner -- sh -c \
-      'umask 077 && rm -f "$1.new" && cat >"$1.new" && test -s "$1.new" && mv "$1.new" "$1"' \
+      'umask 077 && rm -rf "$1.new" && cat >"$1.new" && test -s "$1.new" && rm -rf "$1" &&
+        mv "$1.new" "$1"' \
       sh "$token"
 }
 
 replace_token() {
   need_root
   only_one
+  not_replacing
   (($# == 0)) || fail "runner-token has no options."
   # The old runner may be the reason for the new token, so it must not read it or replace the file.
   systemctl stop xlc-runner.service
@@ -359,23 +371,31 @@ replace_token() {
   echo "sudo -u xlc-coordinator xlc-coordinator tokens"
 }
 
-# The services stay stopped after an error, because the old key may be known to others.
 replace_certificate() {
   need_root
   only_one
   [[ $# == 1 && $1 == --end-all-pairings ]] ||
     fail "Every client must be paired again after this. Confirm with --end-all-pairings."
   [[ -e $units/xlc-coordinator.service ]] || fail "The services are not installed."
-  echo "The services stop until the end of this command. Repeat it if it does not succeed."
+  echo "The services stop until the end of this command."
+  # Also after a restart of the PC, nothing may use the old key again.
+  : >"$replacing"
+  sync "$replacing" "${replacing%/*}"
+  trap 'echo "xlc-service: The replacement is not finished, and the services stay off. Repeat it." \
+    "If it keeps failing, use \"xlc-service uninstall --delete-data\", and install again." >&2' EXIT
   # The runner first, so that it can still report a job that ends now.
   systemctl stop xlc-runner.service
   systemctl stop xlc-coordinator.service
   runuser -u xlc-coordinator -- /usr/local/bin/xlc-coordinator replace-certificate
-  systemctl start xlc-coordinator.service
+  rm "$replacing"
+  trap - EXIT
+  # Not "start", which leaves one alone that somebody has started meanwhile.
+  systemctl restart xlc-coordinator.service
   await_coordinator
   write_token
   start_runner
-  echo "Pair every client again: \"xlc unpair\" and \"xlc pair\" there, \"sudo xlc-service pair\" here."
+  echo "Now run \"xlc unpair\" on every client. Until then, whoever has the old key can still pose as" \
+    "this PC to it. Then pair it again: \"sudo xlc-service pair\" here, and \"xlc pair\" there."
 }
 
 # MARK: iPhone
@@ -531,7 +551,7 @@ uninstall() {
   for name in xlc-link xlc-usbmuxd; do
     if getent group "$name" >/dev/null; then groupdel "$name"; fi
   done
-  rm -f /usr/local/sbin/xlc-service "$lock"
+  rm -f /usr/local/sbin/xlc-service "$lock" "$replacing"
   echo "Removed. The pairing records are in $public_records again."
 }
 

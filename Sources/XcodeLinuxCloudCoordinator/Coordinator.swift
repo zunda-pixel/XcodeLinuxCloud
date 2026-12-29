@@ -46,17 +46,15 @@ public struct Coordinator: Sendable {
   /// the key. The coordinator must not run.
   public static func replaceCertificate(
     _ directories: Directories
-  ) async throws -> CoordinatorIdentity {
-    let credentials: CredentialStore
-    // The lock of the tokens also shows that no coordinator runs, which would go on with the old key.
-    do { credentials = try CredentialStore(directory: directories.access) } catch StorageError
+  ) throws -> CoordinatorIdentity {
+    // First, because a crash between both must not leave a token that somebody has copied.
+    let lock: DirectoryLock
+    // The lock also shows that no coordinator runs, which would go on with the old key.
+    do { lock = try CredentialStore.deleteAll(in: directories.access) } catch StorageError
       .alreadyInUse
     { throw Failure.stillRunning }
-    // First, because a crash between both must not leave a token that somebody has copied.
-    try await credentials.revokeAll()
-    let identity = try CoordinatorIdentity.replace(in: directories.identity)
-    withExtendedLifetime(credentials) {}
-    return identity
+    defer { withExtendedLifetime(lock) {} }
+    return try CoordinatorIdentity.replace(in: directories.identity)
   }
 
   /// - Parameters:
@@ -77,9 +75,11 @@ public struct Coordinator: Sendable {
     configuration: CoordinatorServer.Configuration, runners: RunnerDesk.Configuration,
     logger: Logger
   ) throws {
+    // Its lock comes before the certificate. Otherwise a replacement in between could leave this
+    // coordinator with the old key.
+    credentials = try CredentialStore(directory: directories.access)
     identity = try CoordinatorIdentity.load(from: directories.identity)
     store = try Store(directory: directories.store, limits: configuration.limits)
-    credentials = try CredentialStore(directory: directories.access)
     pairing = PairingDesk(credentials: credentials)
     server = CoordinatorServer(
       configuration: configuration, identity: identity, store: store, credentials: credentials,
@@ -113,6 +113,7 @@ public struct Coordinator: Sendable {
     case controlPathTooLong
     case controlDirectoryInUse
     case stillRunning
+    case tokensRemain
     case unsafeRunnerDirectory(String)
     case foreignRunnerGroup(String)
     case runnerDirectoryInUse
@@ -122,6 +123,8 @@ public struct Coordinator: Sendable {
       case .controlPathTooLong: "The path of the directory is too long for a socket."
       case .controlDirectoryInUse: "Another coordinator uses the same control directory."
       case .stillRunning: "The coordinator is running. Stop it first."
+      case .tokensRemain:
+        "Not every token could be deleted. Something may have changed their directory."
       case .runnerDirectoryInUse: "Another coordinator uses the same directory for runners."
       case .unsafeRunnerDirectory(let path):
         """
@@ -198,7 +201,7 @@ private struct CertificateWatch: Service {
       while true {
         if identity.expiresSoon() {
           logger.warning(
-            "The certificate expires soon. Replace it with \"xlc-service replace-certificate\"",
+            "The certificate expires soon. Replace it with \"xlc-service replace-certificate --end-all-pairings\"",
             metadata: ["expires": "\(identity.expiresAt)"])
         }
         do { try await Task.sleep(for: .seconds(24 * 60 * 60)) } catch { return }

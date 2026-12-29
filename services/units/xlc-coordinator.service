@@ -5,6 +5,8 @@ Description=XcodeLinuxCloud coordinator
 Documentation=https://github.com/zunda-pixel/XcodeLinuxCloud/blob/main/docs/installation.md
 Wants=network-online.target
 After=network-online.target
+# "xlc-service replace-certificate" has not finished.
+ConditionPathExists=!/var/lib/xlc-replacing-certificate
 # The pauses below limit how often it restarts. A limit here would end that for good.
 StartLimitIntervalSec=0
 

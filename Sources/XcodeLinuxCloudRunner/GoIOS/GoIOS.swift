@@ -352,6 +352,9 @@ public struct GoIOS: Sendable {
     return udid.isEmpty ? "" : ": " + text.hidingIdentifier(udid).bounded(to: 500)
   }
 
+  /// For the results and answers, but not for the log, which can be larger.
+  private static let maximumOutput = 64 << 20
+
   private func run(
     _ process: ChildProcess, _ arguments: [String], timeout: Duration
   ) async throws -> (exitCode: Int32, output: Data, log: Data) {
@@ -366,6 +369,12 @@ public struct GoIOS: Sendable {
       arguments + ["--tunnel-info-port=\(agentPort)"], output: output, log: log, timeout: timeout)
     switch ending {
     case .exited(let code):
+      // Reading results with many small tests needs more than ten times their size.
+      let size = try FileManager.default.attributesOfItem(
+        atPath: output.path(percentEncoded: false))[.size]
+      guard let size = size as? Int, size <= Self.maximumOutput else {
+        throw Problem.tooMuchOutput
+      }
       return (code, try Data(contentsOf: output), try Data(contentsOf: log))
     case .signalled(let signal):
       throw Problem.failed("Signal \(signal) ended go-ios \(arguments[0])")

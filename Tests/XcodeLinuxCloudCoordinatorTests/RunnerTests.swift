@@ -44,7 +44,7 @@ final class RunnerFixture: Sendable {
     self.uptimeClock = uptimeClock
     desk = RunnerDesk(
       store: store, configuration: configuration, logger: logger, now: now,
-      uptime: { uptimeClock.withLockedValue { $0 } })
+      uptime: { uptimeClock.withLockedValue { $0 } }, pairedClients: nil)
     let directory = root.appending(path: "runners")
     try RunnerService.prepare(directory)
     let service = RunnerService(
@@ -380,7 +380,7 @@ struct RunnerTests {
       guard case .runner(let id) = credential.role else { return }
       let desk = RunnerDesk(
         store: fixture.store, configuration: RunnerFixture.configuration,
-        logger: Logger(label: "test"), now: fixture.now, uptime: fixture.uptime)
+        logger: Logger(label: "test"), now: fixture.now, uptime: fixture.uptime, pairedClients: nil)
       await #expect(throws: APIError(.unknownSession)) {
         try await desk.instructions(for: id, session: runner.session, poll: fixture.poll())
       }
@@ -399,7 +399,7 @@ struct RunnerTests {
       // One that never comes back is lost.
       let third = RunnerDesk(
         store: fixture.store, configuration: RunnerFixture.configuration,
-        logger: Logger(label: "test"), now: fixture.now, uptime: fixture.uptime)
+        logger: Logger(label: "test"), now: fixture.now, uptime: fixture.uptime, pairedClients: nil)
       fixture.advance(by: 61)
       await third.checkTimes()
       guard case .finished = try await fixture.state(job) else {
@@ -775,7 +775,7 @@ struct RunnerTests {
       let desk = RunnerDesk(
         store: fixture.store, configuration: RunnerFixture.configuration,
         logger: Logger(label: "test") { _ in CountingLog(count: messages) },
-        now: { now() + 2000 }, uptime: fixture.uptime)
+        now: { now() + 2000 }, uptime: fixture.uptime, pairedClients: nil)
       let jobs = fixture.root.appending(path: "store/jobs")
       let away = fixture.root.appending(path: "away")
       try FileManager.default.moveItem(at: jobs, to: away)
@@ -795,7 +795,7 @@ struct RunnerTests {
       let messages = NIOLockedValueBox(0)
       let desk = RunnerDesk(
         store: fixture.store, configuration: RunnerFixture.configuration,
-        logger: Logger(label: "test") { _ in CountingLog(count: messages) })
+        logger: Logger(label: "test") { _ in CountingLog(count: messages) }, pairedClients: nil)
       let (runner, session) = (RunnerID(), RunnerSessionID())
       await desk.begin(session, of: runner, .init(active: []))
       // Moved instead of protected, because root can write everywhere.

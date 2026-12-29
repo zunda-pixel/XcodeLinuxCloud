@@ -499,11 +499,23 @@ pair_client_again() { "$programs/xlc" unpair >/dev/null && pair_client; }
 pair_client_again
 old=$(sha256sum $identity /var/lib/xlc-runner/token)
 refuse "not while the coordinator runs" as xlc-coordinator xlc-coordinator replace-certificate
+# A compromised coordinator could try to keep its key like this.
+credentials=/var/lib/xlc-coordinator/access/credentials
+as xlc-coordinator mkdir -p $credentials/directory/other
+as xlc-coordinator truncate --size 0 $identity
+as xlc-coordinator chmod 0500 $credentials
+refuse "tokens that cannot be deleted" xlc-service replace-certificate --end-all-pairings
+systemctl start xlc-coordinator xlc-runner
+expect "the coordinator stays off, as after a restart of the PC" inactive xlc-coordinator
+refuse "no other command starts it" xlc-service network --address 127.0.0.1 --client 127.0.0.1
+as xlc-coordinator chmod 0700 $credentials
+as xlc-runner sh -c 'rm "$1" && mkdir "$1"' sh /var/lib/xlc-runner/token
 expect "the certificate is replaced" xlc-service replace-certificate --end-all-pairings
 [[ $(sha256sum $identity | cut -d ' ' -f 1) != "$(cut -d ' ' -f 1 <<<"$old" | head -1)" ]] ||
   broken "the certificate is the same"
 expect "only the coordinator can read the key" test "$(stat --format='%a %U' $identity)" == \
   "600 xlc-coordinator"
+expect "the runner has a token again" test -f /var/lib/xlc-runner/token
 [[ $(sha256sum /var/lib/xlc-runner/token) != "$(tail -1 <<<"$old")" ]] || broken "the token is the same"
 expect "the runner runs with its new token" active xlc-runner
 distrusts() {

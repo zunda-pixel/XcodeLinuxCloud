@@ -46,12 +46,10 @@ public struct CoordinatorIdentity: Sendable {
     try create(in: directory, now: Date())
   }
 
-  /// Replaces the certificate and its key, also if they are damaged. No client can connect afterwards
-  /// until it has the new certificate.
+  /// Replaces the certificate and its key, also if they are damaged or missing. No client can connect
+  /// afterwards until it has the new certificate.
   static func replace(in directory: URL) throws -> CoordinatorIdentity {
-    let file = directory.appending(path: "identity/\(fileName)").path(percentEncoded: false)
-    guard try FileDescriptor.exists(file) else { throw Failure.missing }
-    return try create(in: directory, now: Date(), replacesOther: true)
+    try create(in: directory, now: Date(), replacesOther: true)
   }
 
   static func create(
