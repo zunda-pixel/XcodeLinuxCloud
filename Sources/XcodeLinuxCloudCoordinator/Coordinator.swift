@@ -42,6 +42,21 @@ public struct Coordinator: Sendable {
     try CoordinatorIdentity.create(in: directories.identity)
   }
 
+  /// Revokes every token and creates a new certificate, for example after somebody may have copied
+  /// the key. The coordinator must not run.
+  public static func replaceCertificate(
+    _ directories: Directories
+  ) throws -> CoordinatorIdentity {
+    // First, because a crash between both must not leave a token that somebody has copied.
+    let lock: DirectoryLock
+    // The lock also shows that no coordinator runs, which would go on with the old key.
+    do { lock = try CredentialStore.deleteAll(in: directories.access) } catch StorageError
+      .alreadyInUse
+    { throw Failure.stillRunning }
+    defer { withExtendedLifetime(lock) {} }
+    return try CoordinatorIdentity.replace(in: directories.identity)
+  }
+
   /// - Parameters:
   ///   - controlDirectory: Only the user of the coordinator may have access.
   ///   - runnerDirectory: The runner may enter it, but only the coordinator may change it.
@@ -60,9 +75,11 @@ public struct Coordinator: Sendable {
     configuration: CoordinatorServer.Configuration, runners: RunnerDesk.Configuration,
     logger: Logger
   ) throws {
+    // Its lock comes before the certificate. Otherwise a replacement in between could leave this
+    // coordinator with the old key.
+    credentials = try CredentialStore(directory: directories.access)
     identity = try CoordinatorIdentity.load(from: directories.identity)
     store = try Store(directory: directories.store, limits: configuration.limits)
-    credentials = try CredentialStore(directory: directories.access)
     pairing = PairingDesk(credentials: credentials)
     server = CoordinatorServer(
       configuration: configuration, identity: identity, store: store, credentials: credentials,
@@ -76,7 +93,9 @@ public struct Coordinator: Sendable {
       runnerLock = try DirectoryLock(
         file: runnerDirectory.appending(path: "lock").path(percentEncoded: false))
     } catch StorageError.alreadyInUse { throw Failure.runnerDirectoryInUse }
-    desk = RunnerDesk(store: store, configuration: runners, logger: logger)
+    desk = RunnerDesk(
+      store: store, configuration: runners, logger: logger,
+      pairedClients: { [credentials] in await credentials.clients() })
     self.runners = RunnerService(
       directory: runnerDirectory, store: store, desk: desk, credentials: credentials,
       limits: configuration.limits, logger: logger)
@@ -93,6 +112,8 @@ public struct Coordinator: Sendable {
   public enum Failure: Error, Hashable, Sendable, CustomStringConvertible {
     case controlPathTooLong
     case controlDirectoryInUse
+    case stillRunning
+    case tokensRemain
     case unsafeRunnerDirectory(String)
     case foreignRunnerGroup(String)
     case runnerDirectoryInUse
@@ -101,6 +122,9 @@ public struct Coordinator: Sendable {
       switch self {
       case .controlPathTooLong: "The path of the directory is too long for a socket."
       case .controlDirectoryInUse: "Another coordinator uses the same control directory."
+      case .stillRunning: "The coordinator is running. Stop it first."
+      case .tokensRemain:
+        "Not every file in \"access/credentials\" could be deleted. Somebody may have changed it."
       case .runnerDirectoryInUse: "Another coordinator uses the same directory for runners."
       case .unsafeRunnerDirectory(let path):
         """
@@ -177,7 +201,7 @@ private struct CertificateWatch: Service {
       while true {
         if identity.expiresSoon() {
           logger.warning(
-            "The certificate expires soon. Replace it, and pair every client again",
+            "The certificate expires soon. Replace it with \"xlc-service replace-certificate --end-all-pairings\"",
             metadata: ["expires": "\(identity.expiresAt)"])
         }
         do { try await Task.sleep(for: .seconds(24 * 60 * 60)) } catch { return }

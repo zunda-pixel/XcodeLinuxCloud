@@ -419,6 +419,15 @@ struct DeviceTestRunTests {
     try expectClean(result)
   }
 
+  @Test("Results that would need too much memory are refused")
+  func tooLargeResults() async throws {
+    try fake.before("runxctest", "head -c 67108865 /dev/zero; exit 0")
+    let result = try await run(maximumBytes: 256 << 20).run()
+    #expect(result.conclusion.outcome == .infrastructureError)
+    #expect(result.conclusion.reason == "The tests or go-ios wrote too much output")
+    try expectClean(result)
+  }
+
   @Test("A lost connection is a crash only if the iPhone still answers through the same tunnel")
   func lostConnection() async throws {
     try fake.write(

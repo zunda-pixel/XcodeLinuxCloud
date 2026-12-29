@@ -104,14 +104,10 @@ struct ClientTests {
       let coordinator = PairedCoordinator(
         address: PrivateAddress("127.0.0.1")!, port: server.port, certificate: other.certificate)
       let token = server.token
-      let error = await #expect(throws: ClientFailure.self) {
+      await #expect(throws: ClientFailure.otherCertificate(coordinator)) {
         try await CoordinatorConnection.withConnection(to: coordinator) {
           try await $0.jobs(token: token)
         }
-      }
-      guard case .unreachable = error else {
-        Issue.record("Unexpected error \(String(describing: error))")
-        return
       }
     }
   }

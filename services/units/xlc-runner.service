@@ -28,6 +28,11 @@ SyslogIdentifier=xlc-runner
 UMask=0077
 # A core dump would contain keys and tokens.
 LimitCORE=0
+# go-ios and the files in the private /tmp count too. If the memory is not enough, only one process
+# ends, normally the largest. Without go-ios, the job fails with an error. The runner starts again.
+MemoryMax=4G
+MemorySwapMax=0
+OOMPolicy=continue
 
 # Only loopback, which nobody outside of this service can reach.
 PrivateNetwork=yes

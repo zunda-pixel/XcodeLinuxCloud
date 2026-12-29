@@ -68,8 +68,10 @@ An app under test can show a page that looks like the request for the passcode. 
 | --- | --- |
 | Pair a Mac | `sudo xlc-service pair`, and `xlc pair` on the Mac |
 | Change the address of the PC or the clients | `sudo xlc-service network --address ADDRESS --client ADDRESS`. Name all clients |
-| List or revoke tokens | `sudo -u xlc-coordinator xlc-coordinator tokens` |
+| List or revoke tokens | `sudo -u xlc-coordinator xlc-coordinator tokens`. Revoking a token also cancels the jobs of its client |
 | Give the runner a new token, for example after `tokens revoke-all` | `sudo xlc-service runner-token` |
+| Replace the certificate before it expires, or after somebody may have copied its key | `sudo xlc-service replace-certificate --end-all-pairings`. Then run `xlc unpair` on every Mac at once. Until then, whoever has the old key can still pose as the PC to it. Then pair it again. If the command says that the replacement is not finished, the coordinator stays off, also after a restart of the PC, until you repeat it |
+| See when the certificate expires | From 60 days before, the coordinator writes a warning to the journal every day |
 | See what happened | `journalctl -u 'xlc-*' -u usbmuxd` |
 | Stop taking jobs | `sudo systemctl stop xlc-runner` |
 
@@ -105,6 +107,7 @@ On 2026-12-29, the owner's PC (Ubuntu 26.04.1, systemd 259, the owner's build 1.
 | A connection to port 7443 from the PC itself, which is not a client | No answer |
 | Ctrl-C during a test of 60 s | The job was cancelled after 3 s, and the next job worked |
 | UI tests | Two runs failed after a minute. In the second one, the owner saw that the iPhone asked for its passcode. After that, two runs in a row gave the right results after 24 s |
+| A restart of the PC, with the iPhone connected and unlocked | The iPhone was available after 20 s, a minute before the owner logged in. No pairing was lost, and unit and UI tests ran |
 
 The first job failed because of the static build ([issue #71](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/71)). That is fixed.
 
@@ -114,6 +117,8 @@ The first job failed because of the static build ([issue #71](https://github.com
 - That the check runs when the iPhone is plugged in.
 - `xlc-service iphone pair` and `iphone mount` with an iPhone. It was paired and had the image from before.
 - With an iPhone, a mistake that the check must notice. Without one, the test above covers them.
-- A restart of the PC or of the iPhone.
+- A restart of the iPhone, or of the PC while the iPhone is locked.
+- `xlc-service replace-certificate` with a Mac.
+- The limits on memory with an iPhone, for example while go-ios installs a large app.
 - Several days without a break.
 - The `usbmuxd` of Ubuntu with an iPhone in this isolation.

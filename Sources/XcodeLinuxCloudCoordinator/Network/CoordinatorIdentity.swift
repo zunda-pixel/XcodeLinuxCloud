@@ -46,8 +46,14 @@ public struct CoordinatorIdentity: Sendable {
     try create(in: directory, now: Date())
   }
 
+  /// Replaces the certificate and its key, also if they are damaged or missing. No client can connect
+  /// afterwards until it has the new certificate.
+  static func replace(in directory: URL) throws -> CoordinatorIdentity {
+    try create(in: directory, now: Date(), replacesOther: true)
+  }
+
   static func create(
-    in directory: URL, now: Date, hostName: String = hostName
+    in directory: URL, now: Date, hostName: String = hostName, replacesOther: Bool = false
   ) throws -> CoordinatorIdentity {
     // Two commands at once could otherwise both find nothing, and the second would replace the
     // identity of the first.
@@ -56,7 +62,9 @@ public struct CoordinatorIdentity: Sendable {
     let lock = try DirectoryLock(in: StorageDirectory(directory))
     defer { withExtendedLifetime(lock) {} }
     let directory = try StorageDirectory(directory.appending(path: "identity"))
-    guard try !directory.names().contains(fileName) else { throw Failure.alreadyExists }
+    guard try replacesOther || !directory.names().contains(fileName) else {
+      throw Failure.alreadyExists
+    }
     let key = P256.Signing.PrivateKey()
     let name = try DistinguishedName { CommonName("XcodeLinuxCloud coordinator") }
     // The clock of a client may be a little behind.

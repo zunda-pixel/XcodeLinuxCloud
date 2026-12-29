@@ -33,6 +33,28 @@ public actor CredentialStore {
     }
   }
 
+  /// Deletes every token while no coordinator runs, also files that nobody can read. One of those must
+  /// not keep the owner from locking out a thief.
+  ///
+  /// - Returns: The lock of the store. Keep it until a coordinator may start again.
+  static func deleteAll(in directory: URL) throws -> DirectoryLock {
+    let lock = try DirectoryLock(in: StorageDirectory(directory))
+    let url = directory.appending(path: "credentials")
+    let credentials = try StorageDirectory(url, cleansUp: false)
+    do {
+      let path = url.path(percentEncoded: false)
+      for name in try FileManager.default.contentsOfDirectory(atPath: path) {
+        try FileManager.default.removeItem(atPath: credentials.path(name))
+      }
+    } catch {
+      // Without the reason. It contains a name that somebody may have chosen for the terminal of root.
+      throw Coordinator.Failure.tokensRemain
+    }
+    // Only then, the tokens cannot come back after a crash.
+    try credentials.synchronize()
+    return lock
+  }
+
   /// Creates a token. This is the only time that anybody can see it.
   public func issue(_ role: Credential.Role, name: MachineName) throws -> (Credential, Secret) {
     let token = Secret()
@@ -63,6 +85,15 @@ public actor CredentialStore {
     credentials().map {
       CredentialSummary($0, isRevocationUnfinished: revoked.contains($0.id))
     }
+  }
+
+  /// The clients whose token is valid.
+  func clients() -> Set<ClientID> {
+    Set(
+      directory.records.values.compactMap {
+        guard case .client(let client) = $0.role, !revoked.contains($0.id) else { return nil }
+        return client
+      })
   }
 
   func wasUsed(_ id: CredentialID) -> Bool { used.contains(id) }

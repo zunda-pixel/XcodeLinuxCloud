@@ -204,18 +204,22 @@ fi
 step "Pairing"
 as $other mkdir -p "$work/none" 2>/dev/null || true
 export XDG_CONFIG_HOME=$work/config XDG_STATE_HOME=$work/state
-mkfifo "$work/answer"
-xlc-service pair <"$work/answer" >"$work/pair" 2>&1 &
-exec 9>"$work/answer"
-soon "the PC shows the text" grep -q "END XLC" "$work/pair"
+pair_client() {
+  rm -f "$work/answer" "$work/pair" "$work/mac"
+  mkfifo "$work/answer"
+  xlc-service pair <"$work/answer" >"$work/pair" 2>&1 &
+  exec 9>"$work/answer"
+  soon "the PC shows the text" grep -q "END XLC" "$work/pair"
+  "$programs/xlc" pair --name "Test Mac" <"$work/pair" >"$work/mac" 2>&1 &
+  mac=$!
+  soon "the other machine shows a code" grep -qE '[0-9]{4} [0-9]{4}' "$work/mac"
+  soon "the PC asks for it" grep -q decline "$work/pair"
+  grep -oE '[0-9]{4} [0-9]{4}' "$work/mac" | head -1 >&9
+  expect "the machines are paired" wait $mac
+}
+pair_client
 expect "it names the allowed machines" grep -q "Only these machines can connect: 127.0.0.1" \
   "$work/pair"
-"$programs/xlc" pair --name "Test Mac" <"$work/pair" >"$work/mac" 2>&1 &
-mac=$!
-soon "the other machine shows a code" grep -qE '[0-9]{4} [0-9]{4}' "$work/mac"
-soon "the PC asks for it" grep -q decline "$work/pair"
-grep -oE '[0-9]{4} [0-9]{4}' "$work/mac" | head -1 >&9
-expect "the machines are paired" wait $mac
 expect "the client can ask for its jobs" "$programs/xlc" jobs
 
 if part setup; then
@@ -487,6 +491,58 @@ expect "the runner runs" active xlc-runner
 refuse "an address of another PC is reported" xlc-service network --address 192.168.255.254 \
   --client 127.0.0.1
 xlc-service network --address 127.0.0.1 --client 127.0.0.1
+
+step "A new certificate"
+refuse "not without the confirmation" xlc-service replace-certificate
+identity=/var/lib/xlc-coordinator/certificate/identity/identity.json
+pair_client_again() { "$programs/xlc" unpair >/dev/null && pair_client; }
+pair_client_again
+old=$(sha256sum $identity /var/lib/xlc-runner/token)
+refuse "not while the coordinator runs" as xlc-coordinator xlc-coordinator replace-certificate
+mkdir -p /run/systemd/system/xlc-runner.service.d
+printf '[Service]\nExecStop=/bin/sleep 4\n' >/run/systemd/system/xlc-runner.service.d/slow.conf
+systemctl daemon-reload
+python3 -I -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.setsid()
+os.execvp(sys.argv[1], sys.argv[1:])' xlc-service replace-certificate --end-all-pairings \
+  >"$work/interrupted" 2>&1 &
+replacement=$!
+stopping() { [[ $(systemctl show xlc-runner --property=ActiveState --value) == deactivating ]]; }
+soon "the runner takes a while to stop" stopping
+expect "the coordinator is off already" inactive xlc-coordinator
+kill -INT -- -$replacement
+wait $replacement || true
+expect "Ctrl-C says what to do" grep -q "Repeat it" "$work/interrupted"
+rm -r /run/systemd/system/xlc-runner.service.d
+systemctl daemon-reload
+soon "the runner stops too" inactive xlc-runner
+# A compromised coordinator could try to keep its key like this.
+credentials=/var/lib/xlc-coordinator/access/credentials
+as xlc-coordinator mkdir -p $credentials/directory/other
+as xlc-coordinator truncate --size 0 $identity
+as xlc-coordinator chmod 0500 $credentials
+refuse "tokens that cannot be deleted" xlc-service replace-certificate --end-all-pairings
+systemctl start xlc-coordinator xlc-runner
+expect "the coordinator stays off, as after a restart of the PC" inactive xlc-coordinator
+refuse "no other command starts it" xlc-service network --address 127.0.0.1 --client 127.0.0.1
+as xlc-coordinator chmod 0700 $credentials
+as xlc-runner sh -c 'rm "$1" && mkdir "$1"' sh /var/lib/xlc-runner/token
+expect "the certificate is replaced" xlc-service replace-certificate --end-all-pairings
+[[ $(sha256sum $identity | cut -d ' ' -f 1) != "$(cut -d ' ' -f 1 <<<"$old" | head -1)" ]] ||
+  broken "the certificate is the same"
+expect "only the coordinator can read the key" test "$(stat --format='%a %U' $identity)" == \
+  "600 xlc-coordinator"
+expect "the runner has a token again" test -f /var/lib/xlc-runner/token
+[[ $(sha256sum /var/lib/xlc-runner/token) != "$(tail -1 <<<"$old")" ]] || broken "the token is the same"
+expect "the runner runs with its new token" active xlc-runner
+distrusts() {
+  ! "$programs/xlc" jobs >"$work/jobs" 2>&1 &&
+    grep -q "did not show the certificate from the pairing" "$work/jobs"
+}
+expect "the client no longer trusts the coordinator, and says so" distrusts
+pair_client_again
+expect "the client can connect again" "$programs/xlc" jobs
 fi
 
 step "Removal"

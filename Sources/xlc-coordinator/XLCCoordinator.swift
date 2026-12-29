@@ -10,7 +10,9 @@ struct XLCCoordinator: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "xlc-coordinator",
     abstract: "Accepts artifacts and jobs from paired machines in the home network.",
-    subcommands: [Setup.self, Serve.self, Pair.self, AddRunner.self, Tokens.self])
+    subcommands: [
+      Setup.self, Serve.self, Pair.self, AddRunner.self, Tokens.self, ReplaceCertificate.self,
+    ])
 
   static func main() async {
     endOnEarlySignals()
@@ -50,6 +52,26 @@ struct Setup: AsyncParsableCommand {
     try refuseRoot()
     let identity = try Coordinator.setUp(try data.directories())
     print("Created the certificate. It is valid until \(identity.expiresAt.formatted(.iso8601)).")
+  }
+}
+
+struct ReplaceCertificate: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    abstract:
+      "Revokes every token and creates a new certificate, while the coordinator is stopped.",
+    discussion: """
+      Use "sudo xlc-service replace-certificate" instead. It also stops and starts the services, and \
+      gives the runner a new token.
+      """)
+
+  @OptionGroup var data: DataOptions
+
+  func run() async throws {
+    try refuseRoot()
+    let identity = try Coordinator.replaceCertificate(try data.directories())
+    print(
+      "Revoked all tokens, and created a new certificate. It is valid until "
+        + "\(identity.expiresAt.formatted(.iso8601)).")
   }
 }
 

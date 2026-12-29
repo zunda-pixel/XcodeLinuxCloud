@@ -19,6 +19,9 @@ SyslogIdentifier=xlc-iphone
 UMask=0077
 # A core dump would contain keys and tokens.
 LimitCORE=0
+# As for the runner.
+MemoryMax=4G
+MemorySwapMax=0
 
 # "mount" needs a server of Apple and changes this.
 PrivateNetwork=yes
