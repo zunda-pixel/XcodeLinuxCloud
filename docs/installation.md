@@ -103,7 +103,7 @@ On 2026-12-29, the owner's PC (Ubuntu 26.04.1, systemd 259, the owner's build 1.
 | `xlc-service iphone` | Showed the iPhone as paired and unlocked, with the disk image mounted. The runner continued |
 | `xlc-service pair` and `xlc pair` | The Mac was paired |
 | Unit tests with XCTest and with Swift Testing | The right results after 7 to 9 s |
-| The USB device of the iPhone, with `stat` | Only the user `usbmux` can open it (`600 usbmux:root`) |
+| The USB device of the iPhone, with `stat` | `600 usbmux:root`: only the user `usbmux` can open it. See below for an exception |
 | A connection to port 7443 from the PC itself, which is not a client | No answer |
 | Ctrl-C during a test of 60 s | The job was cancelled after 3 s, and the next job worked |
 | UI tests | Two runs failed after a minute. In the second one, the owner saw that the iPhone asked for its passcode. After that, two runs in a row gave the right results after 24 s |
@@ -120,5 +120,6 @@ The first job failed because of the static build ([issue #71](https://github.com
 - A restart of the iPhone, or of the PC while the iPhone is locked.
 - `xlc-service replace-certificate` with a Mac.
 - The limits on memory with an iPhone, for example while go-ios installs a large app.
+- That the desktop user never gets the USB device of the iPhone. On 2026-12-29, an update left it open to them for 6 s, and the check stopped the runner ([issue #76](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/76)). The rule is corrected, but nobody has tried it with an iPhone.
 - Several days without a break.
 - The `usbmuxd` of Ubuntu with an iPhone in this isolation.
