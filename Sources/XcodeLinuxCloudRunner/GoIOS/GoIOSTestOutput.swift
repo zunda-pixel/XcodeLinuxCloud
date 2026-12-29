@@ -221,6 +221,15 @@ public struct GoIOSTestOutput: Sendable {
           ending = .lostConnection
         } else if record.error?.hasPrefix("Unarchive:") == true {
           ending = .unreadableReport
+        } else if record.error?.contains("Timed out while enabling automation mode") == true {
+          // The iPhone does not say what it waits for (issue #44).
+          return .failure(
+            LogProblem(
+              reason: """
+                The iPhone did not allow UI automation within a minute. Unlock it, turn on "Enable UI \
+                Automation" under Settings > Developer, and send the job again. Look at the iPhone \
+                then, because it can ask for its passcode
+                """))
         } else {
           return .failure(LogProblem(reason: message("go-ios could not run the tests", record)))
         }

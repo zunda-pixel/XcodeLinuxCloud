@@ -224,6 +224,18 @@ struct GoIOSTestOutputTests {
     }
   }
 
+  @Test("The user learns what to do if the iPhone does not allow UI automation")
+  func automationMode() throws {
+    let error = """
+      {"level":"INFO","msg":"Failed running Xctest","error":"Timed out while enabling automation \
+      mode. (Error code: 1000, Domain: com.apple.dt.XCTest.XCTFuture)"}
+      """
+    let (conclusion, _) = Self.read("null\n", Self.log + error, summary: Self.summary(1))
+      .conclusion(staysConnected: true)
+    #expect(conclusion.outcome == .infrastructureError)
+    #expect(conclusion.reason?.contains("Enable UI Automation") == true)
+  }
+
   @Test("Nothing that looks wrong counts as passed, but its results are kept")
   func unusable() {
     let passed = Self.suites(Self.test("a", "passed"))
