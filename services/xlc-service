@@ -459,6 +459,7 @@ write_iphone_unit() {
 }
 
 end_iphone() { # [start]
+  local status=$?
   # A second Ctrl-C or a step that fails must not keep the runner from starting.
   trap '' INT TERM HUP
   set +e
@@ -466,7 +467,10 @@ end_iphone() { # [start]
   rm -f "$iphone_unit/command.conf" "$iphone_hosts"
   rmdir --ignore-fail-on-non-empty "$iphone_unit" 2>/dev/null
   systemctl daemon-reload
-  [[ ${1:-} != start ]] || systemctl start xlc-runner.service
+  if [[ ${1:-} == start ]] && ! systemctl start xlc-runner.service; then
+    echo "The runner does not start again. See: journalctl -u xlc-check -u xlc-runner" >&2
+    ((status)) || exit 1
+  fi
 }
 
 uninstall() {

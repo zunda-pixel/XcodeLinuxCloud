@@ -329,7 +329,19 @@ kill -INT -- -$setup 2>/dev/null || true # Somebody without patience.
 soon "Ctrl-C ends the setup" inactive xlc-iphone
 soon "the runner continues" active xlc-runner
 soon "nothing is left of the setup" test ! -e $setup_unit/command.conf
-rm -r $setup_unit /usr/local/lib/xlc/{probe,slow}
+
+printf '#!/bin/sh\nsleep 2\n' >/usr/local/lib/xlc/brief
+chmod 0755 /usr/local/lib/xlc/brief
+with_program /usr/local/lib/xlc/brief
+xlc-service iphone >"$work/out" 2>&1 &
+setup=$!
+soon "the program runs" running
+touch /run/usbmuxd # The check now refuses the runner.
+refuse "a setup after which the runner stays off" wait $setup
+said "the command says so" "The runner does not start again"
+rm /run/usbmuxd
+soon "the runner starts again" systemctl start xlc-runner
+rm -r $setup_unit /usr/local/lib/xlc/{probe,slow,brief}
 systemctl daemon-reload
 fi
 
