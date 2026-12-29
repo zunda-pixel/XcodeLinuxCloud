@@ -900,6 +900,48 @@ struct RunnerTests {
     }
   }
 
+  @Test("Jobs of a client whose token is revoked do not run")
+  func revokedClient() async throws {
+    try await withFixture { fixture in
+      let client = fixture.client
+      let (credential, _) = try await fixture.credentials.issue(
+        .client(client), name: MachineName("Mac")!)
+      let desk = RunnerDesk(
+        store: fixture.store, configuration: RunnerFixture.configuration,
+        logger: Logger(label: "test"), now: fixture.now, uptime: fixture.uptime,
+        pairedClients: { [credentials = fixture.credentials] in await credentials.clients() })
+      let (runner, session) = (RunnerID(), RunnerSessionID())
+      await desk.begin(session, of: runner, RunnerGreeting(active: []))
+      let running = try await fixture.submit()
+      let waiting = try await fixture.submit()
+      let instructions = try await desk.instructions(
+        for: runner, session: session, poll: fixture.poll())
+      let attempt = try #require(instructions.assignment).attempt
+      #expect(attempt.job == running)
+      await desk.checkTimes()
+      #expect(try await fixture.state(waiting) == .queued)
+
+      try await fixture.credentials.revoke(credential.id)
+      // Before the next check too, for example right after a start.
+      let other = DeviceID()
+      let active = [RunnerPoll.ActiveAttempt(attempt, isStopping: false)]
+      #expect(
+        try await desk.instructions(
+          for: runner, session: session, poll: fixture.poll(active, device: other)
+        ).isEmpty)
+      await desk.checkTimes()
+      guard case .finished(let ending) = try await fixture.state(waiting) else {
+        Issue.record("The job still waits")
+        return
+      }
+      #expect(ending.conclusion.outcome == .cancelled)
+      #expect(
+        try await desk.instructions(
+          for: runner, session: session, poll: fixture.poll(active, .leased)
+        ).cancelled == [attempt])
+    }
+  }
+
   @Test("A late report never replaces an earlier one")
   func lateReport() async throws {
     try await withFixture { fixture in

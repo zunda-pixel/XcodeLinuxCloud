@@ -208,7 +208,12 @@ public struct CoordinatorConnection: Sendable {
   }
 
   private func unreachable(_ error: any Error) -> ClientFailure {
-    .unreachable(coordinator, reason: String(describing: error))
+    if case NIOSSLError.handshakeFailed(let reason) = error,
+      String(describing: reason).contains("CERTIFICATE_VERIFY_FAILED")
+    {
+      return .otherCertificate(coordinator)
+    }
+    return .unreachable(coordinator, reason: String(describing: error))
   }
 
   private static func decode<Value: Decodable>(

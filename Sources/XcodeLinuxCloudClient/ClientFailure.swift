@@ -7,6 +7,8 @@ public enum ClientFailure: Error, Hashable, Sendable, CustomStringConvertible {
   /// This machine is paired already. Another pairing would leave a token that nobody uses.
   case alreadyPaired
   case unreachable(PairedCoordinator, reason: String)
+  /// Something answered, but without proving that it is the paired coordinator.
+  case otherCertificate(PairedCoordinator)
   /// The certificate in the pairing text or in the stored pairing cannot be used.
   case damagedCertificate
   case refused(APIError)
@@ -20,7 +22,8 @@ public enum ClientFailure: Error, Hashable, Sendable, CustomStringConvertible {
     case .unreachable: true
     case .refused(let error): Self.isUnavailable(error.code)
     case .pairing(let code): Self.isUnavailable(code)
-    case .notPaired, .alreadyPaired, .damagedCertificate, .unexpectedAnswer: false
+    case .notPaired, .alreadyPaired, .otherCertificate, .damagedCertificate, .unexpectedAnswer:
+      false
     }
   }
 
@@ -56,6 +59,12 @@ public enum ClientFailure: Error, Hashable, Sendable, CustomStringConvertible {
       There is no answer from \(coordinator.address) port \(coordinator.port). Is the coordinator \
       running? It also does not answer if the address of this machine is not in its list of allowed \
       addresses. (\(reason.neutralizedForTerminal))
+      """
+    case .otherCertificate(let coordinator):
+      """
+      \(coordinator.address) port \(coordinator.port) did not show the certificate from the pairing, \
+      or it has expired. If the owner of the PC has replaced it, run "xlc unpair", and pair this \
+      machine again. Otherwise, something else answers at this address. Nothing was sent to it.
       """
     case .damagedCertificate:
       "The certificate of the coordinator is damaged. Pair this machine again."

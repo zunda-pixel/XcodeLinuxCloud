@@ -354,6 +354,31 @@ struct ControlTests {
     }
   }
 
+  @Test("The certificate is replaced only while no coordinator runs, and no token stays valid")
+  func replacedCertificate() async throws {
+    try await withCoordinator { coordinator async throws in
+      let running = try Coordinator.Directories(root: coordinator.root)
+      _ = try await coordinator.client.addRunner(named: MachineName("Runner")!)
+      await #expect(throws: Coordinator.Failure.stillRunning) {
+        try await Coordinator.replaceCertificate(running)
+      }
+      #expect(try await coordinator.client.credentials().count == 1)
+
+      let root = coordinator.root.appending(path: "other")
+      let directories = try Coordinator.Directories(root: root)
+      let first = try Coordinator.setUp(directories)
+      let access = root.appending(path: "access")
+      do {
+        let credentials = try CredentialStore(directory: access)
+        _ = try await credentials.issue(.client(ClientID()), name: MachineName("Mac")!)
+        _ = try await credentials.issue(.runner(RunnerID()), name: MachineName("Runner")!)
+      }
+      let second = try await Coordinator.replaceCertificate(directories)
+      #expect(second.certificate != first.certificate)
+      #expect(try await CredentialStore(directory: access).credentials().isEmpty)
+    }
+  }
+
   @Test("A second coordinator cannot take over the control socket")
   func secondCoordinator() async throws {
     try await withCoordinator { coordinator async throws in
@@ -423,6 +448,8 @@ struct ControlTests {
       }
       return (old, lost)
     }()
+    _ = try await CredentialStore(directory: root.appending(path: "access"))
+      .issue(.client(client), name: MachineName("Mac")!)
     var logger = Logger(label: "test")
     logger.logLevel = .critical
     var runners = RunnerFixture.configuration

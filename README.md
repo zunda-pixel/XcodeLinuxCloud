@@ -19,7 +19,7 @@ On 2026-12-27, and on 2026-12-29 with the installed services, all four steps wor
 - The iPhone must stay unlocked, with Apple's developer disk image mounted. Read [Licensing](docs/licensing.md) before you mount one.
 - The runner accepts only go-ios 1.3.2 for Linux on x86_64.
 - Before UI tests, the iPhone can ask for its passcode. Somebody has to enter it within a minute ([issue #44](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/44)).
-- The [installation](docs/installation.md) of the services on the PC is new. Nobody has tried a restart of the PC ([issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18)).
+- The [installation](docs/installation.md) of the services on the PC is new. Nobody has used them for several days yet ([issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18)).
 
 `xlc-runner test` runs tests that are already on the PC, without a coordinator.
 

@@ -65,6 +65,15 @@ public actor CredentialStore {
     }
   }
 
+  /// The clients whose token is valid.
+  func clients() -> Set<ClientID> {
+    Set(
+      directory.records.values.compactMap {
+        guard case .client(let client) = $0.role, !revoked.contains($0.id) else { return nil }
+        return client
+      })
+  }
+
   func wasUsed(_ id: CredentialID) -> Bool { used.contains(id) }
 
   /// All credentials in the order in which they were issued. This includes those whose revocation

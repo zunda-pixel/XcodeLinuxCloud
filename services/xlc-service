@@ -42,6 +42,10 @@ Usage: sudo xlc-service COMMAND
       https://www.apple.com/certificateauthority/
   runner-token
       Gives the runner a new token, for example after all tokens were revoked. Ends a running job.
+  replace-certificate --end-all-pairings
+      Creates a new certificate and key for the connections of clients, before the old one expires or
+      after somebody may have copied the key. Revokes every token, also those of clients, and cancels
+      their jobs. Every client must be paired again.
   check
       Checks that only the runner can reach the iPhone, and stops the runner otherwise. This runs
       by itself every minute.
@@ -355,6 +359,25 @@ replace_token() {
   echo "sudo -u xlc-coordinator xlc-coordinator tokens"
 }
 
+# The services stay stopped after an error, because the old key may be known to others.
+replace_certificate() {
+  need_root
+  only_one
+  [[ $# == 1 && $1 == --end-all-pairings ]] ||
+    fail "Every client must be paired again after this. Confirm with --end-all-pairings."
+  [[ -e $units/xlc-coordinator.service ]] || fail "The services are not installed."
+  echo "The services stop until the end of this command. Repeat it if it does not succeed."
+  # The runner first, so that it can still report a job that ends now.
+  systemctl stop xlc-runner.service
+  systemctl stop xlc-coordinator.service
+  runuser -u xlc-coordinator -- /usr/local/bin/xlc-coordinator replace-certificate
+  systemctl start xlc-coordinator.service
+  await_coordinator
+  write_token
+  start_runner
+  echo "Pair every client again: \"xlc unpair\" and \"xlc pair\" there, \"sudo xlc-service pair\" here."
+}
+
 # MARK: iPhone
 
 # The runner keeps such a directory from the download of a job until its results have arrived. It
@@ -520,6 +543,7 @@ case $command in
   pair) pair "$@" ;;
   iphone) iphone "$@" ;;
   runner-token) replace_token "$@" ;;
+  replace-certificate) replace_certificate "$@" ;;
   check) check ;;
   uninstall) uninstall "$@" ;;
   *)

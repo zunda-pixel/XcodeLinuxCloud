@@ -33,6 +33,8 @@ actor RunnerDesk {
   /// For everything else, because somebody can change the date.
   private let uptime: @Sendable () -> ContinuousClock.Instant
   private let startedAt: ContinuousClock.Instant
+  /// The clients whose jobs may run. `nil` allows all.
+  private let pairedClients: (@Sendable () async -> Set<ClientID>)?
   private var sessions: [RunnerID: Session] = [:]
   /// Counts the assignments, to find the client that has waited longest for one.
   private var assignments = 0
@@ -44,13 +46,15 @@ actor RunnerDesk {
   init(
     store: Store, configuration: Configuration, logger: Logger,
     now: @escaping @Sendable () -> Date = { Date() },
-    uptime: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    uptime: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+    pairedClients: (@Sendable () async -> Set<ClientID>)? = nil
   ) {
     self.store = store
     self.configuration = configuration
     self.logger = logger
     self.now = now
     self.uptime = uptime
+    self.pairedClients = pairedClients
     startedAt = uptime()
   }
 
@@ -142,9 +146,11 @@ actor RunnerDesk {
   private func assign(
     to runner: RunnerID, _ poll: RunnerPoll, _ isConnected: @Sendable () -> Bool
   ) async throws -> RunnerInstructions.Assignment? {
+    let clients = await pairedClients?()
     guard
       let (stored, attempt) = try await store.assignNextJob(
-        to: runner, poll, lastAssignment: lastAssignment, isConnected: isConnected)
+        to: runner, poll, clients: clients, lastAssignment: lastAssignment,
+        isConnected: isConnected)
     else { return nil }
     assignments += 1
     lastAssignment[stored.client] = assignments
@@ -173,6 +179,7 @@ actor RunnerDesk {
 
   /// Ends what takes too long. Call this again and again.
   func checkTimes() async {
+    await cancelJobsOfOthers()
     let now = now()
     for stored in await store.queuedJobs() {
       let limit = configuration.limits.shortened(by: stored.job.request.limits).queue
@@ -188,6 +195,17 @@ actor RunnerDesk {
         await change(stored, "Ended a job whose runner exceeded its time") {
           try $0.endOverdueAttempt(attempt: attempt.number, runner: attempt.runner)
         }
+      }
+    }
+  }
+
+  /// Nobody can read the results of a client whose token was revoked, and the token may have been
+  /// stolen.
+  private func cancelJobsOfOthers() async {
+    guard let clients = await pairedClients?() else { return }
+    for stored in await store.jobsToCancel(except: clients) {
+      await change(stored, "Cancelled a job of a client that is no longer paired") {
+        try $0.requestCancellation()
       }
     }
   }
@@ -263,8 +281,8 @@ extension Store {
   /// questions at the same time could both see a free device. The same is true for the token of the
   /// runner: once it is revoked, no job goes to it.
   fileprivate func assignNextJob(
-    to runner: RunnerID, _ poll: RunnerPoll, lastAssignment: [ClientID: Int],
-    isConnected: @Sendable () -> Bool
+    to runner: RunnerID, _ poll: RunnerPoll, clients: Set<ClientID>?,
+    lastAssignment: [ClientID: Int], isConnected: @Sendable () -> Bool
   ) throws -> ActiveJob? {
     guard isConnected() else { return nil }
     // The runner may not know yet that a device has a job. The other way round, it can still work on
@@ -286,12 +304,20 @@ extension Store {
       (lastAssignment[$0.element.client] ?? 0, $0.offset)
         < (lastAssignment[$1.element.client] ?? 0, $1.offset)
     }.map(\.element)
-    for stored in jobs {
+    for stored in jobs where clients?.contains(stored.client) != false {
       guard let placement = stored.job.request.placement(on: free) else { continue }
       let attempt = try update(stored.id) { try $0.assign(to: runner, placement: placement) }
       return (stored, attempt)
     }
     return nil
+  }
+
+  /// The unfinished jobs of all others that nobody has cancelled yet.
+  fileprivate func jobsToCancel(except clients: Set<ClientID>) -> [StoredJob] {
+    records.filter { stored in
+      !clients.contains(stored.client) && !stored.isFinished
+        && stored.attempt?.isCancellationRequested != true && stored.attempt?.conclusion == nil
+    }
   }
 
   fileprivate func queuedJobs() -> [StoredJob] {

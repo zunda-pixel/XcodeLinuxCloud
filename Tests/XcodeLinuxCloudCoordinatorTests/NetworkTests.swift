@@ -109,6 +109,23 @@ struct CoordinatorIdentityTests {
     }
   }
 
+  @Test("Replacing an identity makes a new key, also if the old file is damaged")
+  func replacement() throws {
+    defer { try? FileManager.default.removeItem(at: directory) }
+    #expect(throws: CoordinatorIdentity.Failure.missing) {
+      try CoordinatorIdentity.replace(in: directory)
+    }
+    let first = try CoordinatorIdentity.create(in: directory)
+    let second = try CoordinatorIdentity.replace(in: directory)
+    #expect(second.certificate != first.certificate)
+    #expect(second.privateKey != first.privateKey)
+    #expect(try CoordinatorIdentity.load(from: directory).certificate == second.certificate)
+    try Data().write(to: directory.appending(path: "identity/identity.json"))
+    let third = try CoordinatorIdentity.replace(in: directory)
+    #expect(try CoordinatorIdentity.load(from: directory).privateKey == third.privateKey)
+    #expect(third.privateKey != second.privateKey)
+  }
+
   @Test("Loading needs no lock and deletes nothing")
   func loading() throws {
     defer { try? FileManager.default.removeItem(at: directory) }

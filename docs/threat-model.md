@@ -40,14 +40,14 @@ A person with root access to the Linux PC or with access to the owner's Mac acco
 | Somebody on the network submits a job, or reads or changes traffic | TLS 1.3 with a pinned certificate, and a token for each client | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
 | The coordinator is reachable from the internet | It refuses wildcard and globally routable addresses. The owner forwards no port to it | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
 | Somebody uses a pairing text that leaked | The secret works once and for 10 minutes. The owner accepts by typing the code that the Mac shows, and the Mac shows none if somebody else was first | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
-| Somebody copies the TLS key of the coordinator | Only the coordinator can read it. The owner can replace it and revoke all tokens | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
+| Somebody copies the TLS key of the coordinator | Only the coordinator can read it. `xlc-service replace-certificate` replaces it and revokes all tokens | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
 | Somebody blocks the coordinator with connections or failed attempts | Limits in total and for each address. Failed attempts never block a correct token. Filling the connections for a while stays possible | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
 | Somebody guesses a token or a pairing code | 256 random bits, short validity of pairing codes, and a limit on failed attempts | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
-| A stolen token is used | The owner can list and revoke credentials. A client token cannot take jobs, change settings, or pair others | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
+| A stolen token is used | The owner can list and revoke credentials. This also cancels the jobs of the client. A client token cannot take jobs, change settings, or pair others | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18) |
 | A job runs a command on the PC | A job has only typed fields. The runner starts fixed programs with argument arrays | [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6), [#10](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/10) |
 | Uploaded source code runs on the PC | Not supported. The SwiftPM backend works only for a local caller | [#10](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/10) |
 | An artifact writes outside its directory | No archives. Strict paths, new directory, exclusive creation, no links | [#17](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/17), [#14](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/14) |
-| A small file crashes a service or uses all its memory | Strict readers with limits on size, depth, and expansion | [#17](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/17) |
+| A small file crashes a service or uses all its memory | Strict readers with limits on size, depth, and expansion. Limits on the memory of both services | [#17](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/17) |
 | A client fills the disk | Limits during the upload, limits on logs and results, and a retention period | [#18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18), [#14](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/14) |
 | A file names one app to us and another to go-ios | Strict readers, and a comparison of the installed apps before the test starts | [#17](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/17), [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6) |
 | A job overwrites or deletes the owner's app | It is refused if the app is already installed. Cleanup removes only the apps that the job was about to install. If the installation was interrupted or could not be checked, that can be a copy that the owner has installed since | [#6](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/6) |
@@ -65,7 +65,7 @@ A person with root access to the Linux PC or with access to the owner's Mac acco
 ## What remains
 
 - A client with a valid token can run any app that the owner's certificate and iPhone accept. A token is as valuable as access to that iPhone.
-- A compromised coordinator can read artifacts, forge results, choose which valid artifact runs, and attack the owner's clients over the network. It can also lie to the owner's commands, for example that all tokens are revoked. After a suspected compromise, stop the service and delete the files of the tokens.
+- A compromised coordinator can read artifacts, forge results, choose which valid artifact runs, and attack the owner's clients over the network. It can also lie to the owner's commands, for example that all tokens are revoked. After a suspected compromise, run `sudo xlc-service replace-certificate`. It revokes the tokens while the coordinator is stopped.
 - A compromised runner controls the iPhone and can use the iPhone's network connection.
 - The app under test can use the network connection of the iPhone.
 - A flaw in `usbmuxd`, go-ios, or the kernel can defeat the isolation.
