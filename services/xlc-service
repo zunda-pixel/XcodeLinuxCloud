@@ -378,24 +378,36 @@ replace_certificate() {
     fail "Every client must be paired again after this. Confirm with --end-all-pairings."
   [[ -e $units/xlc-coordinator.service ]] || fail "The services are not installed."
   echo "The services stop until the end of this command."
+  trap abandon_replacement EXIT
   # Also after a restart of the PC, nothing may use the old key again.
   : >"$replacing"
   sync "$replacing" "${replacing%/*}"
-  trap 'echo "xlc-service: The replacement is not finished, and the services stay off. Repeat it." \
-    "If it keeps failing, use \"xlc-service uninstall --delete-data\", and install again." >&2' EXIT
-  # The runner first, so that it can still report a job that ends now.
-  systemctl stop xlc-runner.service
+  # The coordinator first, because the runner can take minutes to remove the apps of a job. Nobody
+  # can read the results of that job afterwards.
   systemctl stop xlc-coordinator.service
+  systemctl stop xlc-runner.service
   runuser -u xlc-coordinator -- /usr/local/bin/xlc-coordinator replace-certificate
+  echo "Now run \"xlc unpair\" on every client. Until then, whoever has the old key can still pose as" \
+    "this PC to it. Then pair it again: \"sudo xlc-service pair\" here, and \"xlc pair\" there."
   rm "$replacing"
-  trap - EXIT
+  trap 'echo "xlc-service: The certificate is new, but the services are not ready. Repair the cause" \
+    "above, and run \"xlc-service runner-token\"." >&2' EXIT
   # Not "start", which leaves one alone that somebody has started meanwhile.
   systemctl restart xlc-coordinator.service
   await_coordinator
   write_token
   start_runner
-  echo "Now run \"xlc unpair\" on every client. Until then, whoever has the old key can still pose as" \
-    "this PC to it. Then pair it again: \"sudo xlc-service pair\" here, and \"xlc pair\" there."
+  trap - EXIT
+  echo "The services run with the new certificate."
+}
+
+abandon_replacement() {
+  # A second Ctrl-C must not leave the coordinator running with the old key.
+  trap '' INT TERM HUP
+  set +e
+  systemctl stop --no-block xlc-coordinator.service xlc-runner.service
+  echo "xlc-service: The replacement is not finished, and the coordinator stays off. Repeat it. If it" \
+    "keeps failing, use \"xlc-service uninstall --delete-data\", and install again." >&2
 }
 
 # MARK: iPhone

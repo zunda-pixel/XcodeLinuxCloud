@@ -499,6 +499,24 @@ pair_client_again() { "$programs/xlc" unpair >/dev/null && pair_client; }
 pair_client_again
 old=$(sha256sum $identity /var/lib/xlc-runner/token)
 refuse "not while the coordinator runs" as xlc-coordinator xlc-coordinator replace-certificate
+mkdir -p /run/systemd/system/xlc-runner.service.d
+printf '[Service]\nExecStop=/bin/sleep 4\n' >/run/systemd/system/xlc-runner.service.d/slow.conf
+systemctl daemon-reload
+python3 -I -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.setsid()
+os.execvp(sys.argv[1], sys.argv[1:])' xlc-service replace-certificate --end-all-pairings \
+  >"$work/interrupted" 2>&1 &
+replacement=$!
+stopping() { [[ $(systemctl show xlc-runner --property=ActiveState --value) == deactivating ]]; }
+soon "the runner takes a while to stop" stopping
+expect "the coordinator is off already" inactive xlc-coordinator
+kill -INT -- -$replacement
+wait $replacement || true
+expect "Ctrl-C says what to do" grep -q "Repeat it" "$work/interrupted"
+rm -r /run/systemd/system/xlc-runner.service.d
+systemctl daemon-reload
+soon "the runner stops too" inactive xlc-runner
 # A compromised coordinator could try to keep its key like this.
 credentials=/var/lib/xlc-coordinator/access/credentials
 as xlc-coordinator mkdir -p $credentials/directory/other

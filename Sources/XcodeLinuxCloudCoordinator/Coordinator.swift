@@ -124,7 +124,7 @@ public struct Coordinator: Sendable {
       case .controlDirectoryInUse: "Another coordinator uses the same control directory."
       case .stillRunning: "The coordinator is running. Stop it first."
       case .tokensRemain:
-        "Not every token could be deleted. Something may have changed their directory."
+        "Not every file in \"access/credentials\" could be deleted. Somebody may have changed it."
       case .runnerDirectoryInUse: "Another coordinator uses the same directory for runners."
       case .unsafeRunnerDirectory(let path):
         """
