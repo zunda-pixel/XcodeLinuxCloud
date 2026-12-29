@@ -19,6 +19,11 @@ package enum PropertyListValue: Hashable, Sendable {
     case ambiguous
   }
 
+  package enum WritingError: Error {
+    /// Nobody kept the content of a date or of data.
+    case unknownValue
+  }
+
   package static let maximumBytes = 4 << 20
   static let maximumDepth = 32
   /// For one dictionary. Foundation looks only at parts of a long key when it chooses a place for it,

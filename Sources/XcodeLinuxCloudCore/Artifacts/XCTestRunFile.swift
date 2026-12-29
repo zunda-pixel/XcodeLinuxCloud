@@ -154,29 +154,35 @@ public struct XCTestRunFile: Hashable, Sendable {
   ///   compares the file name in this setting with the names of the installed apps, so the name that
   ///   the client chose for the file must not appear here.
   public func contentForGoIOS(uiTargetAppName: String?) throws -> Data {
-    var target: [String: Any] = [
-      "IsUITestBundle": isUITest,
-      "TestHostBundleIdentifier": testHost.string,
-      "TestBundlePath": "__TESTHOST__/PlugIns/\(testBundleName).xctest",
-      "CommandLineArguments": arguments,
-      "EnvironmentVariables": environment,
+    var target: [String: PropertyListValue] = [
+      "IsUITestBundle": .boolean(isUITest),
+      "TestHostBundleIdentifier": .string(testHost.string),
+      "TestBundlePath": .string("__TESTHOST__/PlugIns/\(testBundleName).xctest"),
+      "CommandLineArguments": .array(arguments.map { .string($0) }),
+      "EnvironmentVariables": .dictionary(environment.mapValues { .string($0) }),
     ]
     // go-ios takes an empty list literally and selects nothing.
-    if !onlyTests.isEmpty { target["OnlyTestIdentifiers"] = onlyTests }
-    if !skippedTests.isEmpty { target["SkipTestIdentifiers"] = skippedTests }
+    if !onlyTests.isEmpty {
+      target["OnlyTestIdentifiers"] = .array(onlyTests.map { .string($0) })
+    }
+    if !skippedTests.isEmpty {
+      target["SkipTestIdentifiers"] = .array(skippedTests.map { .string($0) })
+    }
     if uiTargetAppPath != nil {
       guard let name = uiTargetAppName, !name.isEmpty, !name.utf8.contains(UInt8(ascii: "/")) else {
         throw EncodingProblem.unusableAppName
       }
-      target["UITargetAppPath"] = "__TESTROOT__/\(name).app"
+      target["UITargetAppPath"] = .string("__TESTROOT__/\(name).app")
     }
-    let content: [String: Any] = [
-      Self.metadataKey: ["FormatVersion": 2],
-      "TestConfigurations": [["Name": "Default", "TestTargets": [target]]],
+    let configuration: [String: PropertyListValue] = [
+      "Name": .string("Default"), "TestTargets": .array([.dictionary(target)]),
     ]
+    let content = PropertyListValue.dictionary([
+      Self.metadataKey: .dictionary(["FormatVersion": .integer(2)]),
+      "TestConfigurations": .array([.dictionary(configuration)]),
+    ])
     // XML would change a carriage return in an argument, and cannot hold other control characters.
-    return try PropertyListSerialization.data(
-      fromPropertyList: content, format: .binary, options: 0)
+    return try BinaryPropertyListWriter.data(for: content)
   }
 
   private static let metadataKey = "__xctestrun_metadata__"

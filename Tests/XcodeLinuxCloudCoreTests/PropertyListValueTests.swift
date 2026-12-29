@@ -35,6 +35,49 @@ struct PropertyListValueTests {
     return data
   }
 
+  @Test("Foundation and our reader read what we write")
+  func writing() throws {
+    let lengths = [0, 1, 14, 15, 16, 255, 256, 300]
+    let value = PropertyListValue.dictionary([
+      "true": .boolean(true), "false": .boolean(false), "zero": .integer(0),
+      "negative": .integer(-5), "maximum": .integer(.max), "minimum": .integer(.min),
+      "real": .real(-1.5), "unicode": .string("名前😀"), "control": .string("a\r\u{0}\u{1}\u{FEFF}"),
+      "texts": .array(lengths.map { .string(String(repeating: "x", count: $0)) }),
+      "wide texts": .array(lengths.map { .string(String(repeating: "é", count: $0)) }),
+      "many": .array((0..<70_000).map { .integer($0) }),
+      "nested": .dictionary(["a": .dictionary(["": .array([.dictionary([:]), .array([])])])]),
+    ])
+    let data = try BinaryPropertyListWriter.data(for: value)
+    #expect(try PropertyListValue(untrusted: data) == value)
+    let other = try PropertyListSerialization.propertyList(from: data, format: nil)
+    let root = try #require(other as? [String: Any])
+    #expect(root["true"] as? Bool == true)
+    #expect(root["minimum"] as? Int == .min)
+    #expect(root["real"] as? Double == -1.5)
+    #expect(root["control"] as? String == "a\r\u{0}\u{1}\u{FEFF}")
+    #expect((root["many"] as? [Int])?.count == 70_000)
+  }
+
+  @Test("Two spellings of the same text stay different")
+  func spellings() throws {
+    let texts = ["caf\u{E9}", "cafe\u{301}", "\u{212B}", "\u{C5}", "A\u{30A}"]
+    #expect(texts[0] == texts[1])
+    let value = PropertyListValue.array(texts.map { .dictionary([$0: .string(texts[1])]) })
+    let data = try BinaryPropertyListWriter.data(for: value)
+    let copy = try #require(try PropertyListValue(untrusted: data).array)
+    let entries = copy.compactMap(\.dictionary?.first)
+    // "==" would not see a difference.
+    #expect(entries.map { Array($0.key.utf8) } == texts.map { Array($0.utf8) })
+    #expect(entries.allSatisfy { $0.value.string.map { Array($0.utf8) } == Array(texts[1].utf8) })
+  }
+
+  @Test("A value without content cannot be written")
+  func unknownValue() {
+    #expect(throws: PropertyListValue.WritingError.unknownValue) {
+      try BinaryPropertyListWriter.data(for: .array([.other]))
+    }
+  }
+
   @Test("Every kind of value is read the same way from both formats", arguments: formats)
   func values(format: PropertyListSerialization.PropertyListFormat) throws {
     let long = String(repeating: "x", count: 300)
