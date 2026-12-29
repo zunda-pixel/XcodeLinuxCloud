@@ -12,6 +12,8 @@
 
 CI checks the Swift package on Linux. It does not cover [macOS](#macos), and it does not use an iPhone or a signing certificate. The installation uses the real go-ios and `usbmuxd`, but without a device. A device test needs the owner's PC and is recorded by hand in the pull request.
 
+The tests run with the shared Swift runtime, but the owner installs programs that contain it. Swift Testing has no static library, so the tests cannot be built the same way. A problem that only the installed programs have can stay unnoticed ([issue #71](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/71)).
+
 ## Security
 
 - Every runner belongs to GitHub. The home PC must never be one, because anybody can open a pull request. A pull request can change the workflow and the check of allowed runners. What protects the PC is that no self-hosted runner is registered.
