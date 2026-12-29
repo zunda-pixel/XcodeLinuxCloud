@@ -193,7 +193,7 @@ On 2026-12-26 with an iPhone 15 Pro (`iPhone16,1`) on iOS 18.5 (22F76), go-ios 1
 
 The first UI test on an iPhone waits until somebody allows UI automation on it. go-ios waits as well and reports nothing. The run after it printed `null` and exited with 0 ([issue #44](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/44)). Setting up a device must therefore include one UI test, with the owner in front of the iPhone.
 
-On 2026-12-29, the iPhone asked again, although "Enable UI Automation" was on. Without an answer, XCTest gave up after 60 s with "Timed out while enabling automation mode", and go-ios reported that. The runner turns it into a text that says what to do. After the answer, two runs in a row worked. What makes the iPhone ask again is unknown.
+On 2026-12-29, the iPhone asked for its passcode, although "Enable UI Automation" was on. Without an answer, XCTest gave up after 60 s with "Timed out while enabling automation mode", and go-ios reported that. The runner turns it into a text that says what to do. Afterwards, two runs in a row worked. What makes the iPhone ask again is unknown.
 
 **Not verified:**
 

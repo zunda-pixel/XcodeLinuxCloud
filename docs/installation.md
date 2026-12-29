@@ -58,7 +58,9 @@ The runner pauses during these commands. They refuse to start while a job runs. 
 
 The iPhone must stay unlocked for jobs.
 
-For UI tests, turn on "Enable UI Automation" on the iPhone under Settings > Developer. Then send a job with one UI test while you look at the iPhone. It can ask for an input, probably its passcode, and the job fails if nobody answers within a minute. It is unknown how long the iPhone remembers this.
+For UI tests, turn on "Enable UI Automation" on the iPhone under Settings > Developer. Then send a job with one UI test while you look at the iPhone. It can ask for its passcode, and the job fails if nobody enters it within a minute. It is unknown how long the iPhone remembers this.
+
+An app under test can show a page that looks like the request for the passcode. Enter it only for a job whose tests you trust, and use a passcode that you use nowhere else.
 
 ## Use
 
@@ -95,17 +97,21 @@ On 2026-12-29, the owner's PC (Ubuntu 26.04.1, systemd 259, the owner's build 1.
 
 | Tried | Result |
 | --- | --- |
-| `xlc-service install` as an update, twice | The pairing of the iPhone and of the Mac stayed. The runner found the iPhone a second after its start |
+| `xlc-service install` as an update, twice | The pairing of the iPhone and of the Mac stayed. The runner found the iPhone within two seconds |
 | `xlc-service iphone` | Showed the iPhone as paired and unlocked, with the disk image mounted. The runner continued |
 | `xlc-service pair` and `xlc pair` | The Mac was paired |
 | Unit tests with XCTest and with Swift Testing | The right results after 7 to 9 s |
+| The USB device of the iPhone, with `stat` | Only the user `usbmux` can open it (`600 usbmux:root`) |
+| A connection to port 7443 from the PC itself, which is not a client | No answer |
 | Ctrl-C during a test of 60 s | The job was cancelled after 3 s, and the next job worked |
-| UI tests | Two runs failed after a minute. In the second one, the owner saw that the iPhone asked for an input. After the owner had answered it, two runs in a row gave the right results after about 20 s |
+| UI tests | Two runs failed after a minute. In the second one, the owner saw that the iPhone asked for its passcode. After that, two runs in a row gave the right results after 24 s |
 
 The first job failed because of the static build ([issue #71](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/71)). That is fixed.
 
 **Not verified:**
 
+- That a machine in the home network that is not on the list cannot connect. The test above covers it with two addresses of one machine.
+- That the check runs when the iPhone is plugged in.
 - `xlc-service iphone pair` and `iphone mount` with an iPhone. It was paired and had the image from before.
 - With an iPhone, a mistake that the check must notice. Without one, the test above covers them.
 - A restart of the PC or of the iPhone.
