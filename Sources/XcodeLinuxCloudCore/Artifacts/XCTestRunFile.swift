@@ -181,13 +181,8 @@ public struct XCTestRunFile: Hashable, Sendable {
       Self.metadataKey: .dictionary(["FormatVersion": .integer(2)]),
       "TestConfigurations": .array([.dictionary(configuration)]),
     ])
-    // Not with "PropertyListSerialization": in a program with a static Swift runtime, which is what
-    // the owner installs, it cannot write arrays
-    // (https://github.com/zunda-pixel/XcodeLinuxCloud/issues/71).
-    let encoder = PropertyListEncoder()
     // XML would change a carriage return in an argument, and cannot hold other control characters.
-    encoder.outputFormat = .binary
-    return try encoder.encode(content)
+    return try BinaryPropertyListWriter.data(for: content)
   }
 
   private static let metadataKey = "__xctestrun_metadata__"

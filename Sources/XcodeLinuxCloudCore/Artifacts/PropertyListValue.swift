@@ -19,6 +19,11 @@ package enum PropertyListValue: Hashable, Sendable {
     case ambiguous
   }
 
+  package enum WritingError: Error {
+    /// Nobody kept the content of a date or of data.
+    case unknownValue
+  }
+
   package static let maximumBytes = 4 << 20
   static let maximumDepth = 32
   /// For one dictionary. Foundation looks only at parts of a long key when it chooses a place for it,
@@ -99,23 +104,6 @@ package enum PropertyListValue: Hashable, Sendable {
     case .array(let value): value.isEmpty
     case .dictionary(let value): value.isEmpty
     case .boolean, .integer, .real, .other: false
-    }
-  }
-}
-
-extension PropertyListValue: Encodable {
-  package func encode(to encoder: any Encoder) throws {
-    var container = encoder.singleValueContainer()
-    switch self {
-    case .boolean(let value): try container.encode(value)
-    case .integer(let value): try container.encode(value)
-    case .real(let value): try container.encode(value)
-    case .string(let value): try container.encode(value)
-    case .array(let values): try container.encode(values)
-    case .dictionary(let values): try container.encode(values)
-    case .other:
-      throw EncodingError.invalidValue(
-        self, .init(codingPath: encoder.codingPath, debugDescription: "The value is not known."))
     }
   }
 }
