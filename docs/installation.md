@@ -3,7 +3,7 @@
 This page is for the owner of the PC. [`xlc-service`](../services/xlc-service) installs the coordinator, the runner, and the [isolation](adr/0007-authentication-and-isolation.md#isolation-on-the-pc) that they need. It needs root, so only the owner runs it. Read it and the files next to it first.
 
 > [!WARNING]
-> Nobody has installed this on a PC with an iPhone yet. What was tried is [below](#verified).
+> This is new. One PC with one iPhone has used it for a few hours. What was tried is [below](#verified).
 
 ## What changes on the PC
 
@@ -38,7 +38,7 @@ Then unplug the iPhone and connect it again. A program that had opened it before
 
 Until now, every user of this PC could read the pairing records of the iPhone. The installation moves them, but a copy that somebody made before stays valid. If that is possible, pair the iPhone again.
 
-The same command updates everything. It keeps the certificate, the tokens, and the jobs. A running job ends. The command fails if the coordinator or the runner does not keep running.
+The same command updates everything. It keeps the certificate, the tokens, and the jobs. A running job ends. The command fails if the coordinator or the runner does not keep running. Run it also after you have removed the package `usbmuxd` with `apt purge` and installed it again.
 
 ## Prepare the iPhone
 
@@ -57,6 +57,8 @@ The runner pauses during these commands. They refuse to start while a job runs. 
 `mount` asks a server of Apple for a signature. For that time, go-ios has a network. It can connect to `gs.apple.com` over IPv4, but to no other address, neither on this PC nor in the home network. Only programs of this PC that offer an [abstract socket](adr/0007-authentication-and-isolation.md#consequences), such as the X server, stay in reach. It cannot see the data of the runner. It can use `usbmuxd`, which also hands out the pairing record of the iPhone.
 
 The iPhone must stay unlocked for jobs.
+
+For UI tests, turn on "Enable UI Automation" on the iPhone under Settings > Developer. Then send a job with one UI test while you look at the iPhone. It can ask for an input, probably its passcode, and the job fails if nobody answers within a minute. It is unknown how long the iPhone remembers this.
 
 ## Use
 
@@ -89,8 +91,23 @@ This deletes the certificate, all tokens, and all jobs with their results, and e
 
 [`services/test-installation`](../services/test-installation) installs everything for real, tries what each user and service can reach, pairs a client, makes each mistake that the check knows, stops both services right after their start, updates, and removes everything. It compares the PC before and after. Run it only on a machine that you throw away. [CI](ci.md) runs it on such a machine for every change.
 
+On 2026-12-29, the owner's PC (Ubuntu 26.04.1, systemd 259, the owner's build 1.1.1-93-g3dccd2e of `usbmuxd`) ran the installed services with an iPhone 15 Pro (iOS 18.5) and a Mac (macOS 27.4) in the home network:
+
+| Tried | Result |
+| --- | --- |
+| `xlc-service install` as an update, twice | The pairing of the iPhone and of the Mac stayed. The runner found the iPhone a second after its start |
+| `xlc-service iphone` | Showed the iPhone as paired and unlocked, with the disk image mounted. The runner continued |
+| `xlc-service pair` and `xlc pair` | The Mac was paired |
+| Unit tests with XCTest and with Swift Testing | The right results after 7 to 9 s |
+| Ctrl-C during a test of 60 s | The job was cancelled after 3 s, and the next job worked |
+| UI tests | Two runs failed after a minute. In the second one, the owner saw that the iPhone asked for an input. After the owner had answered it, two runs in a row gave the right results after about 20 s |
+
+The first job failed because of the static build ([issue #71](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/71)). That is fixed.
+
 **Not verified:**
 
-- With an iPhone: the check when it is plugged in, `xlc-service iphone`, and a job in this isolation. On 2026-12-28, the owner's PC had the services installed and the rule closed the USB device to others, but `usbmuxd` could not reach its own socket and hid the iPhone. That is fixed, but not tried again yet.
-- A restart of the PC.
-- A client on another machine. The test connects from two addresses of the same machine.
+- `xlc-service iphone pair` and `iphone mount` with an iPhone. It was paired and had the image from before.
+- With an iPhone, a mistake that the check must notice. Without one, the test above covers them.
+- A restart of the PC or of the iPhone.
+- Several days without a break.
+- The `usbmuxd` of Ubuntu with an iPhone in this isolation.

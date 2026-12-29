@@ -3,7 +3,7 @@
 A self-hosted system that offloads builds and tests for Apple platform apps to your own Linux PC and physical iPhone.
 
 > [!IMPORTANT]
-> This project is not ready for use. Tests that Xcode built on a Mac have run on an iPhone through a Linux PC, but only in a supervised trial. Do not leave it running on a network: the [installation](docs/installation.md) of the isolation that it needs has not been tried with an iPhone yet.
+> This project is not ready for use. Tests that Xcode built on a Mac run on an iPhone through a Linux PC with the [installed services](docs/installation.md), but this was tried only for a few hours, with one Mac, one PC, and one iPhone.
 
 ## Planned MVP
 
@@ -12,13 +12,14 @@ A self-hosted system that offloads builds and tests for Apple platform apps to y
 3. The runner uses [go-ios](https://github.com/danielpaulus/go-ios) to install the products on a physical iPhone with iOS 18 or later and run the tests.
 4. The results and logs return to the Mac.
 
-On 2026-12-27, all four steps worked in a home network, with a Mac (macOS 27.4), a PC (Ubuntu 26.04.1), and an iPhone 15 Pro (iOS 18.5). `xlc submit --wait` on the Mac sent the unit tests and then the UI tests of a sample and showed the right results, and Ctrl-C cancelled a job. Not everything is there yet:
+On 2026-12-27, and on 2026-12-29 with the installed services, all four steps worked in a home network, with a Mac (macOS 27.4), a PC (Ubuntu 26.04.1), and an iPhone 15 Pro (iOS 18.5). `xlc submit --wait` on the Mac sent the unit tests and then the UI tests of a sample and showed the right results, and Ctrl-C cancelled a job. Not everything is there yet:
 
 - Build with `xcodebuild` yourself. The `.xctestrun` file must contain exactly one test target.
 - Unit tests can use XCTest and [Swift Testing](docs/adr/0005-go-ios-adapter.md#swift-testing). With Swift Testing, the test plan must not select or skip tests or pass arguments to the app, and UI tests have to use XCTest.
 - The iPhone must stay unlocked, with Apple's developer disk image mounted. Read [Licensing](docs/licensing.md) before you mount one.
 - The runner accepts only go-ios 1.3.2 for Linux on x86_64.
-- The [installation](docs/installation.md) of the services on the PC is new and not yet tried with an iPhone ([issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18)).
+- Before UI tests, the iPhone can ask for an input, probably its passcode. Somebody has to answer within a minute ([issue #44](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/44)).
+- The [installation](docs/installation.md) of the services on the PC is new. Nobody has tried a restart of the PC ([issue #18](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/18)).
 
 `xlc-runner test` runs tests that are already on the PC, without a coordinator.
 
@@ -34,7 +35,7 @@ Out of scope for the MVP:
 | Core | Shared types for jobs, capabilities, artifacts, and results | Types and validation, tested on Linux |
 | CLI | Submit jobs and read their status, logs, and results | `xlc` pairs a machine, sends tests that Xcode built, and submits, lists, shows, and cancels jobs. It can wait for a job, and shows its results and the output of the tests |
 | Coordinator | Accept jobs and artifacts, queue jobs, and lease devices | Storage of jobs, artifacts, and results, an HTTP API for clients, a socket for a runner, pairing, and the command `xlc-coordinator`. It gives each free iPhone one job |
-| Runner | Run jobs on a host and report its capabilities | `xlc-runner serve` takes jobs from the coordinator, `xlc-runner iphone` pairs the iPhone and mounts the disk image, and `xlc-runner test` runs tests from a directory on the PC. `xlc-service` installs both services with their isolation, not yet tried with an iPhone |
+| Runner | Run jobs on a host and report its capabilities | `xlc-runner serve` takes jobs from the coordinator, `xlc-runner iphone` pairs the iPhone and mounts the disk image, and `xlc-runner test` runs tests from a directory on the PC. `xlc-service` installs both services with their isolation |
 | Xcode backend | Build and sign tests on a Mac | Not started |
 | SwiftPM backend | Build and test Swift packages | Not started |
 | go-ios backend | Run tests on a physical device | Installs the apps, runs unit and UI tests, reads the results, and removes the apps. Tried on an iPhone 15 Pro with iOS 18.5 |
@@ -55,7 +56,7 @@ swift format lint --strict --recursive --parallel Package.swift Sources Tests
 | Host | Setup | Verified |
 | --- | --- | --- |
 | Linux | Install the Swift version in [`.swift-version`](.swift-version) and its system packages from [swift.org](https://www.swift.org/install/linux/) | Ubuntu 26.04.1 (x86_64), Swift 6.4.4 |
-| macOS | Install an Xcode or Swift toolchain with Swift 6.4 or later | Last on 2026-12-26 with macOS 27.4 (arm64), Xcode 27.3, and Swift 6.4.4. Later changes are not verified, because [CI](docs/ci.md#macos) runs only on Linux |
+| macOS | Install an Xcode or Swift toolchain with Swift 6.4 or later | Last on 2026-12-29 with macOS 27.4 (arm64), Xcode 27.3, and Swift 6.4.4. Two of four runs passed, and one test failed in each of the others ([issue #36](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/36)). Later changes are not verified, because [CI](docs/ci.md#macos) runs only on Linux |
 
 ## Contributing
 
