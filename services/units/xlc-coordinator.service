@@ -27,6 +27,10 @@ SyslogIdentifier=xlc-coordinator
 UMask=0077
 # A core dump would contain keys and tokens.
 LimitCORE=0
+# The files on their way to the disk count too, but the kernel can drop those. An upload of 1.5 GB
+# needed 11 MB apart from them.
+MemoryMax=1G
+MemorySwapMax=0
 
 # Only the clients that network.conf allows.
 IPAddressDeny=any
