@@ -111,7 +111,7 @@ On 2026-12-29, the owner's PC (Ubuntu 26.04.1, systemd 259, the owner's build 1.
 
 The first job failed because of the static build ([issue #71](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/71)). That is fixed.
 
-Also on 2026-12-29, an update left the USB device of the iPhone open to the desktop user for 6 s, and the check stopped the runner ([issue #76](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/76)). On 2026-12-30, with the corrected rule, a program of the desktop user tried the device every 4 ms during an update, and while the iPhone was unplugged and plugged in again. It was refused every time.
+Also on 2026-12-29, an update left the USB device of the iPhone open to the desktop user for 6 s, and the check stopped the runner ([issue #76](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/76)). On 2026-12-30, with the corrected rule, the iPhone was unplugged and plugged in again. Its new device node had no entry for the desktop user, which the old rule had left behind. A program of that user checked about every 4 ms whether it could open the device, from before the update until after that. The answer was always no.
 
 After that update, the Mac sent one job each with XCTest, Swift Testing, and UI tests, under the limits on memory. All gave the right results. The runner with go-ios used at most 95 MiB of its 4 GiB, and the coordinator 17 MiB of its 1 GiB. The test apps were small.
 
@@ -120,7 +120,7 @@ After that update, the Mac sent one job each with XCTest, Swift Testing, and UI 
 - That a machine in the home network that is not on the list cannot connect. The test above covers it with two addresses of one machine.
 - That the check runs when the iPhone is plugged in.
 - `xlc-service iphone pair` and `iphone mount` with an iPhone. It was paired and had the image from before.
-- With an iPhone, a mistake that the check must notice. Without one, the test above covers them.
+- With an iPhone, the other mistakes that the check must notice. Without one, the test above covers them.
 - A restart of the iPhone, or of the PC while the iPhone is locked.
 - `xlc-service replace-certificate` with a Mac.
 - The memory that go-ios needs to install a large app on an iPhone, and what happens when a job there reaches the limit.
