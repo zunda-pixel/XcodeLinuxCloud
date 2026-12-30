@@ -20,6 +20,32 @@ struct ChildProcessTests {
     }
   #endif
 
+  /// See issue #80. Foundation on Linux learns of the end when the last copy of a socket is closed. The
+  /// program in the background keeps one, so Foundation misses the end for as long as that one runs.
+  @Test(
+    "The end of a program is noticed although Foundation misses it",
+    arguments: [("exit 3", ProcessEnding.exited(3)), ("kill -KILL $$", .signalled(SIGKILL))])
+  func missedEnd(last: String, expected: ProcessEnding) async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(
+      path: "xlc-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let output = directory.appending(path: "out")
+    let ending = try await ChildProcess(
+      executable: URL(filePath: "/bin/sh"), environment: [:], directory: directory,
+      maximumBytes: 1000
+    ).run(
+      ["-c", "/bin/sleep 50 & echo $!; \(last)"], output: output,
+      log: directory.appending(path: "log"), timeout: .seconds(30))
+    let background = try #require(
+      pid_t(
+        String(contentsOf: output, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+      ))
+    // It must still run. Otherwise Foundation did not have to miss anything.
+    #expect(kill(background, SIGKILL) == 0)
+    #expect(ending == expected)
+  }
+
   /// See issue #56. The problem does not appear every time, so this repeats it.
   @Test("The end of a program is noticed while others that started at the same time still run")
   func simultaneousStarts() async throws {

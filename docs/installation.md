@@ -50,7 +50,9 @@ sudo xlc-service iphone pair
 sudo xlc-service iphone mount --image PATH/TO/Restore --root-certificate PATH/TO/AppleIncRootCertificate.cer
 ```
 
-The first command shows what is missing. `pair` waits until you accept on the iPhone. `mount` is needed again whenever the iPhone has restarted. The directory of the image contains `BuildManifest.plist`.
+The first command shows what is missing. `pair` waits until you accept on the iPhone. `mount` is needed again whenever the iPhone has restarted. The directory of the image contains `BuildManifest.plist`. Every user must be able to read the image and the certificate (`chmod a+r`), because `mount` runs as `xlc-runner`.
+
+If the iPhone does not answer after it has restarted, although it is unlocked, run `sudo systemctl restart usbmuxd`. On 2026-12-30, this was necessary, see [issue #79](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/79).
 
 The runner pauses during these commands. They refuse to start while a job runs. A job that starts in the same moment ends.
 
@@ -119,7 +121,7 @@ After that update, the Mac sent one job each with XCTest, Swift Testing, and UI 
 
 - That a machine in the home network that is not on the list cannot connect. The test above covers it with two addresses of one machine.
 - That the check runs when the iPhone is plugged in.
-- `xlc-service iphone pair` and `iphone mount` with an iPhone. It was paired and had the image from before.
+- `xlc-service iphone pair` and `iphone mount` with an iPhone. It was paired and had the image from before. The first trial of `mount`, on 2026-12-30, hung because of [issue #80](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/80). Without an iPhone, the test above covers the correction.
 - With an iPhone, the other mistakes that the check must notice. Without one, the test above covers them.
 - A restart of the iPhone, or of the PC while the iPhone is locked.
 - `xlc-service replace-certificate` with a Mac.
