@@ -46,7 +46,10 @@ struct ChildProcess: Sendable {
 
     // Asking again and again instead of waiting for a callback, because the time and the size have
     // to be checked anyway.
-    while process.isRunning {
+    while true {
+      if let ending = Self.ending(of: process) {
+        return size() > maximumBytes ? .tooMuchOutput : ending
+      }
       let reason: ProcessEnding? =
         if Task.isCancelled { .cancelled } else if ContinuousClock.now >= deadline {
           .timedOut
@@ -57,9 +60,30 @@ struct ChildProcess: Sendable {
       }
       try? await Task.sleep(for: .milliseconds(50))
     }
-    if size() > maximumBytes { return .tooMuchOutput }
-    return process.terminationReason == .exit
-      ? .exited(process.terminationStatus) : .signalled(process.terminationStatus)
+  }
+
+  /// How the program ended, or `nil` if it still runs.
+  static func ending(of process: Process) -> ProcessEnding? {
+    guard process.isRunning else {
+      return process.terminationReason == .exit
+        ? .exited(process.terminationStatus) : .signalled(process.terminationStatus)
+    }
+    #if os(Linux)
+      // Foundation can miss the end, for example while this process may not send to 127.0.0.1. Remove
+      // this together with issue #80.
+      //
+      // WNOWAIT, because Foundation waits for the same number if it notices the end later. By then,
+      // the number could belong to another program.
+      var info = siginfo_t()
+      guard
+        waitid(P_PID, id_t(process.processIdentifier), &info, WEXITED | WNOHANG | WNOWAIT) == 0,
+        info.si_signo == SIGCHLD
+      else { return nil }
+      let status = info._sifields._sigchld.si_status
+      return info.si_code == CLD_EXITED ? .exited(status) : .signalled(status)
+    #else
+      return nil
+    #endif
   }
 
   private static let startLock = NSLock()
@@ -67,7 +91,7 @@ struct ChildProcess: Sendable {
   /// Every program has to start here, because of two bugs of Foundation on Linux.
   ///
   /// - One at a time. Otherwise a program can inherit the socket that reports the end of another one,
-  ///   which then seems to run for as long as this one does. Remove the lock together with issue #56.
+  ///   which then stays a zombie for as long as this one runs. Remove the lock together with issue #56.
   /// - The program inherits the blocked signals of this thread, and the threads of tasks block SIGTERM.
   ///   Remove this together with issue #49.
   static func start(_ process: Process) throws {
@@ -85,8 +109,10 @@ struct ChildProcess: Sendable {
   private func stop(_ process: Process) async {
     await Task {
       process.terminate()
-      for _ in 0..<100 where process.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
-      while process.isRunning {
+      for _ in 0..<100 where Self.ending(of: process) == nil {
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      while Self.ending(of: process) == nil {
         kill(process.processIdentifier, SIGKILL)
         try? await Task.sleep(for: .milliseconds(50))
       }

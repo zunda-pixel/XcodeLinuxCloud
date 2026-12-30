@@ -314,6 +314,37 @@ if ((has_limits)); then
   ok "with an image, it reaches the server of Apple and nothing else"
 fi
 
+# The real program, with an iPhone that is in the list and refuses every connection. It has to start
+# more than one program for that, which once made it wait forever under these limits (issue #80).
+mkdir "$work/fake"
+python3 -I - "$work/fake/usbmuxd" <<'END' &
+import os, plistlib, socketserver, struct, sys
+class Usbmuxd(socketserver.StreamRequestHandler):
+    def handle(self):
+        while head := self.rfile.read(16):
+            size, version, kind, tag = struct.unpack("<4I", head)
+            request = plistlib.loads(self.rfile.read(size - 16))
+            answer = {"MessageType": "Result", "Number": 3}
+            if request["MessageType"] == "ListDevices":
+                answer = {"DeviceList": [{"DeviceID": 1, "MessageType": "Attached", "Properties": {
+                    "ConnectionType": "USB", "DeviceID": 1, "SerialNumber": "MADE-UP"}}]}
+            body = plistlib.dumps(answer)
+            self.wfile.write(struct.pack("<4I", len(body) + 16, 1, 8, tag) + body)
+server = socketserver.ThreadingUnixStreamServer(sys.argv[1], Usbmuxd)
+os.chmod(sys.argv[1], 0o666)
+server.serve_forever()
+END
+fake=$!
+soon "a made-up iPhone" test -S "$work/fake/usbmuxd"
+mkdir -p $setup_unit
+printf '[Service]\nEnvironment=USBMUXD_SOCKET_ADDRESS=unix:///run/fake/usbmuxd\n%s\n' \
+  "BindReadOnlyPaths=$work/fake:/run/fake" >$probe
+refuse "an iPhone that refuses connections" timeout 60 xlc-service iphone mount \
+  --image "$work/image" --root-certificate "$work/root.cer"
+said "the second program says so and does not hang" "go-ios info failed"
+kill $fake
+soon "the runner continues" active xlc-runner
+
 cat >/usr/local/lib/xlc/slow <<'END'
 #!/bin/bash
 trap 'sleep 1; exit' TERM

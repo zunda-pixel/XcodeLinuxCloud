@@ -54,7 +54,11 @@ struct IPhone: AsyncParsableCommand {
     func run() async throws {
       try await options.run { setup, _ in
         let state: DeviceSetup.State
-        do { state = try await setup.state() } catch let error as GoIOS.Problem {
+        do { state = try await setup.state() } catch GoIOS.Problem.timedOut {
+          // Says nothing about the pairing. See issue #79.
+          warn("If the iPhone has restarted, \"sudo systemctl restart usbmuxd\" can help.")
+          throw GoIOS.Problem.timedOut
+        } catch let error as GoIOS.Problem {
           warn("The iPhone is probably not paired with this PC, see \"iphone pair\".")
           throw error
         }
