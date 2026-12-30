@@ -46,7 +46,8 @@ struct ChildProcessTests {
     #expect(ending == expected)
   }
 
-  /// See issue #56. The problem does not appear every time, so this repeats it.
+  /// See issue #56. The problem does not appear every time, so this repeats it. `ChildProcess` notices the
+  /// end without Foundation (issue #80), so the zombies show if Foundation missed it.
   @Test("The end of a program is noticed while others that started at the same time still run")
   func simultaneousStarts() async throws {
     // One round after another, because other tests need the machine too.
@@ -74,7 +75,31 @@ struct ChildProcessTests {
       for number in 0..<100 { group.addTask { try await run("short-\(number)", seconds: "0") } }
       for try await ending in group { #expect(ending == .exited(0)) }
     }
+    #if os(Linux)
+      // Foundation may need a moment.
+      let limit = ContinuousClock.now + .seconds(10)
+      var missed = zombies()
+      while missed > 0, ContinuousClock.now < limit {
+        try await Task.sleep(for: .milliseconds(50))
+        missed = zombies()
+      }
+      #expect(missed == 0)
+    #endif
     for task in long { task.cancel() }
     for task in long { #expect(try await task.value == .cancelled) }
   }
+
+  #if os(Linux)
+    /// How many `sleep` of this process have ended without Foundation noticing it. Other tests start
+    /// other programs.
+    private func zombies() -> Int {
+      let numbers = (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? []
+      return numbers.count { number in
+        guard Int(number) != nil,
+          let line = try? String(contentsOfFile: "/proc/\(number)/stat", encoding: .utf8)
+        else { return false }
+        return line.hasPrefix("\(number) (sleep) Z \(getpid()) ")
+      }
+    }
+  #endif
 }

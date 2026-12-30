@@ -341,7 +341,7 @@ printf '[Service]\nEnvironment=USBMUXD_SOCKET_ADDRESS=unix:///run/fake/usbmuxd\n
   "BindReadOnlyPaths=$work/fake:/run/fake" >$probe
 refuse "an iPhone that refuses connections" timeout 60 xlc-service iphone mount \
   --image "$work/image" --root-certificate "$work/root.cer"
-said "the command says so and does not hang" "Error: "
+said "the second program says so and does not hang" "go-ios info failed"
 kill $fake
 soon "the runner continues" active xlc-runner
 
