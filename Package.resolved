@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hummingbird-project/hummingbird.git",
       "state" : {
-        "revision" : "aa61ccf3fe6e6c012823a0c08a45d79855a26ee0",
-        "version" : "2.29.0"
+        "revision" : "036fe3db752b5b48fa207b36f7834d27275605db",
+        "version" : "2.30.0"
       }
     },
     {
