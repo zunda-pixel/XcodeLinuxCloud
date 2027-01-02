@@ -110,6 +110,7 @@ On 2026-12-29, the owner's PC (Ubuntu 26.04.1, systemd 259, the owner's build 1.
 | Ctrl-C during a test of 60 s | The job was cancelled after 3 s, and the next job worked |
 | UI tests | Two runs failed after a minute. In the second one, the owner saw that the iPhone asked for its passcode. After that, two runs in a row gave the right results after 24 s, and one after the restart of the PC below. On the next day, the iPhone asked again. The owner entered the passcode, and the tests started after 16 s |
 | A restart of the PC, with the iPhone connected and unlocked | The iPhone was available after 20 s, a minute before the owner logged in. No pairing was lost, and unit and UI tests ran |
+| A restart of the iPhone, on 2026-12-30 | No pairing was lost. The iPhone did not answer until `usbmuxd` was restarted, see [issue #79](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/79). The disk image was no longer mounted, and `mount` hung because of [issue #80](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/80). After the correction, jobs worked, see below |
 
 The first job failed because of the static build ([issue #71](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/71)). That is fixed.
 
@@ -117,15 +118,17 @@ Also on 2026-12-29, an update left the USB device of the iPhone open to the desk
 
 After that update, the Mac sent one job each with XCTest, Swift Testing, and UI tests, under the limits on memory. All gave the right results. The runner with go-ios used at most 95 MiB of its 4 GiB, and the coordinator 17 MiB of its 1 GiB. The test apps were small.
 
+On 2027-01-02, the trial with the restarted iPhone continued, with programs built from a6dadc0. `xlc-service iphone mount` mounted the disk image within 4 s, and the runner then reported the iPhone as available. The Mac, which had not been paired again, sent one job with XCTest and one with UI tests. Both gave the right results, after 12 s and 26 s. Before the UI tests, the iPhone asked for its passcode, and the tests started after 2 s.
+
 **Not verified:**
 
 - That a machine in the home network that is not on the list cannot connect. The test above covers it with two addresses of one machine.
 - That the check runs when the iPhone is plugged in.
-- `xlc-service iphone pair` and `iphone mount` with an iPhone. It was paired and had the image from before. The first trial of `mount`, on 2026-12-30, hung because of [issue #80](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/80). Without an iPhone, the test above covers the correction.
+- `xlc-service iphone pair` with an iPhone. It was paired from before.
 - With an iPhone, the other mistakes that the check must notice. Without one, the test above covers them.
-- That jobs work after a restart of the iPhone. The first trial, on 2026-12-30, needed a restart of `usbmuxd` and has not got further than `mount`.
+- Whether `usbmuxd` needs a restart after every restart of the iPhone. That was tried once.
 - A restart of the PC while the iPhone is locked.
 - `xlc-service replace-certificate` with a Mac.
 - The memory that go-ios needs to install a large app on an iPhone, and what happens when a job there reaches the limit.
-- Several days without a break.
+- Several days of jobs without a break. From 2026-12-30 to 2027-01-02, the services ran for 70 hours, but without a job, because the disk image was not mounted. In that time, `usbmuxd` refused one connection, as it does after every 65,535 connections, see [issue #85](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/85). Whether that can fail a job is unknown.
 - The `usbmuxd` of Ubuntu with an iPhone in this isolation.
