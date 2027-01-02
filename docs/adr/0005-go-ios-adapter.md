@@ -195,7 +195,7 @@ The first UI test on an iPhone waits until somebody allows UI automation on it. 
 
 On 2026-12-29, the iPhone asked for its passcode, although "Enable UI Automation" was on. Without an answer, XCTest gave up after 60 s with "Timed out while enabling automation mode", and go-ios reported that. The runner turns it into a text that says what to do. Afterwards, two runs in a row worked, and one more 20 minutes later, after a restart of the PC. On 2026-12-30, ten and a half hours after that, the iPhone asked again, and the run worked because the owner entered the passcode in time. In between, the cable had been unplugged. Whether the time, the cable, or something else makes the iPhone ask is unknown. On 2027-01-02, it asked once more. Since the run before, the iPhone had restarted and three days had passed, so this does not show which of the two was the reason. UI tests can therefore need somebody at the iPhone again at any time.
 
-After the restart of the iPhone on 2026-12-30, the disk image was no longer mounted. Mounting it again was enough for unit and UI tests.
+After the restart of the iPhone on 2026-12-30, the iPhone did not answer until `usbmuxd` was restarted as well ([issue #79](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/79)), and the disk image was no longer mounted. After mounting it again, unit tests ran, and UI tests ran after the question for the passcode.
 
 **Not verified:**
 

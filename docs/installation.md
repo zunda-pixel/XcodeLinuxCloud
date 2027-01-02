@@ -118,7 +118,7 @@ Also on 2026-12-29, an update left the USB device of the iPhone open to the desk
 
 After that update, the Mac sent one job each with XCTest, Swift Testing, and UI tests, under the limits on memory. All gave the right results. The runner with go-ios used at most 95 MiB of its 4 GiB, and the coordinator 17 MiB of its 1 GiB. The test apps were small.
 
-On 2027-01-02, the trial with the restarted iPhone continued, with programs built from a6dadc0. `xlc-service iphone mount` mounted the disk image within 4 s, and the runner then reported the iPhone as available. The Mac, which had not been paired again, sent one job with XCTest and one with UI tests. Both gave the right results, after 12 s and 26 s. Before the UI tests, the iPhone asked for its passcode. The owner entered it, and the tests started after 2 s.
+On 2027-01-02, the trial with the restarted iPhone continued, with programs built from a6dadc0. `xlc-service iphone mount` mounted the disk image within 4 s, and the runner then reported the iPhone as available. The Mac, which had not been paired again, sent one job with XCTest and one with UI tests. Both gave the right results, after 12 s and 26 s. Before the UI tests, the iPhone asked for its passcode, and the tests started after 2 s.
 
 **Not verified:**
 
@@ -130,5 +130,5 @@ On 2027-01-02, the trial with the restarted iPhone continued, with programs buil
 - A restart of the PC while the iPhone is locked.
 - `xlc-service replace-certificate` with a Mac.
 - The memory that go-ios needs to install a large app on an iPhone, and what happens when a job there reaches the limit.
-- Several days of jobs without a break. From 2026-12-30 to 2027-01-02, the services ran for 70 hours, but without a job, because the disk image was not mounted.
+- Several days of jobs without a break. From 2026-12-30 to 2027-01-02, the services ran for 70 hours, but without a job, because the disk image was not mounted. In that time, `usbmuxd` refused one connection, as it does after every 65,535 connections, see [issue #85](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/85). Whether that can fail a job is unknown.
 - The `usbmuxd` of Ubuntu with an iPhone in this isolation.
