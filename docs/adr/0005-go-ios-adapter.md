@@ -193,11 +193,13 @@ On 2026-12-26 with an iPhone 15 Pro (`iPhone16,1`) on iOS 18.5 (22F76), go-ios 1
 
 The first UI test on an iPhone waits until somebody allows UI automation on it. go-ios waits as well and reports nothing. The run after it printed `null` and exited with 0 ([issue #44](https://github.com/zunda-pixel/XcodeLinuxCloud/issues/44)). Setting up a device must therefore include one UI test, with the owner in front of the iPhone.
 
-On 2026-12-29, the iPhone asked for its passcode, although "Enable UI Automation" was on. Without an answer, XCTest gave up after 60 s with "Timed out while enabling automation mode", and go-ios reported that. The runner turns it into a text that says what to do. Afterwards, two runs in a row worked, and one more 20 minutes later, after a restart of the PC. On 2026-12-30, ten and a half hours after that, the iPhone asked again, and the run worked because the owner entered the passcode in time. In between, the cable had been unplugged. Whether the time, the cable, or something else makes the iPhone ask is unknown. UI tests can therefore need somebody at the iPhone again at any time.
+On 2026-12-29, the iPhone asked for its passcode, although "Enable UI Automation" was on. Without an answer, XCTest gave up after 60 s with "Timed out while enabling automation mode", and go-ios reported that. The runner turns it into a text that says what to do. Afterwards, two runs in a row worked, and one more 20 minutes later, after a restart of the PC. On 2026-12-30, ten and a half hours after that, the iPhone asked again, and the run worked because the owner entered the passcode in time. In between, the cable had been unplugged. Whether the time, the cable, or something else makes the iPhone ask is unknown. On 2027-01-02, it asked once more. Since the run before, the iPhone had restarted and three days had passed, so this does not show which of the two was the reason. UI tests can therefore need somebody at the iPhone again at any time.
+
+After the restart of the iPhone on 2026-12-30, the disk image was no longer mounted. Mounting it again was enough for unit and UI tests.
 
 **Not verified:**
 
-1. Whether the disk image must be mounted again after the iPhone restarts, and whether UI automation stays allowed. Whether an image that the Mac mounted stays usable after the iPhone moves to the Linux PC.
+1. Whether a restart of the iPhone alone makes it ask for the passcode before UI tests. Whether an image that the Mac mounted stays usable after the iPhone moves to the Linux PC.
 2. Whether the iPhone runs development builds without a connection to the internet.
 3. What a crash at the launch of the app looks like.
 4. Whether the summary of XCTest looks the same with other versions of iOS and Xcode. If not, runs end as `infrastructureError`.

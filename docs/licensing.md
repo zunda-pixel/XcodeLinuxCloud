@@ -68,7 +68,7 @@ For iOS 17 and later, the computer that mounts the DDI requests a ticket for tha
 
 | Way to mount the DDI | Apple files on Linux | Assessment |
 | --- | --- | --- |
-| Xcode on the Mac mounts it, then the iPhone moves to the Linux PC | None | Least exposed. Nobody has tested that the mount survives the move or a restart of the iPhone |
+| Xcode on the Mac mounts it, then the iPhone moves to the Linux PC | None | Least exposed. Nobody has tested that the mount survives the move. An image that go-ios had mounted did not survive a restart of the iPhone |
 | go-ios mounts a copy from the owner's own Xcode | DDI and ticket | Probably prohibited, if the DDI counts as Apple Software |
 | go-ios or pymobiledevice3 downloads it from a mirror | DDI and ticket | No permission from Apple was found, and go-ios checks no checksum |
 
